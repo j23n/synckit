@@ -1,0 +1,106 @@
+import Foundation
+
+/// Erasing, collecting blobs, and deleting what nobody needs from the store
+/// (docs/FORMAT.md, "Erasing" and "Syncing").
+extension SyncEngine {
+    func cleanUp(_ report: inout SyncReport) async throws {
+        try await readMarkers(&report)
+        try await readSnapshotIndexes(&report)
+        guard let session, session.ring.isCurrent(device) else { return }
+        let ring = session.ring
+        report.quietDevices = Set(ring.devices.map(\.id).filter { other in
+            // A device that never wrote a marker counts from when it was added.
+            other != device && now.timeIntervalSince(state.seen[other]?.body.at ?? ring.devices.first { $0.id == other }?.addedAt ?? now) > Self.quietAfter
+        })
+        if state.writing != nil { try await finishSnapshot(session, &report) }
+
+        // An edit made meanwhile waits for the next sync, and so does this.
+        if try main.unsentIDs().isEmpty {
+            try main.change { state in try main.noteWhatDied(state.applied) }
+            try eraseSettled(session)
+        }
+        try await collectBlobs(session)
+
+        let logs = try await session.objects.list("log/").compactMap(Self.parseLog)
+        if try main.unsentIDs().isEmpty, try needsSnapshot(logs, session) {
+            try writeSnapshot()
+            try await upload(&report)
+            try await finishSnapshot(session, &report)
+        }
+        try await deleteOldObjects(logs, session)
+    }
+
+    /// Whether every device knows what this one knew when it had read as far
+    /// as `noted`, and this one knows all they did without knowing it.
+    func isSettled(_ noted: [String: Int], _ session: Session) -> Bool {
+        let lastLogs = session.lastLogs
+        return session.ring.devices.allSatisfy { other in
+            guard other.id != device else { return true }
+            // A marker written under another keyring version may come from a
+            // device that still has edits of a removed one to pass on.
+            guard let marker = state.seen[other.id]?.body, marker.keyring == session.ring.id,
+                  state.applied[other.id] ?? 0 >= marker.applied[other.id] ?? 0 else { return false }
+            return noted.allSatisfy { marker.applied[$0.key] ?? 0 >= min($0.value, lastLogs[$0.key] ?? $0.value) }
+        }
+    }
+
+    private func eraseSettled(_ session: Session) throws {
+        for id in try main.deadIDs() where id.isRandom {
+            guard let noted = try main.noted(id), isSettled(noted, session) else { continue }
+            try main.change { state in
+                try main.erase(id)
+                state.erased = true
+            }
+        }
+    }
+
+    private func needsSnapshot(_ logs: [LogName], _ session: Session) throws -> Bool {
+        guard state.writing == nil, try !main.isEmpty() else { return false }
+        guard let newest = state.newestSnapshot else { return true }
+        // What a removed device wrote counts only through a snapshot.
+        if session.ring.removed.contains(where: { newest.covers[$0.id] ?? 0 < $0.lastLog && state.applied[$0.id] ?? 0 >= $0.lastLog }) { return true }
+        let listed = Dictionary(grouping: logs, by: \.device).mapValues { Set($0.map(\.number)) }
+        // Logs after the newest snapshot are gone, because one that covered
+        // them no longer counts.
+        for device in session.ring.devices.map(\.id) {
+            let covered = newest.covers[device] ?? 0
+            if state.applied[device] ?? 0 > covered, listed[device]?.contains(covered + 1) != true { return true }
+        }
+        let uncovered = session.ring.devices.reduce(0) { $0 + max(0, (state.applied[$1.id] ?? 0) - (newest.covers[$1.id] ?? 0)) }
+        // A big snapshot is worth more logs.
+        if uncovered >= Self.logsBeforeSnapshot * min(max(newest.parts, 1), 16) { return true }
+        let age = now.timeIntervalSince(newest.at)
+        return (uncovered > 0 && age > Self.snapshotAge) || (state.erased && age > Self.erasingPause)
+    }
+
+    private func deleteOldObjects(_ logs: [LogName], _ session: Session) async throws {
+        let ring = session.ring, others = ring.devices.map(\.id).filter { $0 != device }, removed = session.lastLogs
+        guard let newest = state.newestSnapshot else { return }
+        let covers = newest.covers
+        let isOld = now.timeIntervalSince(ring.payload.createdAt) > Self.leftoverAge
+        let twice = Set(Dictionary(grouping: logs) { "\($0.device)/\($0.number)" }.filter { $1.count > 1 }.keys)
+        for log in logs {
+            let isCovered = log.number <= covers[log.device] ?? 0
+            if let lastLog = removed[log.device] {
+                let mayBeWanted = log.number > lastLog || twice.contains("\(log.device)/\(log.number)")
+                if covers[log.device] ?? 0 >= lastLog, isOld || !mayBeWanted { try await session.objects.delete(log.name) }
+            } else if isCovered, state.applied[log.device] ?? 0 >= log.number,
+                      others.allSatisfy({ state.seen[$0]?.body.applied[log.device] ?? 0 >= log.number }) {
+                try await session.objects.delete(log.name)
+            }
+        }
+        for name in try await session.objects.list("seen/") {
+            guard let marker = Self.parseMarker(name) else { continue }
+            if removed[marker.device] != nil || (marker.device == device && marker.number < state.seenNumber) { try await session.objects.delete(name) }
+        }
+        for (key, names) in Self.groupSnapshots(try await session.objects.list("snap/")) {
+            let writer = String(key.prefix { $0 != "/" })
+            // Those of a removed device, once another holds all that counts
+            // of its edits; and parts this device didn't finish.
+            let isLeftover = writer == device && !names.contains("index") && state.writing?.name != "snap/\(key)"
+            guard isLeftover || removed[writer].map({ covers[writer] ?? 0 >= $0 }) == true else { continue }
+            for part in names where part != "index" { try await session.objects.delete("snap/\(key)/\(part)") }
+            if names.contains("index") { try await session.objects.delete("snap/\(key)/index") }
+        }
+    }
+}

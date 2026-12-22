@@ -1,0 +1,85 @@
+import Foundation
+
+/// A device of the vault, for the app's list of devices.
+public struct SyncDevice: Identifiable, Sendable, Equatable {
+    public let id: String
+    public let name: String
+    /// What the device said it is, such as `mac`, `iphone` or `ipad`.
+    public let kind: String
+    public let isThisDevice: Bool
+    public let addedAt: Date
+    /// When it last said how far it had read; for this device, when it last
+    /// synced.
+    public let lastSynced: Date?
+}
+
+/// A new device's request, already proven to come from whoever has the code.
+public struct JoinRequest: Sendable, Equatable {
+    public let name: String
+    public let kind: String
+    /// Six digits both devices show, for the person to compare.
+    public let confirmation: String
+    let device: Keyring.Device
+    /// The request's bytes as they were read, to check they didn't change
+    /// before the person approved it.
+    let bytes: Data
+}
+
+/// How far a new device got with joining.
+public enum JoinProgress: Sendable, Equatable {
+    /// Waiting for the other device.
+    case waiting
+    /// Show this number. Once the person says that the other device shows it
+    /// too, call ``SyncEngine/confirmJoining(with:)``.
+    case confirm(String)
+    /// The person confirmed the number here, but hasn't approved this device
+    /// on the other one yet.
+    case waitingForApproval
+    /// This device is in the vault. Sync to get everything.
+    case joined
+}
+
+/// What one sync did.
+public struct SyncReport: Sendable, Equatable {
+    /// How many objects went up.
+    public var uploaded = 0
+    public var appliedLogs = 0
+    /// Entities that other devices changed or deleted: work the app's own
+    /// files or tables out again from them.
+    public var changed: Set<EntityID> = []
+    /// Entities that came back, because they were deleted on one device and
+    /// edited on another that didn't know. Also in `changed`.
+    public var revived: Set<EntityID> = []
+    /// Objects that couldn't be opened, weren't signed by a device that
+    /// counts, or build on something that isn't there. They aren't applied,
+    /// and stop that device's log. One that stays here is worth telling the
+    /// person about: something in the store is damaged or missing.
+    public var rejected: Set<String> = []
+    /// The store holds objects written under a keyring version it doesn't
+    /// show. This device sends nothing until it does. Normal for a moment
+    /// after another device was added or removed.
+    public var isWaitingForKeyring = false
+    /// The keyring doesn't have this device: another change made at the same
+    /// moment as the one that added it won. The device that added it adds it
+    /// again when it syncs. If that one was removed or lost, only adding this
+    /// device again helps.
+    public var isLeftOut = false
+    /// Devices whose newest read marker is more than 14 days old. They hold
+    /// up erasing: after 90 days, offer to remove them.
+    public var quietDevices: Set<String> = []
+    /// Another vault for this app, found within a day of setting this one up:
+    /// ask whether another of the person's devices is setting up sync too.
+    public var otherVault: OtherVault?
+
+    public init() {}
+}
+
+/// Another vault for the same app, found soon after this device set one up.
+public struct OtherVault: Sendable, Equatable {
+    public let vault: String
+    /// Whether this device should give up its own vault for that one, once
+    /// the person says another of their devices set it up: the other's
+    /// version 1 has the lower ID. It then joins with
+    /// ``SyncEngine/requestToJoin(with:keepingEdits:)``.
+    public let wins: Bool
+}

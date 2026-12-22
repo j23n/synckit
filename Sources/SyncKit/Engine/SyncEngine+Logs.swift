@@ -1,0 +1,331 @@
+import Automerge
+import Foundation
+
+/// Logs, snapshots and read markers (docs/FORMAT.md, "Syncing").
+extension SyncEngine {
+    // MARK: Names
+
+    /// `seen/<device>/<n>` read back as its parts.
+    static func parseMarker(_ name: String) -> (device: String, number: Int)? {
+        let parts = name.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 3, parts[0] == "seen", let number = number(parts[2]) else { return nil }
+        return (parts[1], number)
+    }
+
+    struct LogName {
+        var name: String
+        var device: String
+        var number: Int
+    }
+
+    /// `log/<device>/<n>/<random>` read back as its parts.
+    static func parseLog(_ name: String) -> LogName? {
+        let parts = name.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 4, parts[0] == "log", let number = number(parts[2]), Keyring.isDeviceID(parts[3]) else { return nil }
+        return LogName(name: name, device: parts[1], number: number)
+    }
+
+    /// A number from 1, written the one way the format writes it.
+    static func number(_ text: String) -> Int? { Int(text).flatMap { $0 > 0 && String($0) == text ? $0 : nil } }
+
+    // MARK: Logs
+
+    /// Applies other devices' logs in order. When one builds on a log that
+    /// is gone, the snapshots have it.
+    func readLogs(_ session: Session, into replica: Replica, _ report: inout SyncReport) async throws {
+        let ring = session.ring, lastLogs = session.lastLogs
+        if replica.state.applied.keys.allSatisfy({ $0 == replica.state.device }) { try await readSnapshots(session, into: replica, &report) }
+        var triedSnapshots = false
+        while true {
+            let listed = Dictionary(grouping: try await session.objects.list("log/").compactMap(Self.parseLog), by: \.device)
+            var isBlocked = false, progressed = true
+            while progressed {
+                progressed = false
+                // A removed device's edits up to its last log are in the
+                // snapshot written with its removal.
+                isBlocked = ring.removed.contains { $0.id != session.former?.id && replica.state.applied[$0.id] ?? 0 < $0.lastLog }
+                for (writer, logs) in listed.sorted(by: { $0.key < $1.key }) where writer != replica.state.device && session.keys(of: writer) != nil {
+                    let next = (replica.state.applied[writer] ?? 0) + 1
+                    if let former = session.former, writer == former.id, next > former.lastLog { continue }
+                    let candidates = logs.filter { $0.number == next }
+                    guard let log = candidates.first else {
+                        if logs.contains(where: { $0.number > next }) { isBlocked = true }
+                        continue
+                    }
+                    guard candidates.count == 1 else {
+                        // That device's database went back. It starts over.
+                        report.rejected.insert("log/\(writer)/\(next)")
+                        continue
+                    }
+                    let body: LogBody
+                    do { body = try await open(LogBody.self, log.name, by: writer, session) } catch {
+                        // It stops this device's log here, because later logs
+                        // build on it.
+                        guard note(error, log.name, &report) else { throw error }
+                        if case ObjectStoreError.notFound = error { isBlocked = true }
+                        continue
+                    }
+                    // Its writer read a log of this device's that this device
+                    // doesn't remember.
+                    if replica === main, body.after[device] ?? 0 > state.applied[device] ?? 0 { throw SyncError.replaced(log.name) }
+                    let isReady = body.after.allSatisfy { other, number in
+                        if other == writer || other == replica.state.device { return true }
+                        if let lastLog = lastLogs[other] { return (replica.state.applied[other] ?? 0) >= min(number, lastLog) }
+                        return !ring.isCurrent(other) || (replica.state.applied[other] ?? 0) >= number
+                    }
+                    guard isReady else { isBlocked = true; continue }
+                    // It may build on a log that doesn't count after all.
+                    // Then its writer sends everything again once it knows
+                    // (``sendSurplus(_:)``), and until then what can't be
+                    // applied is left out.
+                    let isSentAgain = body.after.contains { other, number in !ring.isCurrent(other) && number > lastLogs[other] ?? 0 }
+                    do {
+                        try replica.change { state in
+                            for operation in body.operations {
+                                do {
+                                    try receive(operation.entity, changes: operation.changes, heads: operation.heads,
+                                                tombstones: operation.tombstones ?? [], into: replica, &report)
+                                } catch SyncError.incomplete where isSentAgain {}
+                            }
+                            state.applied[writer] = next
+                        }
+                    } catch let error as DatabaseError { throw error } catch {
+                        // Signed, but Automerge can't apply it, or it builds
+                        // on something that isn't there. A snapshot may help.
+                        report.rejected.insert(log.name)
+                        isBlocked = true
+                        continue
+                    }
+                    report.appliedLogs += 1
+                    progressed = true
+                }
+            }
+            guard isBlocked, !triedSnapshots else { return }
+            triedSnapshots = true
+            try await readSnapshots(session, into: replica, &report)
+        }
+    }
+
+    /// Edits that this device has read but that don't count go out again as
+    /// its own: those of a removed device past its last log, and those of a
+    /// device whose addition lost to another change.
+    func sendSurplus(_ session: Session) throws {
+        let lastLogs = session.lastLogs
+        let surplus = state.applied.filter { writer, number in !session.ring.isCurrent(writer) && number > lastLogs[writer] ?? 0 }
+        guard !surplus.isEmpty else { return }
+        try main.change { state in
+            for writer in surplus.keys { state.applied[writer] = lastLogs[writer] }
+            try main.sendEverythingAgain()
+        }
+    }
+
+    /// Puts what hasn't gone out in this device's next logs, in parts of
+    /// about 1 MB.
+    func writeLogs() throws {
+        var remaining = try main.unsentIDs()[...]
+        while !remaining.isEmpty {
+            try main.change { state in
+                let number = (state.applied[state.device] ?? 0) + 1
+                var operations: [Operation] = [], size = 0
+                while let id = remaining.first {
+                    guard var entity = try main.entity(id) else { remaining.removeFirst(); continue }
+                    let heads = entity.heads
+                    let changes = heads == entity.publishedHeads ? nil : try entity.document.encodeChangesSince(heads: entity.publishedHeads)
+                    if size > 0, size + (changes?.count ?? 0) > Self.logBytes { break }
+                    let tombstones = entity.marks.filter { !$0.isSent }.map(\.tombstone)
+                    operations.append(Operation(entity: id.description, changes: changes, heads: changes == nil ? nil : heads.raw(), tombstones: tombstones.isEmpty ? nil : tombstones))
+                    size += (changes?.count ?? 0) + 200
+                    entity.published = heads.raw()
+                    entity.sentIn = number
+                    for index in entity.marks.indices { entity.marks[index].isSent = true }
+                    try main.save(entity)
+                    remaining.removeFirst()
+                }
+                guard !operations.isEmpty else { return }
+                let after = state.applied.filter { $0.key != state.device }
+                // The random part is chosen now and kept in the outbox, so
+                // sending it again uses the same name.
+                try main.enqueue("log/\(state.device)/\(number)/\(UUID().uuidString.lowercased())",
+                                 body(LogBody(after: after, operations: operations)))
+                state.applied[state.device] = number
+            }
+        }
+    }
+
+    // MARK: Read markers
+
+    func writeMarker() throws {
+        guard let keyring, state.lastSeen?.applied != state.applied || state.lastSeen?.keyring != keyring.id else { return }
+        try main.change { state in
+            let marker = SeenBody(applied: state.applied, keyring: keyring.id, at: now, formats: [SyncFormat.version])
+            state.seenNumber += 1
+            state.lastSeen = marker
+            try main.enqueue("seen/\(state.device)/\(state.seenNumber)", body(marker))
+        }
+    }
+
+    func readMarkers(_ report: inout SyncReport) async throws {
+        guard let session else { return }
+        let new = try await markers(session, after: state.seen.mapValues(\.number), &report)
+        if !new.isEmpty { try main.change { $0.seen.merge(new) { $1 } } }
+    }
+
+    /// The newest read marker of each other device that counts, where it's
+    /// newer than the one numbered in `known`.
+    func markers(_ session: Session, after known: [String: Int], _ report: inout SyncReport) async throws -> [String: SyncState.SeenRecord] {
+        let newest = Dictionary(grouping: try await session.objects.list("seen/").compactMap(Self.parseMarker), by: \.device)
+            .compactMapValues { $0.map(\.number).max() }
+        var result: [String: SyncState.SeenRecord] = [:]
+        for (writer, number) in newest where writer != device && session.ring.isCurrent(writer) && number > known[writer] ?? 0 {
+            let name = "seen/\(writer)/\(number)"
+            do { result[writer] = .init(number: number, body: try await open(SeenBody.self, name, by: writer, session)) } catch {
+                guard note(error, name, &report) else { throw error }
+            }
+        }
+        return result
+    }
+
+    // MARK: Snapshots
+
+    /// The names in `snap/`, by snapshot: the device and random part, then
+    /// what comes after them.
+    static func groupSnapshots(_ names: [String]) -> [String: Set<String>] {
+        var groups: [String: Set<String>] = [:]
+        for name in names {
+            let parts = name.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+            guard parts.count == 4, parts[0] == "snap", Keyring.isDeviceID(parts[1]), Keyring.isDeviceID(parts[2]) else { continue }
+            groups["\(parts[1])/\(parts[2])", default: []].insert(parts[3])
+        }
+        return groups
+    }
+
+    /// The complete snapshots of devices that count, the newest first.
+    func indexes(_ session: Session, known: [SyncState.SnapshotInfo], _ report: inout SyncReport) async throws -> [SyncState.SnapshotInfo] {
+        var result: [SyncState.SnapshotInfo] = []
+        for (key, names) in Self.groupSnapshots(try await session.objects.list("snap/")).sorted(by: { $0.key < $1.key }) where names.contains("index") {
+            let parts = key.split(separator: "/").map(String.init), writer = parts[0]
+            guard session.keys(of: writer) != nil else { continue }
+            var info: SyncState.SnapshotInfo
+            if let old = known.first(where: { $0.device == writer && $0.random == parts[1] }) { info = old } else {
+                info = .init(device: writer, random: parts[1], covers: [:], parts: 0, at: now, dropped: [])
+                do {
+                    let index = try await open(SnapshotIndex.self, info.index, by: writer, session)
+                    guard index.parts >= 0 else { throw SyncError.damaged(info.index) }
+                    info.covers = index.covers
+                    info.parts = index.parts
+                    info.dropped = index.dropped
+                } catch {
+                    guard note(error, info.index, &report) else { throw error }
+                    continue
+                }
+            }
+            // Parts go up before the index and are deleted before it. One
+            // that misses a part is on its way out.
+            guard info.parts == 0 || (1...info.parts).allSatisfy({ names.contains(String($0)) }) else { continue }
+            if let former = session.former, writer == former.id, info.covers[writer] ?? 0 > former.lastLog { continue }
+            result.append(info)
+        }
+        return result.sorted(by: SyncState.SnapshotInfo.isNewer)
+    }
+
+    func readSnapshotIndexes(_ report: inout SyncReport) async throws {
+        guard let session else { return }
+        let found = try await indexes(session, known: state.snapshots, &report)
+        if found != state.snapshots { try main.change { $0.snapshots = found } }
+    }
+
+    /// Applies the snapshots that hold anything `replica` hasn't read, the
+    /// newest first. An older one is left alone, because it may still hold
+    /// entities that have been erased since.
+    func readSnapshots(_ session: Session, into replica: Replica, _ report: inout SyncReport) async throws {
+        next: for info in try await indexes(session, known: state.snapshots, &report) where info.addsTo(replica.state.applied, except: replica.state.device) {
+            for number in stride(from: 1, through: info.parts, by: 1) {
+                let part: SnapshotPart
+                do { part = try await open(SnapshotPart.self, info.part(number), by: info.device, session) } catch {
+                    guard note(error, info.part(number), &report) else { throw error }
+                    continue next
+                }
+                try replica.change { _ in
+                    for entity in part.entities {
+                        try receive(entity.entity, document: entity.document, tombstones: entity.tombstones ?? [], into: replica, &report)
+                    }
+                }
+            }
+            try replica.change { state in
+                for (writer, number) in info.covers where writer != state.device { state.applied[writer] = max(number, state.applied[writer] ?? 0) }
+                for blob in info.dropped where BlobReference(blob) != nil { try replica.drop(blob) }
+            }
+        }
+    }
+
+    /// Puts every entity in a new snapshot, in the outbox. Everything must
+    /// have gone into a log.
+    func writeSnapshot() throws {
+        try main.change { state in
+            state.writing = try makeSnapshot(of: main, by: state.device) { try main.enqueue($0, $1) }
+            state.erased = false
+        }
+    }
+
+    /// Passes the objects of a snapshot of `replica` to `put`, the index
+    /// last.
+    func makeSnapshot(of replica: Replica, by device: String, put: (String, Data) throws -> Void) throws -> SyncState.SnapshotInfo {
+        var info = SyncState.SnapshotInfo(device: device, random: UUID().uuidString.lowercased(), covers: replica.state.applied, parts: 0, at: now,
+                                          dropped: try replica.droppedBlobs().map(\.blob))
+        var entities: [SnapshotEntity] = [], size = 0
+        func flush() throws {
+            guard !entities.isEmpty else { return }
+            info.parts += 1
+            try put(info.part(info.parts), body(SnapshotPart(entities: entities)))
+            entities = []
+            size = 0
+        }
+        for id in try replica.allIDs() {
+            guard let entity = try replica.entity(id) else { continue }
+            let document = entity.document.save()
+            if size > 0, size + document.count > Self.partBytes { try flush() }
+            let tombstones = entity.marks.map(\.tombstone)
+            entities.append(SnapshotEntity(entity: id.description, document: document, tombstones: tombstones.isEmpty ? nil : tombstones))
+            size += document.count + 200
+        }
+        try flush()
+        try put(info.index, body(SnapshotIndex(covers: info.covers, at: now, parts: info.parts, dropped: info.dropped)))
+        return info
+    }
+
+    /// Reads this device's new snapshot back, and only then deletes the ones
+    /// it covers.
+    func finishSnapshot(_ session: Session, _ report: inout SyncReport) async throws {
+        guard let written = state.writing else { return }
+        do {
+            let index = try await open(SnapshotIndex.self, written.index, by: device, session)
+            guard index.covers == written.covers, index.parts == written.parts else { throw SyncError.damaged(written.index) }
+            for number in stride(from: 1, through: written.parts, by: 1) { _ = try await open(SnapshotPart.self, written.part(number), by: device, session) }
+        } catch ObjectStoreError.notFound {
+            // The store doesn't show it yet.
+            return
+        } catch is SyncError {
+            // What arrived isn't what was sent. Another one goes up later.
+            report.rejected.insert(written.index)
+            try await delete(written, session)
+            try main.change { state in
+                state.writing = nil
+                state.erased = true
+            }
+            return
+        }
+        try main.change { state in
+            state.snapshots = (state.snapshots.filter { $0.name != written.name } + [written]).sorted(by: SyncState.SnapshotInfo.isNewer)
+            state.writing = nil
+        }
+        for old in state.snapshots where old.name != written.name && !old.addsTo(written.covers, except: "") {
+            try await delete(old, session)
+            try main.change { $0.snapshots.removeAll { $0.name == old.name } }
+        }
+    }
+
+    private func delete(_ snapshot: SyncState.SnapshotInfo, _ session: Session) async throws {
+        for number in stride(from: 1, through: snapshot.parts, by: 1) { try await session.objects.delete(snapshot.part(number)) }
+        try await session.objects.delete(snapshot.index)
+    }
+}

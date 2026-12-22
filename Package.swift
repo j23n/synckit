@@ -1,0 +1,41 @@
+// swift-tools-version: 6.2
+import PackageDescription
+
+/// Automerge ships its Rust core prebuilt for Apple platforms only. On Linux,
+/// tools/automerge-linux/setup.sh builds the same library into .deps/.
+#if os(Linux)
+let automergeLinker: [LinkerSetting] = [.unsafeFlags(["-L\(Context.packageDirectory)/.deps", "-luniffi_automerge"])]
+#else
+let automergeLinker: [LinkerSetting] = []
+#endif
+
+let package = Package(
+    name: "SyncKit",
+    // CryptoKit has ML-DSA and X-Wing from iOS 26 and macOS 26.
+    platforms: [.iOS("26.0"), .macOS("26.0")],
+    products: [
+        .library(name: "SyncKit", targets: ["SyncKit"]),
+    ],
+    dependencies: [
+        .package(url: "https://github.com/apple/swift-crypto.git", from: "5.4.0"),
+        .package(url: "https://github.com/automerge/automerge-swift.git", exact: "0.7.2"),
+    ],
+    targets: [
+        .target(
+            name: "SyncKit",
+            dependencies: [
+                "CZlib", "CSQLite",
+                .product(name: "Crypto", package: "swift-crypto"),
+                .product(name: "Automerge", package: "automerge-swift"),
+            ],
+            linkerSettings: automergeLinker
+        ),
+        // zlib, which compresses what SyncKit seals: the system's on Apple
+        // platforms, Ubuntu's zlib1g-dev on Linux.
+        .systemLibrary(name: "CZlib", providers: [.apt(["zlib1g-dev"])]),
+        // SQLite, which holds each device's own copy: the system's on Apple
+        // platforms, Ubuntu's libsqlite3-dev on Linux.
+        .systemLibrary(name: "CSQLite", providers: [.apt(["libsqlite3-dev"])]),
+        .testTarget(name: "SyncKitTests", dependencies: ["SyncKit"]),
+    ]
+)

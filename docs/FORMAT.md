@@ -256,8 +256,9 @@ If two devices set up a vault at the same time, there are two. For a day after s
 - In the store, the vault's ID follows the first part of the name: `keys/1/…` is stored as `keys/<vault ID>/1/…`. So listing `keys/` finds every vault without listing everything. Pairing messages are outside any vault.
 - An object is never changed, only created or deleted.
 - Names use lowercase letters, digits, `-` and `/`. A name that doesn't fit is ignored, iCloud Drive's conflict copies among them. `<random>` is a lowercase UUID. Numbers are written without leading zeros.
-- A log's `<random>` is chosen when the log is made, so sending it again uses the same name. Two logs with the same device and number mean that device's database went back. Readers stop there until the keyring removes the old ID.
+- A log's `<random>` is chosen when the log is made, so sending it again uses the same name. Two logs with the same device and number, both signed by it, mean that device's database went back. Readers stop there until the keyring removes the old ID.
 - An object that opens but fails its check isn't applied, and the sync report lists it. A log that can't be applied stops that device's log there.
+- Anyone who can write to the store can put something under any name. What a device didn't sign says nothing about it: readers go by the log with that number that it did sign, and by the newest read marker that opens. A device that finds such junk under a name it's about to write deletes it.
 - An object that names a keyring version the device hasn't seen, or a key it doesn't have, means the store hasn't shown everything. The device then writes nothing until it does.
 
 ### Bodies
@@ -308,7 +309,7 @@ The store's listing may be incomplete for a while. A step that finds less than i
 
 ### Starting over
 
-A device's database went back when the store shows a log, read marker or snapshot of its own that it doesn't know, two of its logs share a number, another device's log or marker names a log of its own that it doesn't know, or the store holds something else under a name it's about to write.
+A device's database went back when the store shows a log, read marker or snapshot of its own that it doesn't know, two logs that it signed share a number, another device's log or marker names a log of its own that it doesn't know, or the store holds something else that it signed under a name it's about to write. Something it can't open yet doesn't count, but until it can, it writes nothing.
 
 1. It makes a new device ID and keys. It reads everything into a new copy, its own old logs up to `lastLog` included. `lastLog` is the last of its logs that everyone can read: those a snapshot covers and the ones after, up to a number that's missing or was used twice. It writes a snapshot of that copy, signed by the new ID and sealed under the keyring version it follows, which the others ignore for now. Then it writes a keyring version, signed with its old keys, that removes the old ID and adds the new one. In this order, the snapshots and logs of the old ID, which stop counting, are never the only ones.
 2. It reads everything again under the new ID.
@@ -417,6 +418,7 @@ Deleted objects may stay with the store for a while; iCloud Drive keeps some for
 - **Two devices that remove each other** each go on with their own list of devices until the person enters the recovery code on one of them. A thief with one of two devices can force this. They can't win it.
 - **Two devices that each change the recovery code** before they see the other's change stay apart too, and no code settles it. The person starts one of them from nothing and has it join the other.
 - **A new device during a dispute** joins the side of the device that adds it. Recovering on a device from outside needs `acceptingLosses`, and goes on from before the fork, so what either side wrote since must come in through a device.
+- **Junk can stop sync.** Something that names a key nobody has looks like an object that came early, so devices wait for the key. Whoever can write to the store could also delete everything in it. Nobody loses anything on their devices.
 - **A device in the vault is trusted.** It can delete entities, and claim that its snapshot covers logs it doesn't, so that others skip them.
 - **A deletion can be lost with a backup.** If a device deleted an entity, went back to a backup from before it, and the store lost the log with the deletion, the entity is alive again.
 - **An entity deleted from two histories.** An edit that hadn't gone out when the backup was made may come back for an entity that was since deleted and has a natural key. One with a random name stays erased.

@@ -251,3 +251,94 @@ private struct Thief {
         #expect(try await fresh.value("person:ada", "name") == "Ada")
     }
 }
+
+/// Whoever can write to the store puts things there under a device's names.
+@Suite struct JunkTests {
+    enum Junk: CaseIterable {
+        case noise, moved, byAnother
+
+        /// Something for `name` that its device didn't sign.
+        func object(_ name: String, _ vault: TestVault, by other: TestDevice) async throws -> Data {
+            switch self {
+            case .noise: Data([1, 2, 3])
+            // A real object of the same device under another name.
+            case .moved: try #require(vault.store.all.first { $0.key.hasPrefix("log/") && $0.key.contains(name.dropFirst(4).prefix(37)) }).value
+            case .byAnother: try await other.engine.seal(Data("junk".utf8), name: name)
+            }
+        }
+    }
+
+    /// A second log with a number that's in use, and one ahead.
+    @Test(arguments: Junk.allCases) func junkLogsChangeNothing(_ junk: Junk) async throws {
+        let vault = TestVault()
+        let devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1], id = await mac.id
+        let root = try #require(await mac.engine.state.vault)
+        try await mac.set("person:ada", "a", "1")
+        try await mac.sync()
+        let last = try #require(await mac.engine.state.applied[id])
+        var names: [String] = []
+        for number in [last, last + 1, last + 5] {
+            let name = "log/\(id)/\(number)/\(UUID().uuidString.lowercased())"
+            names.append("log/\(root)/" + name.dropFirst(4))
+            vault.store.all[names.last!] = try await junk.object(name, vault, by: phone)
+        }
+        #expect(try await phone.sync().rejected.isEmpty == false)
+        #expect(try await phone.value("person:ada", "a") == "1")
+        for round in 2..<5 {
+            try await mac.set("person:ada", "a", "\(round)")
+            try await vault.settle(devices)
+            #expect(try await phone.value("person:ada", "a") == "\(round)")
+        }
+        #expect(await mac.id == id)
+        try await expectSame(devices)
+
+        // A device that did go back still starts over, and reads its own logs.
+        let backup = try await mac.backup()
+        try await mac.set("person:ada", "b", "Before")
+        try await mac.sync()
+        try await mac.restore(backup)
+        try await mac.set("person:ada", "c", "After")
+        try await vault.settle(devices)
+        #expect(await mac.id != id)
+        #expect(try await phone.value("person:ada", "b") == "Before")
+        #expect(try await phone.value("person:ada", "c") == "After")
+        try await expectSame(devices)
+    }
+
+    /// Under the names a device is about to write, and far ahead of them.
+    @Test(arguments: [Junk.noise, .byAnother]) func junkMarkersChangeNothing(_ junk: Junk) async throws {
+        let vault = TestVault(), photo = try #require(EntityID.random(kind: "photo"))
+        let devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1], id = await mac.id
+        let root = try #require(await mac.engine.state.vault), next = await mac.engine.state.seenNumber + 1
+        for number in [next, next + 1, next + 1000] {
+            vault.store.all["seen/\(root)/\(id)/\(number)"] = try await junk.object("seen/\(id)/\(number)", vault, by: phone)
+        }
+        try await mac.set(photo.description, "place", "Private")
+        try await vault.settle(devices)
+        #expect(await mac.id == id)
+        // Erasing needs the marker of every device.
+        try await phone.engine.delete(photo)
+        try await vault.settle(devices, rounds: 4)
+        #expect(try await phone.engine.main.isErased(photo))
+        #expect(try await mac.engine.main.isErased(photo))
+        try await expectSame(devices)
+    }
+
+    /// Something that names a key this device doesn't know may be its own from
+    /// before its database went back. It waits, but doesn't start over.
+    @Test func whatCantBeOpenedYetStartsNothing() async throws {
+        let vault = TestVault()
+        let devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], id = await mac.id
+        let root = try #require(await mac.engine.state.vault), last = try #require(await mac.engine.state.applied[id])
+        let random = UUID().uuidString.lowercased(), stranger = Sealer(vault: root, current: .init(size: .bits256))
+        let name = "log/\(id)/\(last + 1)/\(random)", stored = "log/\(root)/\(id)/\(last + 1)/\(random)"
+        vault.store.all[stored] = try stranger.seal(Data("junk".utf8), name: name)
+        try await mac.set("person:ada", "a", "1")
+        #expect(try await mac.sync().isWaitingForKeyring)
+        #expect(await mac.id == id)
+        vault.store.all[stored] = nil
+        try await vault.settle(devices)
+        #expect(await mac.id == id)
+        try await expectSame(devices)
+    }
+}

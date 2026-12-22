@@ -267,6 +267,7 @@ public actor SyncEngine {
         try await writeLogs()
         try writeMarker()
         try await upload(&report)
+        guard !report.isWaitingForKeyring else { return report }
         try await cleanUp(&report)
         try await lookForOtherVaults(&report)
         try main.change { $0.lastSynced = now }
@@ -377,17 +378,27 @@ public actor SyncEngine {
     }
 
     /// Sends the outbox in order. Each body is signed and sealed only now,
-    /// with the keyring version this device follows now.
+    /// with the keyring version this device follows now. Stops at a name under
+    /// which the store holds something that can't be checked yet.
     func upload(_ report: inout SyncReport) async throws {
+        var cleared: Set<String> = []
         while let (name, body) = try main.nextOutgoing() {
             guard let session else { throw SyncError.notSetUp }
             do { try await session.objects.create(name, seal(body, name: name)) } catch ObjectStoreError.alreadyExists {
                 // Sent just before the app stopped, if it's this device's
-                // with the same body. Otherwise the store holds something
-                // else under this device's name.
-                let existing: Envelope
-                do { existing = try await openEnvelope(name, by: device, session) } catch is SyncError { throw SyncError.replaced(name) }
-                guard existing.body == body else { throw SyncError.replaced(name) }
+                // with the same body. With another body, its database went
+                // back.
+                do {
+                    guard try await openEnvelope(name, by: device, session).body == body else { throw SyncError.replaced(name) }
+                } catch SyncError.damaged, SyncError.untrusted {
+                    // Junk that someone else put there, which nobody can read.
+                    guard cleared.insert(name).inserted else { throw SyncError.damaged(name) }
+                    try await session.objects.delete(name)
+                    continue
+                } catch SyncError.unknownKeyring {
+                    _ = note(SyncError.unknownKeyring(name), name, &report)
+                    return
+                }
             }
             try main.change { _ in try main.sent(name) }
             report.uploaded += 1

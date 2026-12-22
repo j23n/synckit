@@ -48,21 +48,23 @@ extension SyncEngine {
                     let next = (replica.state.applied[writer] ?? 0) + 1
                     if let former = session.former, writer == former.id, next > former.lastLog { continue }
                     let candidates = logs.filter { $0.number == next }
-                    guard let log = candidates.first else {
-                        if logs.contains(where: { $0.number > next }) { isBlocked = true }
-                        continue
+                    if candidates.isEmpty, logs.contains(where: { $0.number > next }) { isBlocked = true }
+                    var found: [(log: LogName, body: LogBody)] = [], isUnsure = false
+                    for log in candidates {
+                        do { found.append((log, try await open(LogBody.self, log.name, by: writer, session))) } catch {
+                            guard note(error, log.name, &report) else { throw error }
+                            // Junk under the device's name changes nothing, but
+                            // this may be its log once the store shows more.
+                            if case ObjectStoreError.notFound = error { (isBlocked, isUnsure) = (true, true) }
+                            if case SyncError.unknownKeyring = error { isUnsure = true }
+                        }
                     }
-                    guard candidates.count == 1 else {
+                    // Without its next log, that device's log stops here,
+                    // because later ones build on it.
+                    guard !isUnsure, let (log, body) = found.first else { continue }
+                    guard found.count == 1 else {
                         // That device's database went back. It starts over.
                         report.rejected.insert("log/\(writer)/\(next)")
-                        continue
-                    }
-                    let body: LogBody
-                    do { body = try await open(LogBody.self, log.name, by: writer, session) } catch {
-                        // It stops this device's log here, because later logs
-                        // build on it.
-                        guard note(error, log.name, &report) else { throw error }
-                        if case ObjectStoreError.notFound = error { isBlocked = true }
                         continue
                     }
                     // Its writer read a log of this device's that this device
@@ -180,16 +182,17 @@ extension SyncEngine {
         if !new.isEmpty { try main.change { $0.seen.merge(new) { $1 } } }
     }
 
-    /// The newest read marker of each other device that counts, where it's
-    /// newer than the one numbered in `known`.
+    /// The newest read marker of each other device that counts and that opens,
+    /// where it's newer than the one numbered in `known`.
     func markers(_ session: Session, after known: [String: Int], _ report: inout SyncReport) async throws -> [String: SyncState.SeenRecord] {
-        let newest = Dictionary(grouping: try await session.objects.list("seen/").compactMap(Self.parseMarker), by: \.device)
-            .compactMapValues { $0.map(\.number).max() }
+        let listed = Dictionary(grouping: try await session.objects.list("seen/").compactMap(Self.parseMarker), by: \.device)
         var result: [String: SyncState.SeenRecord] = [:]
-        for (writer, number) in newest where writer != device && session.ring.isCurrent(writer) && number > known[writer] ?? 0 {
-            let name = "seen/\(writer)/\(number)"
-            do { result[writer] = .init(number: number, body: try await open(SeenBody.self, name, by: writer, session)) } catch {
-                guard note(error, name, &report) else { throw error }
+        for (writer, markers) in listed where writer != device && session.ring.isCurrent(writer) {
+            for number in markers.map(\.number).sorted(by: >) where result[writer] == nil && number > known[writer] ?? 0 {
+                let name = "seen/\(writer)/\(number)"
+                do { result[writer] = .init(number: number, body: try await open(SeenBody.self, name, by: writer, session)) } catch {
+                    guard note(error, name, &report) else { throw error }
+                }
             }
         }
         return result

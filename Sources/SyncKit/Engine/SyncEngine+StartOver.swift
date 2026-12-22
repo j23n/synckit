@@ -8,39 +8,54 @@ extension SyncEngine {
 
     /// Whether this device's database went back, for example to a backup: the
     /// store knows of a log of its own that it doesn't, or two of its own
-    /// logs share a number.
-    private func wentBack(_ session: Session) async throws -> Bool {
+    /// logs share a number. Anyone who can write to the store can put
+    /// something under its names, so only what it signed counts.
+    private func wentBack(_ session: Session, _ report: inout SyncReport) async throws -> Bool {
         if state.mustStartOver { return true }
         let known = state.applied[device] ?? 0
         let own = try await session.objects.list("log/\(device)/").compactMap(Self.parseLog)
-        if Dictionary(grouping: own, by: \.number).values.contains(where: { $0.count > 1 }) { return true }
         if state.seen.values.contains(where: { $0.body.applied[device] ?? 0 > known }) { return true }
         if state.snapshots.contains(where: { $0.covers[device] ?? 0 > known }) { return true }
         // A read marker or log of its own that it doesn't remember writing,
         // if it really is this device's.
         for number in try await session.objects.list("seen/\(device)/").compactMap({ Self.parseMarker($0)?.number }) where number > state.seenNumber {
-            if try await isMine("seen/\(device)/\(number)", session) { return true }
+            if try await isMine("seen/\(device)/\(number)", session, &report) { return true }
         }
         for log in own where log.number > known {
-            if try await isMine(log.name, session) { return true }
+            if try await isMine(log.name, session, &report) { return true }
+        }
+        for logs in Dictionary(grouping: own, by: \.number).values where logs.count > 1 {
+            if try await mine(logs, session, &report).count > 1 { return true }
         }
         return false
     }
 
-    private func isMine(_ name: String, _ session: Session) async throws -> Bool {
+    /// Whether this device signed an object. When it can't be opened yet,
+    /// the report says that something is missing, so that this device writes
+    /// nothing before it can tell.
+    private func isMine(_ name: String, _ session: Session, _ report: inout SyncReport) async throws -> Bool {
         do {
             _ = try await openEnvelope(name, by: device, session)
             return true
-        } catch SyncError.unknownKeyring { return true } catch is SyncError { return false } catch ObjectStoreError.notFound { return false }
+        } catch {
+            guard note(error, name, &report) else { throw error }
+            return false
+        }
+    }
+
+    private func mine(_ logs: [LogName], _ session: Session, _ report: inout SyncReport) async throws -> [LogName] {
+        var result: [LogName] = []
+        for log in logs where try await isMine(log.name, session, &report) { result.append(log) }
+        return result
     }
 
     /// The last of this device's logs that everyone can read: those a
     /// snapshot covers, and the ones after them, up to a number that is
     /// missing or was used twice.
-    private func lastReadableLog(_ session: Session) async throws -> Int {
+    private func lastReadableLog(_ session: Session, _ report: inout SyncReport) async throws -> Int {
         var last = state.snapshots.compactMap { $0.covers[device] }.max() ?? 0
         let own = Dictionary(grouping: try await session.objects.list("log/\(device)/").compactMap(Self.parseLog), by: \.number)
-        while let logs = own[last + 1], logs.count == 1, try await isMine(logs[0].name, session) { last += 1 }
+        while let logs = own[last + 1], try await mine(logs, session, &report).count == 1 { last += 1 }
         return last
     }
 
@@ -49,9 +64,9 @@ extension SyncEngine {
     func startOverIfNeeded(_ report: inout SyncReport) async throws {
         guard state.rebuild == nil, let session else { return }
         if state.replacing == nil {
-            guard session.ring.isCurrent(device), try await wentBack(session) else { return }
+            guard session.ring.isCurrent(device), try await wentBack(session, &report) else { return }
             let id = UUID().uuidString.lowercased()
-            let lastLog = try await lastReadableLog(session)
+            let lastLog = try await lastReadableLog(session, &report)
             try secrets.write(Self.keyName(id), PrivateKeys.generate(enclave: usesEnclave).serialize())
             try main.change { $0.replacing = .init(id: id, lastLog: lastLog) }
         }

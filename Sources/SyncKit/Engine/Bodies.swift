@@ -20,7 +20,7 @@ struct Envelope: Codable, Sendable {
 protocol Counting { var isSound: Bool { get } }
 extension LogBody: Counting { var isSound: Bool { Wire.areCounts(after) } }
 extension SnapshotIndex: Counting { var isSound: Bool { Wire.areCounts(covers) && (0...1 << 20).contains(parts) && erased.count.isMultiple(of: 16) } }
-extension SeenBody: Counting { var isSound: Bool { Wire.areCounts(applied) } }
+extension SeenBody: Counting { var isSound: Bool { Wire.areCounts(applied) && Wire.areCounts(missing ?? [:]) } }
 extension PairReply: Counting { var isSound: Bool { Wire.areCounts(applied) && Wire.isCount(version) } }
 
 /// Says that someone deleted an entity, having seen it at `heads`.
@@ -77,6 +77,10 @@ struct SnapshotEntity: Codable, Sendable {
 struct SeenBody: Codable, Sendable, Equatable {
     /// How far the writer has read every log, its own included.
     var applied: [String: Int]
+    /// By device, a log that the writer hasn't got past in a day, because it
+    /// or one it builds on is damaged or gone. Someone who has it answers with
+    /// a snapshot.
+    var missing: [String: Int]?
     /// The ID of the keyring version the writer follows.
     var keyring: Data
     var at: Date

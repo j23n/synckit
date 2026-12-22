@@ -89,7 +89,10 @@ extension SyncEngine {
             guard parts.count == 3, let node = byID[parts[2]], known[parts[1]]?.contains(parts[2]) != true,
                   let signer = node.payload.devices.first(where: { $0.id == parts[1] }) else { continue }
             let object: Data
-            do { object = try await store.get(name) } catch ObjectStoreError.notFound { continue }
+            do { object = try await store.get(name) } catch ObjectStoreError.notFound { continue } catch ObjectStoreError.unavailable {
+                report.unavailable.insert(name)
+                continue
+            }
             let plain: Data
             // One that can't be opened yet waits: it may be sealed under a
             // key this device doesn't have yet.
@@ -158,9 +161,11 @@ extension SyncEngine {
             }
             keyring = opened.adding(readKeys: readable.sealer.keys)
         }
-        try await settlePending(tree, choice)
+        let pending = state.pending
+        if state.catchUp == nil, state.rebuild == nil { try await removeAgain(choice) }
+        try await settle(pending, tree, choice)
         guard let keyring, keyring.id == last.id, state.catchUp == nil, state.rebuild == nil else { return }
-        try await makeLostChangesAgain(tree, choice)
+        try await passOn(tree, choice)
     }
 
     /// Keeps versions, which are never deleted, and returns the vault keys of
@@ -181,9 +186,9 @@ extension SyncEngine {
 
     /// Forgets this device's changes that can't lose any more, and writes
     /// those whose versions lost again on top of the version followed.
-    private func settlePending(_ tree: KeyringTree, _ choice: KeyringTree.Choice) async throws {
+    private func settle(_ changes: [PendingRecord], _ tree: KeyringTree, _ choice: KeyringTree.Choice) async throws {
         let lineage = tree.lineage(of: choice.version.id)
-        for pending in state.pending {
+        for pending in changes {
             let written = tree.versions.first { $0.name == pending.name }
             if pending.isUncertain {
                 if written == nil, now.timeIntervalSince(pending.since) < Self.leftoverAge { continue }
@@ -206,16 +211,20 @@ extension SyncEngine {
         }
     }
 
-    /// Makes the changes of versions that lost again, when nobody else may:
-    /// at once whoever this device already saw removed, and the others after
-    /// a day, because the device that made one may be lost itself.
-    private func makeLostChangesAgain(_ tree: KeyringTree, _ choice: KeyringTree.Choice) async throws {
-        let now = now
-        func isLate(_ date: Date) -> Bool { now.timeIntervalSince(date) > Self.patience }
+    /// Whether the device that made a change would have made it again by now.
+    private func isLate(_ date: Date) -> Bool { now.timeIntervalSince(date) > Self.patience }
+
+    /// Removes the devices again whose removal lost: at once those that this
+    /// device already saw removed, before it writes anything that they could
+    /// read, and the others after a day.
+    private func removeAgain(_ choice: KeyringTree.Choice) async throws {
         let removals = choice.lostRemovals.filter { $0.device.id != device && ($0.wasFollowed || isLate($0.at)) }
-        if !removals.isEmpty {
-            return try await writeKeyring(.remove(removals.reduce(into: [:]) { $0[$1.device.id] = $1.device.lastLog }))
-        }
+        if !removals.isEmpty { try await writeKeyring(.remove(removals.reduce(into: [:]) { $0[$1.device.id] = $1.device.lastLog })) }
+    }
+
+    /// Makes an addition again that lost, when the device that made it hasn't
+    /// for a day, and passes on the keys of versions that lost.
+    private func passOn(_ tree: KeyringTree, _ choice: KeyringTree.Choice) async throws {
         if let lost = choice.lostAdditions.first(where: { isLate($0.version.payload.createdAt) }) {
             let details = try Self.open(lost.version, for: state, secrets)?.details[lost.device.id]
             return try await writeKeyring(.add(lost.device, details ?? .init(name: "", kind: "")))

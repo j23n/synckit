@@ -1,10 +1,12 @@
 import CSQLite
 import Foundation
 
-struct DatabaseError: Error, CustomStringConvertible {
-    let code: Int32
-    let message: String
-    var description: String { "SQLite \(code): \(message)" }
+/// SQLite, or the file system under it, failed: the disk is full, or the file
+/// is damaged.
+public struct DatabaseError: Error, CustomStringConvertible {
+    public let code: Int32
+    public let message: String
+    public var description: String { "SQLite \(code): \(message)" }
 }
 
 /// A value a statement binds or a row holds.
@@ -34,21 +36,22 @@ final class Database: @unchecked Sendable {
 
     init(url: URL) throws {
         lock = open(url.path + "-lock", O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
-        guard lock >= 0, flock(lock, LOCK_EX | LOCK_NB) == 0 else {
-            if lock >= 0 { Foundation.close(lock) }
+        guard lock >= 0 else { throw DatabaseError(code: errno, message: "can't open the lock: \(String(cString: strerror(errno)))") }
+        // `deinit` closes everything when this throws.
+        guard flock(lock, LOCK_EX | LOCK_NB) == 0 else {
+            guard errno == EWOULDBLOCK else { throw DatabaseError(code: errno, message: "can't lock: \(String(cString: strerror(errno)))") }
             throw SyncError.inUse
         }
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
         let status = sqlite3_open_v2(url.path, &handle, flags, nil)
-        guard status == SQLITE_OK else {
-            let error = DatabaseError(code: status, message: handle.map { String(cString: sqlite3_errmsg($0)) } ?? "can't open")
-            sqlite3_close_v2(handle)
-            throw error
-        }
+        guard status == SQLITE_OK else { throw failure(status) }
         try run("PRAGMA journal_mode = WAL")
         // A committed transaction must survive a power cut: a log number may
         // never be used twice.
         try run("PRAGMA synchronous = FULL")
+        // On Apple's systems, `fsync` alone leaves data in the drive's cache.
+        try run("PRAGMA fullfsync = ON")
+        try run("PRAGMA checkpoint_fullfsync = ON")
         // Erased entities leave no readable remains in the file.
         try run("PRAGMA secure_delete = ON")
     }

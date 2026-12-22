@@ -70,8 +70,13 @@ public actor SyncEngine {
     var joinedWith: PairingCode?
     /// The offering device's side of pairing, by place.
     var offers: [String: Offering] = [:]
+    /// The places of codes that count no more, whatever the store still has.
+    var voidPlaces: Set<String> = []
 
-    private var running: Task<SyncReport, any Error>?
+    /// The sync that hasn't begun yet, which every call joins.
+    private var upcoming: UUID?
+    /// The syncs that someone waits for.
+    private var runs: [UUID: Run] = [:]
     private var isBusy = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
 
@@ -80,10 +85,12 @@ public actor SyncEngine {
     var downloads: [BlobReference: Download] = [:]
     /// The files that are being attached and that no entity refers to yet.
     var attaching: Set<String> = []
-    /// How many edits were made since the app started, and how many of them
-    /// the last logs written have.
-    var edits = 0
-    var editsInLogs = 0
+
+    private struct Run {
+        var task: Task<SyncReport, any Error>
+        var waiting = 0
+        var cancelled = 0
+    }
 
     struct Download {
         var id = UUID()
@@ -102,6 +109,9 @@ public actor SyncEngine {
         var offer: Data?
         var hasSentRequest = false
         var isConfirmed = false
+        /// The commitment's bytes, and whether they're in the store.
+        var commit: Data
+        var hasSentCommit = false
     }
 
     struct Offering: Sendable {
@@ -109,6 +119,7 @@ public actor SyncEngine {
         var offer: Data
         /// The ID of the keyring version it names.
         var keyring: Data
+        var isSent = false
         /// The device the person approved.
         var approved: String?
     }
@@ -140,6 +151,8 @@ public actor SyncEngine {
         self.clock = clock
         try Self.prepare(folder)
         main = try Replica(url: folder.appendingPathComponent("sync.sqlite"))
+        // Left by a stop while everything was read again.
+        Replica.remove(at: Self.rebuildFile(folder))
         if let object = main.state.keyring {
             keys = try secrets.read(Self.keyName(main.state.device)).map { try PrivateKeys(serialized: $0) }
             keyring = try Self.open(Keyring.decode(object), for: main.state, secrets)?.adding(readKeys: Self.readKeys(main, secrets))
@@ -156,7 +169,7 @@ public actor SyncEngine {
                 }
             }
         }
-        try Self.sweepBlobs(folder: folder, main, besides: [])
+        Self.sweepBlobs(folder: folder, main, besides: [])
     }
 
     /// Lets go of the folder, so that another engine can open it. Don't use
@@ -201,24 +214,37 @@ public actor SyncEngine {
         return try await body()
     }
 
-    /// Sends and fetches everything new but blobs. A second call while one is
-    /// running waits for that one, and starts again only if that one was too
-    /// early for the latest edit.
+    /// Sends and fetches everything new but blobs. Calls made while one is
+    /// running share the next one, because the running one may be past what
+    /// they're about. It stops, between two steps, once everyone who waits for
+    /// it is cancelled.
     @discardableResult
     public func sync() async throws -> SyncReport {
-        if let running {
-            let edits = edits, report = try await running.value
-            guard edits > editsInLogs, phase == .on, !report.isWaitingForKeyring else { return report }
-            // Someone else waiting may have started it already.
-            if let running = self.running { return try await running.value }
+        let id = upcoming ?? UUID()
+        upcoming = id
+        let task = runs[id]?.task ?? Task {
+            try await exclusively {
+                if upcoming == id { upcoming = nil }
+                return try await run()
+            }
         }
-        let task = Task {
-            // Here, so that it's gone before anyone who waits goes on.
-            defer { running = nil }
-            return try await exclusively { try await run() }
-        }
-        running = task
-        return try await task.value
+        runs[id, default: Run(task: task)].waiting += 1
+        defer { leave(id) }
+        return try await withTaskCancellationHandler { try await task.value } onCancel: { Task { await cancel(id) } }
+    }
+
+    /// Someone who waited for a sync was cancelled.
+    private func cancel(_ id: UUID) {
+        runs[id]?.cancelled += 1
+        guard let run = runs[id], run.cancelled >= run.waiting else { return }
+        run.task.cancel()
+        // Whoever comes next starts another.
+        if upcoming == id { upcoming = nil }
+    }
+
+    private func leave(_ id: UUID) {
+        if upcoming == id { upcoming = nil }
+        runs[id] = nil
     }
 
     /// One sync (docs/FORMAT.md, "Syncing"). When it finds something else
@@ -236,6 +262,7 @@ public actor SyncEngine {
     }
 
     private func runOnce() async throws -> SyncReport {
+        try Task.checkCancellation()
         guard !state.removed else { throw SyncError.removed }
         guard state.keyring != nil else { throw SyncError.notSetUp }
         var report = SyncReport()
@@ -259,6 +286,7 @@ public actor SyncEngine {
             return report
         }
         try await readLogs(session, into: main, &report)
+        try await noteWhereStuck(session, &report)
         try sendSurplus(session)
         try await readLostLogs(session, &report)
         if let catchUp = state.catchUp, session.reaches(state.applied, catchUp) {
@@ -360,6 +388,7 @@ public actor SyncEngine {
     func note(_ error: any Error, _ name: String, _ report: inout SyncReport) -> Bool {
         switch error {
         case ObjectStoreError.notFound: return true
+        case ObjectStoreError.unavailable: report.unavailable.insert(name)
         case SyncError.unknownKeyring: report.waitingFor.insert(name.split(separator: "/").dropFirst().first.map(String.init) ?? name)
         case is SyncError: report.rejected.insert(name)
         default: return false
@@ -371,6 +400,7 @@ public actor SyncEngine {
     /// with the keyring version this device follows now.
     func upload(_ report: inout SyncReport) async throws {
         while let (name, body) = try main.nextOutgoing() {
+            try Task.checkCancellation()
             guard let session else { throw SyncError.notSetUp }
             do { try await session.objects.create(name, seal(body, name: name)) } catch ObjectStoreError.alreadyExists {
                 // Sent just before the app stopped, if it's this device's

@@ -2,57 +2,6 @@ import Foundation
 import Testing
 @testable import SyncKit
 
-/// Runs something while the engine waits for the store.
-private final class HookStore: ObjectStore, @unchecked Sendable {
-    typealias Hook = @Sendable (String) async throws -> Void
-    let base: MemoryStore
-    private let lock = NSLock()
-    private var hooks: (create: Hook?, created: Hook?, get: Hook?)
-
-    init(_ base: MemoryStore) { self.base = base }
-
-    /// Before and after an object is written, and before one is read.
-    func on(create: Hook? = nil, created: Hook? = nil, get: Hook? = nil) { lock.withLock { hooks = (create, created, get) } }
-
-    func list(_ prefix: String) async throws -> [String] { try await base.list(prefix) }
-
-    func get(_ name: String) async throws -> Data {
-        try await lock.withLock { hooks.get }?(name)
-        return try await base.get(name)
-    }
-
-    func create(_ name: String, _ data: Data) async throws {
-        try await lock.withLock { hooks.create }?(name)
-        try await base.create(name, data)
-        try await lock.withLock { hooks.created }?(name)
-    }
-
-    func delete(_ name: String) async throws { try await base.delete(name) }
-}
-
-private struct Offline: Error {}
-
-/// True the first time it's asked.
-private final class Once: @unchecked Sendable {
-    private let lock = NSLock()
-    private var isTaken = false
-    func take() -> Bool {
-        lock.withLock {
-            defer { isTaken = true }
-            return !isTaken
-        }
-    }
-}
-
-private final class Box<Value: Sendable>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: Value?
-    var value: Value? {
-        get { lock.withLock { stored } }
-        set { lock.withLock { stored = newValue } }
-    }
-}
-
 /// Calls that overlap, and the app's bookkeeping when one fails.
 @Suite struct OverlapTests {
     @Test func whatChangedIsReportedUntilTheAppHandlesIt() async throws {
@@ -100,6 +49,49 @@ private final class Box<Value: Sendable>: @unchecked Sendable {
         })
         try await mac.sync()
         _ = try await #require(second.value).value
+        #expect(try await mac.engine.hasUnsentEdits() == false)
+    }
+
+    /// Another device writes something, and the app hears of it, while a sync
+    /// runs that's past reading.
+    @Test func aSyncDuringASyncReadsAgain() async throws {
+        let vault = TestVault(), store = HookStore(vault.store), mac = try await vault.first()
+        let phone = try TestDevice("iPhone", store, vault.clock)
+        try await vault.pair(phone, via: mac)
+        try await vault.settle([mac, phone])
+        try await phone.set("person:bob", "x", "1")
+        let once = Once(), later = Box<[Task<SyncReport, any Error>]>()
+        store.on(create: { name in
+            guard name.hasPrefix("log/"), once.take() else { return }
+            try await mac.set("person:ada", "name", "Newer")
+            try await mac.sync()
+            later.value = (0..<3).map { _ in Task { try await phone.engine.sync() } }
+            try await Task.sleep(for: .milliseconds(100))
+        })
+        try await phone.sync()
+        // They share one.
+        var reports: [SyncReport] = []
+        for task in try #require(later.value) { reports.append(try await task.value) }
+        #expect(reports[0].appliedLogs == 1)
+        #expect(reports.allSatisfy { $0 == reports[0] })
+        #expect(try await phone.value("person:ada", "name") == "Newer")
+    }
+
+    @Test func aSyncStopsWhenNobodyWaits() async throws {
+        let vault = TestVault(), store = HookStore(vault.store), mac = try TestDevice("Mac", store, vault.clock)
+        try await mac.engine.start(savedCode: vault.code)
+        try await mac.set("person:a", "x", "1")
+        store.on(create: { _ in try await Task.sleep(for: .milliseconds(200)) })
+        // The first runs, and the other two share the next.
+        var tasks: [Task<SyncReport, any Error>] = []
+        for _ in 0..<3 {
+            tasks.append(Task { try await mac.engine.sync() })
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        tasks[0].cancel()
+        tasks[1].cancel()
+        await #expect(throws: CancellationError.self) { try await tasks[0].value }
+        _ = try await tasks[2].value
         #expect(try await mac.engine.hasUnsentEdits() == false)
     }
 
@@ -163,6 +155,105 @@ private final class Box<Value: Sendable>: @unchecked Sendable {
         try await phone.engine.confirmJoining(with: code)
         #expect(try await phone.engine.continueJoining(with: code) == .joined)
         #expect(await mac.engine.devices().count == 2)
+    }
+
+    /// The connection drops before or after each message of pairing went up.
+    /// Whoever tries again goes on.
+    @Test(arguments: [false, true]) func pairingGoesOnAfterAFailure(afterwards: Bool) async throws {
+        let vault = TestVault(), stores = [HookStore(vault.store), HookStore(vault.store)]
+        let mac = try TestDevice("Mac", stores[0], vault.clock), phone = try TestDevice("iPhone", stores[1], vault.clock)
+        try await mac.engine.start(savedCode: vault.code)
+        let failed = Box<Set<String>>()
+        for store in stores {
+            let fail: HookStore.Hook = { name in
+                guard name.hasPrefix("pair/"), failed.value?.contains(name) != true else { return }
+                failed.value = (failed.value ?? []).union([name])
+                throw Offline()
+            }
+            if afterwards { store.on(created: fail) } else { store.on(create: fail) }
+        }
+        let code = PairingCode(app: testApp.id), offered = vault.clock.now
+        await #expect(throws: Offline.self) { try await phone.engine.requestToJoin(with: code, keepingEdits: false) }
+        try await phone.engine.requestToJoin(with: code, keepingEdits: false)
+        try await phone.engine.requestToJoin(with: code, keepingEdits: false)
+        var isApproved = false, progress = JoinProgress.waiting
+        for _ in 0..<12 where progress != .joined {
+            do {
+                if !isApproved, let request = try await mac.engine.joinRequest(for: code, offeredAt: offered) {
+                    try await mac.engine.approve(request, for: code, offeredAt: offered)
+                    isApproved = true
+                }
+            } catch is Offline {}
+            do {
+                progress = try await phone.engine.continueJoining(with: code)
+                if case .confirm = progress { try await phone.engine.confirmJoining(with: code) }
+            } catch is Offline {}
+        }
+        #expect(progress == .joined)
+        #expect(failed.value?.count == 4)
+        try await vault.settle([mac, phone])
+        try await expectSame([mac, phone])
+    }
+
+    /// Someone swaps the commitment, and the store can't be reached when the
+    /// code is made useless. It stays useless.
+    @Test func aCodeSomeoneTamperedWithNeverCountsAgain() async throws {
+        let vault = TestVault(), mac = try await vault.first(), phone = try vault.device("iPhone"), thief = try vault.device("Thief")
+        let code = PairingCode(app: testApp.id), offered = vault.clock.now
+        try await phone.engine.requestToJoin(with: code, keepingEdits: false)
+        _ = try await mac.engine.joinRequest(for: code, offeredAt: offered)
+        vault.store.all[code.name("commit")] = nil
+        try await thief.engine.requestToJoin(with: code, keepingEdits: false)
+        vault.store.stop(after: 0)
+        await #expect(throws: SyncError.untrusted("commit")) { try await mac.engine.joinRequest(for: code, offeredAt: offered) }
+        vault.store.stop(after: nil)
+        await #expect(throws: SyncError.codeExpired) { try await mac.engine.joinRequest(for: code, offeredAt: offered) }
+    }
+
+    /// A device from another vault joins, keeping what it has, and recovers
+    /// before it has synced.
+    @Test func recoveringRightAfterJoiningKeepsEverything() async throws {
+        let vault = TestVault(), mac = try await vault.first(), other = try vault.device("Other"), phone = try vault.device("iPhone")
+        try await other.set("person:zoe", "name", "Zoe")
+        try await other.engine.start(savedCode: RecoveryCode(), besidesOthers: true)
+        try await vault.pair(phone, via: other)
+        let code = try await almostJoin(phone, via: mac, vault, keepingEdits: true)
+        #expect(try await phone.engine.continueJoining(with: code) == .joined)
+        try await phone.engine.recover(with: vault.code, keepingEdits: true, acceptingLosses: true)
+        #expect(try await phone.value("person:ada", "name") == "Ada")
+        #expect(try await phone.value("person:zoe", "name") == "Zoe")
+    }
+
+    /// The folder for blobs is gone while the device starts over.
+    @Test func startingOverGoesOnWithoutTheBlobsFolder() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1]
+        let backup = try await mac.backup()
+        try await mac.set("person:ada", "x", "1")
+        try await vault.settle(devices)
+        try await mac.restore(backup)
+        let blobs = mac.folder.appendingPathComponent("blobs")
+        try FileManager.default.removeItem(at: blobs)
+        try await mac.sync()
+        try await mac.set("person:ada", "name", "After")
+        try await vault.settle(devices)
+        #expect(try await phone.value("person:ada", "name") == "After")
+        #expect(try await phone.sync().rejected.isEmpty)
+    }
+
+    /// What a removed device still had to send doesn't go into its new vault.
+    @Test func aNewVaultStartsWithAnEmptyOutbox() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1]
+        try await phone.set("person:x", "a", "1")
+        let old = await phone.id
+        vault.store.stop(after: 0)
+        _ = try? await phone.sync()
+        vault.store.stop(after: nil)
+        try await mac.engine.remove(old)
+        await #expect(throws: SyncError.removed) { try await phone.sync() }
+        try await phone.engine.start(savedCode: RecoveryCode(), besidesOthers: true)
+        let new = try #require(await phone.engine.state.vault)
+        #expect(!vault.store.all.keys.contains { $0.contains(new) && $0.contains(old) })
+        #expect(try await phone.value("person:x", "a") == "1")
     }
 
     @Test(arguments: [false, true]) func startingCanStop(afterwards: Bool) async throws {

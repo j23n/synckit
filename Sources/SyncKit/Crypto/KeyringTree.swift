@@ -170,6 +170,9 @@ struct KeyringTree {
         guard var version = versions.first else { return nil }
         let mine = current.map(lineage) ?? []
         var alive = Set(versions.map(\.id)), path: Set<Data> = [version.id], overruled: Set<Data> = [], isDisputed = false
+        /// Sides where the recovery code was changed, next to others where it
+        /// was changed too.
+        var codeSides: [Data] = []
         // `plain` is what everyone with these versions works out. A device
         // also takes for granted what it already followed, up to the first
         // version that is void for everyone.
@@ -190,7 +193,7 @@ struct KeyringTree {
                 let winner: Keyring.Checked
                 if replaced.count > 1 {
                     guard let own = replaced.first(where: { mine.contains($0.id) }) else { return .stalemate(replaced) }
-                    isDisputed = true
+                    codeSides.append(own.id)
                     winner = own
                 } else {
                     func uses(_ side: Keyring.Checked) -> Int { below[side.id]?.recoverySignatures[recovery] ?? 0 }
@@ -216,6 +219,10 @@ struct KeyringTree {
             if plain[version.id] != .counts { isDisputed = true }
             path.insert(version.id)
         }
+        // No use of a code brings those sides together. It's over once every
+        // device that is still listed is on this one.
+        let listed = Set(version.payload.devices.map(\.id))
+        if codeSides.contains(where: { below[$0].map { listed.isSubset(of: $0.followers) } != true }) { isDisputed = true }
         var choice = Choice(version: version, isDisputed: isDisputed, overruled: overruled)
         addLost(to: &choice, path: path, mine: mine, standing.filter { alive.contains($0.key) && !path.contains($0.key) })
         return .follow(choice)

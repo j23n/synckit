@@ -42,7 +42,13 @@ try await engine.uploadBlobs()
 
 **Adding a device.** The device in the vault shows a `PairingCode` and calls `joinRequest(for:offeredAt:)` every few seconds. The new one calls `requestToJoin(with:keepingEdits:)`, which asks whether what's on it goes into the vault, then `continueJoining(with:)` every few seconds. Both show a number. When the person says they match, the new device calls `confirmJoining(with:)` and the other one `approve(_:for:offeredAt:)`.
 
-**What the app must show:** devices from `devices()` with a way to remove one, `quietDevices`, objects that stay in `rejected`, `isLeftOut`, `isKeyringDisputed`, `recoveryCodeChanged`, `otherVault`, and the errors `keyringStalemate`, `removed`, `needsNewerApp`, `wentBackwards` and `contentLost`. Each is documented where it's declared.
+**When a sync throws,** some of it may have been done. Call `unhandledChanges()` then, and when the app starts, for the entities it changed.
+
+**What the app must show:** devices from `devices()` with a way to remove one, `quietDevices`, objects that stay in `rejected` and devices that stay in `behind`, `isLeftOut`, `isKeyringDisputed`, `recoveryCodeChanged`, `otherVault`, and the errors `keyringStalemate`, `removed`, `needsNewerApp`, `wentBackwards` and `contentLost`. Each is documented where it's declared.
+
+**When devices disagree.** If two devices removed each other, the person enters the recovery code on one they still have (`recover(with:keeping:keepingEdits:side:acceptingLosses:)`), which keeps everything it has. A new device asks `keyringSides(with:)` first and shows the lists of devices to pick from.
+
+**Stores.** `FolderObjectStore` uses the local file system. For a folder in iCloud Drive, pass a `FolderAccess` that coordinates access and downloads files first.
 
 ## Three kinds of app
 
@@ -58,4 +64,4 @@ All entities are on every device, so a library's metadata has to fit. Only one e
 
 On a Mac, run `swift test`. On Linux, install `zlib1g-dev`, `libsqlite3-dev` and Rust, run `tools/automerge-linux/setup.sh` once, then `swift test`.
 
-`SYNCKIT_CHAOS=100 swift test --filter Chaos` runs 100 random histories, with devices that go offline, go back to a backup and stop at any moment, over a store that shows things late.
+`SYNCKIT_CHAOS=100 swift test --filter Chaos` runs 100 random histories, with devices that go offline, go back to a backup and stop at any moment, over a store that shows things late. `--filter Disagreement` has devices that all remove each other, and `--filter Stress` calls everything at once.

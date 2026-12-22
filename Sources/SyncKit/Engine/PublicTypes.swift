@@ -57,6 +57,13 @@ public struct SyncReport: Sendable, Equatable {
     /// and stop that device's log. One that stays here is worth telling the
     /// person about: something in the store is damaged or missing.
     public var rejected: Set<String> = []
+    /// Objects that the store lists but couldn't hand over. They hold up only
+    /// what the same device wrote after them, and are tried again.
+    public var unavailable: Set<String> = []
+    /// Devices that wrote more than this one can read yet. Normal for a
+    /// moment. After a day this device asks the others for what it misses, so
+    /// one that stays here for days is worth telling the person about.
+    public var behind: Set<String> = []
     /// The store holds objects written under a keyring version it doesn't
     /// show. This device sends nothing until it does. Normal for a moment
     /// after another device was added or removed.
@@ -75,7 +82,9 @@ public struct SyncReport: Sendable, Equatable {
     /// Two devices removed each other. This device stays with the list of
     /// devices it follows and goes on, but others may follow the other one.
     /// Show the list. ``SyncEngine/recover(with:keeping:keepingEdits:side:acceptingLosses:)``
-    /// on a device that the person still has settles it.
+    /// on a device that the person still has settles it. Also when the recovery
+    /// code was changed on two devices at once: then add the devices with the
+    /// one code again from a device with the other, and remove their old IDs.
     public var isKeyringDisputed = false
     /// Another device changed the recovery code: one saved here is void.
     public var recoveryCodeChanged = false

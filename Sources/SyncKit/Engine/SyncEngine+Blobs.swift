@@ -16,9 +16,12 @@ extension SyncEngine {
 
     /// Deletes files of blobs that nothing here knows, left by a stop.
     /// `attaching` are those that nothing refers to yet.
-    static func sweepBlobs(folder: URL, _ replica: Replica, besides attaching: Set<String>) throws {
-        let known = Set(try (replica.referencedBlobs() + replica.droppedBlobs().map(\.blob)).compactMap { BlobReference($0)?.fileName }).union(attaching)
-        for name in try FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("blobs").path)
+    /// What it can't delete now goes another time.
+    static func sweepBlobs(folder: URL, _ replica: Replica, besides attaching: Set<String>) {
+        guard let blobs = try? replica.referencedBlobs() + replica.droppedBlobs().map(\.blob),
+              let names = try? FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("blobs").path) else { return }
+        let known = Set(blobs.compactMap { BlobReference($0)?.fileName }).union(attaching)
+        for name in names
             where !known.contains(name.hasSuffix(".part") ? String(name.dropLast(5)) : name) {
             try? FileManager.default.removeItem(at: blobFile(folder, name))
         }
@@ -63,10 +66,13 @@ extension SyncEngine {
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
         var hashes: [Data] = [], size = 0
-        while let chunk = try handle.read(upToCount: BlobReference.chunkSize), !chunk.isEmpty {
+        // Foundation holds on to each chunk until the pool drains.
+        while try releasing({
+            guard let chunk = try handle.read(upToCount: BlobReference.chunkSize), !chunk.isEmpty else { return false }
             hashes.append(Data(SHA256.hash(data: chunk)))
             size += chunk.count
-        }
+            return true
+        }) {}
         return (hashes.isEmpty ? [Data(SHA256.hash(data: Data()))] : hashes, size)
     }
 
@@ -79,7 +85,7 @@ extension SyncEngine {
             try main.addUpload(reference.description, hashes: hashes)
         }
         attaching.remove(reference.fileName)
-        try noteEdit()
+        try freeWhatIsGone()
     }
 
     /// The blobs an entity refers to, by name. To drop one, delete the field
@@ -264,22 +270,27 @@ extension SyncEngine {
         if !FileManager.default.fileExists(atPath: part.path) { try Data().write(to: part) }
         let handle = try FileHandle(forUpdating: part)
         defer { try? handle.close() }
-        // Only checked chunks are written, but the last may be cut short.
-        var next = Int(try handle.seekToEnd()) / BlobReference.chunkSize + 1
-        if next > reference.chunks { next = 1 }
-        try handle.truncate(atOffset: UInt64((next - 1) * BlobReference.chunkSize))
+        func matches(_ hash: Data, _ number: Int) -> Bool { hashes.map { $0[number - 1] == hash } ?? (BlobReference.hash([hash]) == reference.hash) }
+        // Only checked chunks were written, but after a power cut some may not
+        // have reached the disk.
+        let written = try await Self.hashesOfPart(part)
+        var next = 1
+        while next <= min(written.hashes.count, reference.chunks), matches(written.hashes[next - 1], next) { next += 1 }
+        if next > reference.chunks, written.size != reference.size { next = reference.chunks }
+        try handle.truncate(atOffset: UInt64(min((next - 1) * BlobReference.chunkSize, reference.size)))
+        try handle.seekToEnd()
         while next <= reference.chunks {
             try Task.checkCancellation()
             let content = try await get(next)
             let hash = Data(SHA256.hash(data: content))
-            guard hashes.map({ $0[next - 1] == hash }) ?? (BlobReference.hash([hash]) == reference.hash),
+            guard matches(hash, next),
                   content.count == (next < reference.chunks ? BlobReference.chunkSize : reference.size - (next - 1) * BlobReference.chunkSize) else {
                 throw SyncError.damaged(reference.objectName(next))
             }
             try handle.write(contentsOf: content)
             next += 1
         }
-        try handle.synchronize()
+        try syncToDisk(part)
         // Nothing may refer to it any more by now.
         guard try main.isReferenced(reference.description) else {
             try? FileManager.default.removeItem(at: part)
@@ -288,6 +299,13 @@ extension SyncEngine {
         let url = file(reference)
         try FileManager.default.moveItem(at: part, to: url)
         return url
+    }
+
+    /// The hashes of the chunks in a file that was partly downloaded, worked
+    /// out away from the actor.
+    private nonisolated static func hashesOfPart(_ file: URL) async throws -> (hashes: [Data], size: Int) {
+        let read = try readHashes(file)
+        return read.size == 0 ? ([], 0) : read
     }
 
     // MARK: Collecting
@@ -329,5 +347,19 @@ func syncToDisk(_ url: URL) throws {
     let descriptor = open(url.path, O_RDONLY)
     guard descriptor >= 0 else { throw CocoaError(.fileReadUnknown) }
     defer { close(descriptor) }
+    #if canImport(Darwin)
+    // `fsync` alone leaves data in the drive's cache. Not every volume can do
+    // more.
+    if fcntl(descriptor, F_FULLFSYNC) == 0 { return }
+    #endif
     guard fsync(descriptor) == 0 else { throw CocoaError(.fileWriteUnknown) }
+}
+
+/// Runs `body` and releases what Foundation autoreleased in it.
+func releasing<T>(_ body: () throws -> T) rethrows -> T {
+    #if canImport(Darwin)
+    try autoreleasepool(invoking: body)
+    #else
+    try body()
+    #endif
 }

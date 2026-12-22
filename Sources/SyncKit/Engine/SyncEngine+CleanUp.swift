@@ -41,15 +41,20 @@ extension SyncEngine {
             // device that still has edits of a removed one to pass on.
             guard let marker = state.seen[other.id]?.body, marker.keyring == session.ring.id,
                   state.applied[other.id] ?? 0 >= marker.applied[other.id] ?? 0 else { return false }
-            return noted.allSatisfy { marker.applied[$0.key] ?? 0 >= min($0.value, lastLogs[$0.key] ?? $0.value) }
+            // What a device wrote that was never added after all, because its
+            // addition lost, doesn't count.
+            return noted.allSatisfy { writer, number in
+                (!session.ring.isCurrent(writer) && lastLogs[writer] == nil) || marker.applied[writer] ?? 0 >= min(number, lastLogs[writer] ?? number)
+            }
         }
     }
 
     private func eraseSettled(_ session: Session) throws {
-        for id in try main.deadIDs() where id.isRandom {
-            guard let noted = try main.noted(id), isSettled(noted, session) else { continue }
-            try main.change { _ in try main.erase(id) }
+        let settled = try main.deadIDs().filter { id in
+            guard id.isRandom, let noted = try main.noted(id) else { return false }
+            return isSettled(noted, session)
         }
+        if !settled.isEmpty { try main.change { _ in for id in settled { try main.erase(id) } } }
     }
 
     private func needsSnapshot(_ logs: [LogName], _ session: Session) throws -> Bool {
@@ -58,12 +63,28 @@ extension SyncEngine {
         if state.mustWriteSnapshot { return true }
         // What a removed device wrote counts only through a snapshot.
         if session.ring.removed.contains(where: { newest.covers[$0.id] ?? 0 < $0.lastLog && state.applied[$0.id] ?? 0 >= $0.lastLog }) { return true }
+        // A device can't get past a log that this one has read. Whoever wrote
+        // it answers at once, and the others after a day.
+        for (reader, record) in state.seen where session.ring.isCurrent(reader) {
+            for (writer, number) in record.body.missing ?? [:] where session.ring.isCurrent(writer) && state.applied[writer] ?? 0 >= number {
+                let mayWait = writer != device && now.timeIntervalSince(record.body.at) < Self.patience
+                if !mayWait, !state.snapshots.contains(where: { $0.covers[writer] ?? 0 >= number }) { return true }
+            }
+        }
         let listed = Dictionary(grouping: logs, by: \.device).mapValues { Set($0.map(\.number)) }
         // Logs after the newest snapshot are gone, because one that covered
         // them no longer counts.
         for device in session.ring.devices.map(\.id) {
             let covered = newest.covers[device] ?? 0
             if state.applied[device] ?? 0 > covered, listed[device]?.contains(covered + 1) != true { return true }
+        }
+        // Any other may just not show yet.
+        let hasGap = session.ring.devices.map(\.id).contains { device in
+            let numbers = listed[device] ?? []
+            return stride(from: (newest.covers[device] ?? 0) + 1, through: state.applied[device] ?? 0, by: 1).contains { !numbers.contains($0) }
+        }
+        if hasGap, let since = state.gapSince { if now.timeIntervalSince(since) > Self.patience { return true } } else if hasGap != (state.gapSince != nil) {
+            try main.change { $0.gapSince = hasGap ? now : nil }
         }
         let uncovered = session.ring.devices.reduce(0) { $0 + max(0, (state.applied[$1.id] ?? 0) - (newest.covers[$1.id] ?? 0)) }
         // A big snapshot is worth more logs.

@@ -31,7 +31,11 @@ extension SyncEngine {
         do {
             _ = try await openEnvelope(name, by: device, session)
             return true
-        } catch SyncError.unknownKeyring { return true } catch is SyncError { return false } catch ObjectStoreError.notFound { return false }
+        } catch SyncError.unknownKeyring(let what) {
+            // Verified, but written under a version that doesn't show yet.
+            // Under a vault key nobody knows, it could be anything.
+            return what == name
+        } catch is SyncError { return false } catch ObjectStoreError.notFound { return false }
     }
 
     /// The last of this device's logs that everyone can read: those a
@@ -89,8 +93,10 @@ extension SyncEngine {
 
     // MARK: Reading everything again
 
+    static func rebuildFile(_ folder: URL) -> URL { folder.appendingPathComponent("rebuild.sqlite") }
+
     func freshReplica(_ id: String) throws -> Replica {
-        let url = folder.appendingPathComponent("rebuild.sqlite")
+        let url = Self.rebuildFile(folder)
         Replica.remove(at: url)
         let fresh = try Replica(url: url)
         try fresh.change { $0.device = id }
@@ -226,6 +232,6 @@ extension SyncEngine {
             for id in before.keys { try main.noteChange(id) }
         }
         actor = ActorId()
-        try Self.sweepBlobs(folder: folder, main, besides: attaching)
+        Self.sweepBlobs(folder: folder, main, besides: attaching)
     }
 }

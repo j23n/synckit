@@ -25,7 +25,7 @@ extension SyncEngine {
     public func edit<T: Sendable>(_ id: EntityID, _ change: @Sendable (Document) throws -> T) throws -> T {
         try requireEditing()
         let result = try main.change { state in try edit(id, &state, change) }
-        try noteEdit()
+        try freeWhatIsGone()
         return result
     }
 
@@ -37,7 +37,7 @@ extension SyncEngine {
             for (id, change) in changes { try edit(id, &state, change) }
             for id in deleted { try delete(id, &state) }
         }
-        try noteEdit()
+        try freeWhatIsGone()
     }
 
     /// Whether something edited here hasn't gone up.
@@ -68,10 +68,9 @@ extension SyncEngine {
         report.recoveryCodeChanged = state.isCodeChanged
     }
 
-    /// Call after an edit.
-    func noteEdit() throws {
-        edits += 1
-        // Without a vault nobody else has to know what is gone.
+    /// Call after an edit. Without a vault, nobody else has to know what is
+    /// gone.
+    func freeWhatIsGone() throws {
         guard state.vault == nil else { return }
         let dead = try main.deadIDs().filter(\.isRandom)
         if !dead.isEmpty { try main.change { _ in for id in dead { try main.erase(id) } } }
@@ -102,7 +101,7 @@ extension SyncEngine {
     public func delete(_ id: EntityID) throws {
         try requireEditing()
         try main.change { state in try delete(id, &state) }
-        try noteEdit()
+        try freeWhatIsGone()
     }
 
     private func delete(_ id: EntityID, _ state: inout SyncState) throws {

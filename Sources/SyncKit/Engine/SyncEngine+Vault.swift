@@ -45,6 +45,8 @@ extension SyncEngine {
             try secrets.write(Self.keyName(id), keys.serialize())
             try main.change { state in
                 state = SyncState(device: id)
+                // What waits there is from before, for another vault.
+                try main.takeBack(prefix: "")
                 // It goes up at the beginning of the first sync.
                 state.mustCreateVault = true
                 state.keyringSince = now
@@ -95,21 +97,40 @@ extension SyncEngine {
     ///   hadn't gone out; otherwise everything. Without it, joining deletes
     ///   what's here. Download ``blobsElsewhere()`` first when it moves to
     ///   another vault, because the blobs only in the old one stay there.
+    ///
+    /// When it throws because the store can't be reached, call it again with
+    /// the same code.
     public func requestToJoin(with code: PairingCode, keepingEdits: Bool) async throws {
+        if var joining, joining.code == code {
+            joining.keepingEdits = keepingEdits
+            self.joining = joining
+            return joining.hasSentCommit ? () : try await sendCommit(joining)
+        }
         let id = UUID().uuidString.lowercased(), keys = try PrivateKeys.generate(enclave: usesEnclave)
         let request = try Wire.encode(PairRequest(device: .init(id: id, keys: keys.publicKeys, addedAt: now), details: details, nonce: Self.nonce()))
         let commit = try Wire.encode(PairCommit(hash: Data(SHA256.hash(data: request))))
-        do { try await store.create(code.name("commit"), code.protect(commit, as: "commit")) } catch ObjectStoreError.alreadyExists {
-            throw SyncError.codeExpired
+        let joining = Joining(code: code, keepingEdits: keepingEdits, startedAt: now, id: id, keys: keys, request: request, commit: commit)
+        self.joining = joining
+        try await sendCommit(joining)
+    }
+
+    private func sendCommit(_ joining: Joining) async throws {
+        do { try await store.create(joining.code.name("commit"), joining.code.protect(joining.commit, as: "commit")) } catch ObjectStoreError.alreadyExists {
+            // Another device used the code, unless an earlier call got through.
+            guard try await read(joining.code, "commit") == joining.commit else {
+                if self.joining?.id == joining.id { self.joining = nil }
+                throw SyncError.codeExpired
+            }
         }
-        joining = Joining(code: code, keepingEdits: keepingEdits, startedAt: now, id: id, keys: keys, request: request)
+        _ = try stillJoining(joining)
+        self.joining?.hasSentCommit = true
     }
 
     /// Goes on with joining: sends the request once the other device made its
     /// offer, then waits for the person to confirm the number on both.
     public func continueJoining(with code: PairingCode) async throws -> JoinProgress {
         if joining == nil, joinedWith == code { return .joined }
-        guard var joining, joining.code == code else { throw SyncError.notSetUp }
+        guard var joining, joining.code == code, joining.hasSentCommit else { throw SyncError.notSetUp }
         guard now.timeIntervalSince(joining.startedAt) < PairingCode.lifetime else {
             self.joining = nil
             throw SyncError.codeExpired
@@ -202,6 +223,7 @@ extension SyncEngine {
     }
 
     private func join(_ joining: Joining, _ ring: Keyring, versions: [Keyring.Checked], catchUp: [String: Int]) throws {
+        let readKeys = state.vault == ring.vault ? keyring?.sealer.keys : nil
         try secrets.write(Self.keyName(joining.id), joining.keys.serialize())
         try main.change { state in
             let old = state
@@ -235,17 +257,19 @@ extension SyncEngine {
         // What this device wrote before may not be here any more, but
         // elsewhere.
         actor = ActorId()
-        if joining.keepingEdits { keys = try secrets.read(Self.keyName(device)).map { try PrivateKeys(serialized: $0) } } else {
+        keyring = ring.adding(readKeys: readKeys ?? [:])
+        // Until then it keeps the old ID, and its keys.
+        if !joining.keepingEdits {
             keys = joining.keys
-            try Self.sweepBlobs(folder: folder, main, besides: attaching)
+            Self.sweepBlobs(folder: folder, main, besides: attaching)
         }
-        keyring = try ring.adding(readKeys: Self.readKeys(main, secrets))
     }
 
     /// A pairing message, opened with the code; nil while it isn't there.
     private func read(_ code: PairingCode, _ purpose: String) async throws -> Data? {
         let sealed: Data
         do { sealed = try await store.get(code.name(purpose)) } catch ObjectStoreError.notFound { return nil }
+        guard sealed.count <= 1_000_000 else { throw SyncError.untrusted(purpose) }
         do { return try code.open(sealed, as: purpose) } catch { throw SyncError.untrusted(purpose) }
     }
 
@@ -260,18 +284,24 @@ extension SyncEngine {
             try? await cancelOffer(code)
             throw SyncError.codeExpired
         }
+        guard !voidPlaces.contains(code.place) else { throw SyncError.codeExpired }
         let keyring = try readyKeyring()
         guard let commitBytes = try await read(code, "commit") else { return nil }
         guard let commit = try? Wire.decode(PairCommit.self, from: commitBytes) else { throw SyncError.untrusted("commit") }
-        guard let offering = offers[code.place] else {
-            let offer = try Wire.encode(PairOffer(vault: keyring.vault, keyring: keyring.id, nonce: Self.nonce()))
-            // Only the first commitment counts, so note it before the offer
-            // can be seen.
-            offers[code.place] = Offering(commit: commitBytes, offer: offer, keyring: keyring.id)
-            do { try await store.create(code.name("offer"), code.protect(offer, as: "offer")) } catch {
-                offers[code.place] = nil
-                throw error
+        // Only the first commitment counts, so it's noted before the offer can
+        // be seen.
+        let offering = try offers[code.place] ?? Offering(
+            commit: commitBytes, offer: Wire.encode(PairOffer(vault: keyring.vault, keyring: keyring.id, nonce: Self.nonce())), keyring: keyring.id)
+        if !offering.isSent {
+            offers[code.place] = offering
+            do { try await store.create(code.name("offer"), code.protect(offering.offer, as: "offer")) } catch ObjectStoreError.alreadyExists {
+                // An earlier call got through, or someone else has the code.
+                guard try await read(code, "offer") == offering.offer else {
+                    try? await cancelOffer(code)
+                    throw SyncError.untrusted("offer")
+                }
             }
+            offers[code.place]?.isSent = true
             return nil
         }
         guard offering.commit == commitBytes else {
@@ -316,12 +346,14 @@ extension SyncEngine {
             let reply = PairReply(version: keyring.version, id: keyring.id, requester: added.keys, applied: state.applied)
             do { try await store.create(code.name("reply"), code.protect(Wire.encode(reply), as: "reply")) } catch ObjectStoreError.alreadyExists {}
         }
-        for purpose in ["commit", "offer", "request"] { try? await store.delete(code.name(purpose)) }
+        voidPlaces.insert(code.place)
         offers[code.place] = nil
+        for purpose in ["commit", "offer", "request"] { try? await store.delete(code.name(purpose)) }
     }
 
     /// Makes a code useless, whether or not anyone used it.
     public func cancelOffer(_ code: PairingCode) async throws {
+        voidPlaces.insert(code.place)
         offers[code.place] = nil
         for purpose in ["commit", "offer", "request", "reply"] { try await store.delete(code.name(purpose)) }
     }

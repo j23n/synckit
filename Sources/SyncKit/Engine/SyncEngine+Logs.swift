@@ -55,6 +55,7 @@ extension SyncEngine {
                     guard candidates.count == 1 else {
                         // That device's database went back. It starts over.
                         report.rejected.insert("log/\(writer)/\(next)")
+                        isBlocked = true
                         continue
                     }
                     let body: LogBody
@@ -62,7 +63,7 @@ extension SyncEngine {
                         // It stops this device's log here, because later logs
                         // build on it.
                         guard note(error, log.name, &report) else { throw error }
-                        if case ObjectStoreError.notFound = error { isBlocked = true }
+                        isBlocked = true
                         continue
                     }
                     // Its writer read a log of this device's that this device
@@ -111,6 +112,18 @@ extension SyncEngine {
         }
     }
 
+    /// Notes the devices whose logs go on past what could be read.
+    func noteWhereStuck(_ session: Session, _ report: inout SyncReport) async throws {
+        var stuck: [String: SyncState.StuckRecord] = [:]
+        for log in try await session.objects.list("log/").compactMap(Self.parseLog) where log.device != device && session.ring.isCurrent(log.device) {
+            let next = (state.applied[log.device] ?? 0) + 1
+            guard log.number >= next else { continue }
+            stuck[log.device] = state.stuck[log.device].flatMap { $0.number == next ? $0 : nil } ?? .init(number: next, since: now)
+        }
+        report.behind = Set(stuck.keys)
+        if stuck != state.stuck { try main.change { $0.stuck = stuck } }
+    }
+
     /// Edits that this device has read but that don't count go out again as
     /// its own: those of a removed device past its last log, and those of a
     /// device whose addition lost to another change. A snapshot goes up too:
@@ -129,7 +142,6 @@ extension SyncEngine {
     /// Puts what hasn't gone out in this device's next logs, in parts of
     /// about 1 MB.
     func writeLogs() async throws {
-        editsInLogs = edits
         var remaining = try main.unsentIDs()[...]
         while !remaining.isEmpty {
             try main.change { state in
@@ -165,9 +177,11 @@ extension SyncEngine {
     // MARK: Read markers
 
     func writeMarker() throws {
-        guard let keyring, state.lastSeen?.applied != state.applied || state.lastSeen?.keyring != keyring.id else { return }
+        guard let keyring else { return }
+        let late = state.stuck.filter { now.timeIntervalSince($0.value.since) > Self.patience }.mapValues(\.number), missing = late.isEmpty ? nil : late
+        guard state.lastSeen?.applied != state.applied || state.lastSeen?.keyring != keyring.id || state.lastSeen?.missing != missing else { return }
         try main.change { state in
-            let marker = SeenBody(applied: state.applied, keyring: keyring.id, at: now, formats: [SyncFormat.version])
+            let marker = SeenBody(applied: state.applied, missing: missing, keyring: keyring.id, at: now, formats: [SyncFormat.version])
             state.seenNumber += 1
             state.lastSeen = marker
             try main.enqueue("seen/\(state.device)/\(state.seenNumber)", body(marker))
@@ -363,6 +377,7 @@ extension SyncEngine {
             state.writing = nil
             state.mustWriteSnapshot = false
         }
+        guard !state.isDisputed else { return }
         // Of two that cover the same, only one device deletes the other's.
         for old in state.snapshots where SyncState.SnapshotInfo.isNewer(written, old) && !old.addsTo(written.covers, except: "") {
             // It lists an erased name that the new one doesn't.

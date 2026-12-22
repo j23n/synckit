@@ -23,7 +23,8 @@ End-to-end encrypted sync for the j23n apps; the README says what it does and ho
 ```sh
 tools/automerge-linux/setup.sh      # once, on Linux only
 swift build && swift test
-SYNCKIT_CHAOS=100 swift test --filter Chaos                      # 100 random histories
+SYNCKIT_CHAOS=100 swift test --filter Chaos                      # 100 random histories; also Disagreement and Stress
+FORK_SEEDS=0..<2000 swift test --filter ForkTests                # the rules for forks alone
 SYNCKIT_SEED=6023 SYNCKIT_CHAOS=1 swift test --filter Chaos      # one of them again
 ```
 

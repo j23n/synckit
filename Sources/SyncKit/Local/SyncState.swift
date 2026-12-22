@@ -58,6 +58,11 @@ struct SyncState: Codable, Sendable, Equatable {
     var applied: [String: Int] = [:]
     /// The latest read marker of each other device.
     var seen: [String: SeenRecord] = [:]
+    /// The devices whose next log this device can't get past, though they
+    /// wrote more.
+    var stuck: [String: StuckRecord] = [:]
+    /// Since when logs that the newest snapshot doesn't cover are gone.
+    var gapSince: Date?
     var seenNumber = 0
     var lastSeen: SeenBody?
     /// The complete snapshots of current devices.
@@ -89,6 +94,12 @@ struct SyncState: Codable, Sendable, Equatable {
     var swept: Set<String> = []
 
     init(device: String = UUID().uuidString.lowercased()) { self.device = device }
+
+    struct StuckRecord: Codable, Sendable, Equatable {
+        /// The log it needs.
+        var number: Int
+        var since: Date
+    }
 
     struct SeenRecord: Codable, Sendable, Equatable {
         var number: Int

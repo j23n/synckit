@@ -36,13 +36,15 @@ extension ObjectStore {
 /// coordinates reads and writes and downloads files first.
 public protocol FolderAccess: Sendable {
     /// The paths of every file under `folder`, relative to it, with `/`.
-    func listFiles(in folder: URL) throws -> [String]
-    func fileExists(at url: URL) -> Bool
-    func readData(at url: URL) throws -> Data
+    func listFiles(in folder: URL) async throws -> [String]
+    func fileExists(at url: URL) async -> Bool
+    func readData(at url: URL) async throws -> Data
     /// Writes a new file atomically: beside its name, then moved into place.
     /// Returns false when a file is already there.
-    func createFile(at url: URL, with data: Data) throws -> Bool
-    func removeItem(at url: URL) throws
+    func createFile(at url: URL, with data: Data) async throws -> Bool
+    /// Deletes a file, if it's there, and the folders it was in that are
+    /// empty now, up to `folder`, which stays.
+    func removeFile(at url: URL, in folder: URL) async throws
 }
 
 /// The local file system, for tests and for trying sync on one Mac.
@@ -50,13 +52,11 @@ public struct LocalFolderAccess: FolderAccess {
     public init() {}
 
     public func listFiles(in folder: URL) throws -> [String] {
-        guard FileManager.default.fileExists(atPath: folder.path) else { return [] }
-        guard let enumerator = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey]) else { return [] }
-        let base = folder.standardizedFileURL.path + "/"
+        // The enumerator doesn't follow a link to the folder itself.
+        guard let enumerator = FileManager.default.enumerator(atPath: folder.resolvingSymlinksInPath().path) else { return [] }
         var result: [String] = []
-        for case let url as URL in enumerator where (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true {
-            let path = url.standardizedFileURL.path
-            if path.hasPrefix(base) { result.append(String(path.dropFirst(base.count))) }
+        while let path = enumerator.nextObject() as? String {
+            if enumerator.fileAttributes?[.type] as? FileAttributeType == .typeRegular { result.append(path) }
         }
         return result
     }
@@ -66,16 +66,27 @@ public struct LocalFolderAccess: FolderAccess {
     public func readData(at url: URL) throws -> Data { try Data(contentsOf: url) }
 
     public func createFile(at url: URL, with data: Data) throws -> Bool {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let temporary = url.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString).tmp")
+        let parent = url.deletingLastPathComponent(), temporary = parent.appendingPathComponent(".\(UUID().uuidString).tmp")
         defer { try? FileManager.default.removeItem(at: temporary) }
-        try data.write(to: temporary)
+        var attempts = 0
+        while true {
+            attempts += 1
+            do {
+                try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+                try data.write(to: temporary)
+                break
+            } catch where attempts < 20 {
+                // Another device may delete the folder just then, because it
+                // was empty.
+            }
+        }
         // Whoever sent it forgets it now, so it must survive a power cut.
         try syncToDisk(temporary)
         do {
             // A hard link fails when the name exists, so two writers can't
             // both create it.
             try FileManager.default.linkItem(at: temporary, to: url)
+            try? syncToDisk(parent)
             return true
         } catch {
             if fileExists(at: url) { return false }
@@ -83,9 +94,11 @@ public struct LocalFolderAccess: FolderAccess {
         }
     }
 
-    public func removeItem(at url: URL) throws {
-        guard fileExists(at: url) else { return }
-        try FileManager.default.removeItem(at: url)
+    public func removeFile(at url: URL, in folder: URL) throws {
+        if fileExists(at: url) { try FileManager.default.removeItem(at: url) }
+        var parent = url.deletingLastPathComponent()
+        // `rmdir` leaves a folder that isn't empty.
+        while parent.path.count > folder.path.count, parent.path.hasPrefix(folder.path + "/"), rmdir(parent.path) == 0 { parent.deleteLastPathComponent() }
     }
 }
 
@@ -110,7 +123,7 @@ public struct FolderObjectStore: ObjectStore {
         let parent = prefix.split(separator: "/", omittingEmptySubsequences: false).dropLast().joined(separator: "/")
         let base = parent.isEmpty ? "" : parent + "/"
         do {
-            return try files.listFiles(in: parent.isEmpty ? folder : folder.appendingPathComponent(parent, isDirectory: true))
+            return try await files.listFiles(in: parent.isEmpty ? folder : folder.appendingPathComponent(parent, isDirectory: true))
                 .map { base + $0 }.filter { $0.hasPrefix(prefix) && Self.isValidName($0) }
         } catch {
             throw ObjectStoreError.unavailable(error.localizedDescription)
@@ -118,9 +131,9 @@ public struct FolderObjectStore: ObjectStore {
     }
 
     public func get(_ name: String) async throws -> Data {
-        guard files.fileExists(at: url(name)) else { throw ObjectStoreError.notFound(name) }
-        do { return try files.readData(at: url(name)) } catch {
-            if !files.fileExists(at: url(name)) { throw ObjectStoreError.notFound(name) }
+        guard await files.fileExists(at: url(name)) else { throw ObjectStoreError.notFound(name) }
+        do { return try await files.readData(at: url(name)) } catch {
+            if await !files.fileExists(at: url(name)) { throw ObjectStoreError.notFound(name) }
             throw ObjectStoreError.unavailable(error.localizedDescription)
         }
     }
@@ -128,14 +141,14 @@ public struct FolderObjectStore: ObjectStore {
     public func create(_ name: String, _ data: Data) async throws {
         guard Self.isValidName(name) else { throw ObjectStoreError.unavailable("invalid name \(name)") }
         let created: Bool
-        do { created = try files.createFile(at: url(name), with: data) } catch {
+        do { created = try await files.createFile(at: url(name), with: data) } catch {
             throw ObjectStoreError.unavailable(error.localizedDescription)
         }
         guard created else { throw ObjectStoreError.alreadyExists(name) }
     }
 
     public func delete(_ name: String) async throws {
-        do { try files.removeItem(at: url(name)) } catch {
+        do { try await files.removeFile(at: url(name), in: folder) } catch {
             throw ObjectStoreError.unavailable(error.localizedDescription)
         }
     }

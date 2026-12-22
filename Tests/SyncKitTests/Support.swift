@@ -344,3 +344,54 @@ struct Seeded: RandomNumberGenerator {
         return state
     }
 }
+
+/// Runs something while the engine waits for the store.
+final class HookStore: ObjectStore, @unchecked Sendable {
+    typealias Hook = @Sendable (String) async throws -> Void
+    let base: MemoryStore
+    private let lock = NSLock()
+    private var hooks: (create: Hook?, created: Hook?, get: Hook?)
+
+    init(_ base: MemoryStore) { self.base = base }
+
+    /// Before and after an object is written, and before one is read.
+    func on(create: Hook? = nil, created: Hook? = nil, get: Hook? = nil) { lock.withLock { hooks = (create, created, get) } }
+
+    func list(_ prefix: String) async throws -> [String] { try await base.list(prefix) }
+
+    func get(_ name: String) async throws -> Data {
+        try await lock.withLock { hooks.get }?(name)
+        return try await base.get(name)
+    }
+
+    func create(_ name: String, _ data: Data) async throws {
+        try await lock.withLock { hooks.create }?(name)
+        try await base.create(name, data)
+        try await lock.withLock { hooks.created }?(name)
+    }
+
+    func delete(_ name: String) async throws { try await base.delete(name) }
+}
+
+struct Offline: Error {}
+
+/// True the first time it's asked.
+final class Once: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isTaken = false
+    func take() -> Bool {
+        lock.withLock {
+            defer { isTaken = true }
+            return !isTaken
+        }
+    }
+}
+
+final class Box<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Value?
+    var value: Value? {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+}

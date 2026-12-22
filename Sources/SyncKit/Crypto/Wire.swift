@@ -11,7 +11,9 @@ enum Wire {
     }
 
     static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
-        try PropertyListDecoder().decode(type, from: data)
+        // The parser for the other formats can be made to overflow the stack.
+        guard data.starts(with: Data("bplist00".utf8)) else { throw SyncError.damaged("encoding") }
+        return try PropertyListDecoder().decode(type, from: data)
     }
 
     /// Whether a number of logs, versions or parts from another device is one

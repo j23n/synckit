@@ -17,6 +17,12 @@ struct SyncState: Codable, Sendable, Equatable {
     var keyring: Data?
     /// When this device began to follow it.
     var keyringSince: Date?
+    /// Since when the store hasn't shown it.
+    var keyringMissingSince: Date?
+    /// Whether devices removed each other and the recovery code hasn't
+    /// settled it. Nothing is deleted meanwhile, because the other side may
+    /// win.
+    var isDisputed = false
     /// The IDs (hex) of every valid version this device has seen, also those
     /// that lost and those from before it was added. Objects may name them.
     var versions: Set<String> = []

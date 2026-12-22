@@ -97,7 +97,7 @@ struct Keyring: Sendable {
     /// `keys/<version>/<ID>` read back as its parts; `nil` for other names.
     static func parse(_ name: String) -> (version: Int, id: String)? {
         let parts = name.split(separator: "/", omittingEmptySubsequences: false)
-        guard parts.count == 3, parts[0] == "keys", let version = Int(parts[1]), version > 0, parts[2].count == 64,
+        guard parts.count == 3, parts[0] == "keys", let version = SyncEngine.number(String(parts[1])), parts[2].count == 64,
               parts[2].allSatisfy({ $0.isHexDigit && !$0.isUppercase }) else { return nil }
         return (version, String(parts[2]))
     }
@@ -127,12 +127,11 @@ struct Keyring: Sendable {
     }
 
     /// The child of this version, signed by `signer`. With `newKey`, the
-    /// child uses that vault key and seals the others under it, with
-    /// `earlierKeys` too: those of a version of this device's that lost.
-    func child(signer: String, keys: PrivateKeys, now: Date, newKey: SymmetricKey? = nil, earlierKeys: [SymmetricKey] = [],
+    /// child uses that vault key. It gives its devices every other key that
+    /// this one can read with, those of versions that lost included.
+    func child(signer: String, keys: PrivateKeys, now: Date, newKey: SymmetricKey? = nil,
                proof: PrivateKeys? = nil, _ change: (inout Payload, inout [String: Details]) -> Void) throws -> Keyring {
         var payload = payload, details = details, sealer = sealer
-        for key in earlierKeys { sealer.add(key) }
         payload.version += 1
         payload.parent = id
         payload.signer = signer
@@ -174,6 +173,7 @@ struct Keyring: Sendable {
 
     static func decode(_ object: Data) throws -> Checked {
         do {
+            guard object.count <= 16_000_000 else { throw SyncError.damaged("keys") }
             let signed = try Wire.decode(Signed.self, from: object)
             let payload = try Wire.decode(Payload.self, from: signed.payload)
             guard Wire.isCount(payload.version), payload.removed.allSatisfy({ Wire.isCount($0.lastLog) }) else { throw SyncError.damaged("keys") }
@@ -250,11 +250,8 @@ struct Keyring: Sendable {
         return Keyring(checked: checked, sealer: sealer, details: details)
     }
 
-    /// Whether every device that opens this version gets `key`.
-    func holds(_ key: SymmetricKey) -> Bool {
-        let id = Sealer.keyID(key, vault: vault)
-        return payload.keyID == id || payload.earlier.contains { $0.keyID == id }
-    }
+    /// Whether every device that opens this version gets that vault key.
+    func holds(_ keyID: Data) -> Bool { payload.keyID == keyID || payload.earlier.contains { $0.keyID == keyID } }
 
     /// The same version with more keys for reading: those of versions that
     /// lost.

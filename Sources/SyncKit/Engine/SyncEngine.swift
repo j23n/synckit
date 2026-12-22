@@ -38,6 +38,9 @@ public actor SyncEngine {
     /// only they refer to, stay in the store: it may have taken a new ID and
     /// still be looking for them.
     static let leftoverAge: TimeInterval = 30 * 86400
+    /// How long the store may take to show something before this device stops
+    /// waiting for it.
+    static let patience: TimeInterval = 86400
     /// After this long without a read marker, a device shows as quiet.
     static let quietAfter: TimeInterval = 14 * 86400
 

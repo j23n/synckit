@@ -4,29 +4,32 @@ import Foundation
 /// Every valid version of one vault's keyring, and the rules by which devices
 /// follow the same one (docs/FORMAT.md, "Forks").
 ///
-/// What a device that follows nothing yet would follow depends only on the
-/// versions and acknowledgments, not on the order they were seen in. A device
-/// that already follows one never leaves it for a side that a device it saw
-/// removed had a hand in.
+/// A removal voids what the removed device signed next to it or later. Where
+/// two devices removed each other, only the recovery code decides, and until
+/// then each device stays where it is.
 struct KeyringTree {
     /// Version 1 first, and parents before children.
     let versions: [Keyring.Checked]
     private let byID: [Data: Keyring.Checked]
     private let children: [Data: [Keyring.Checked]]
-    private let sides: [Data: Side]
+    /// Whom each version removes, and who signed it.
+    private let removed: [Data: Set<String>]
+    private let signers: [Data: String]
+    /// The versions that void each one, unless they're void themselves.
+    private let voiding: [Data: [Data]]
+    private let below: [Data: Side]
 
     /// What a version and all that descend from it say together.
     private struct Side {
-        var signers: Set<String> = []
-        /// Whom they removed: devices that another one removed, and recovery
-        /// keys that were replaced.
-        var removed: Set<String> = []
+        /// How often each recovery key signed.
+        var recoverySignatures: [String: Int] = [:]
+        var replacedRecovery: Set<String> = []
         /// The devices that acknowledged or signed one of them.
         var followers: Set<String> = []
 
         mutating func add(_ other: Side) {
-            signers.formUnion(other.signers)
-            removed.formUnion(other.removed)
+            recoverySignatures.merge(other.recoverySignatures, uniquingKeysWith: +)
+            replacedRecovery.formUnion(other.replacedRecovery)
             followers.formUnion(other.followers)
         }
     }
@@ -34,31 +37,52 @@ struct KeyringTree {
     /// - Parameter acks: by device, the IDs (hex) of the versions it followed.
     ///   Each checked against the keys in that version.
     init(_ versions: [Keyring.Checked], acks: [String: Set<String>]) {
+        var seen: Set<Data> = []
+        let versions = versions.filter { seen.insert($0.id).inserted }
         self.versions = versions
-        byID = Dictionary(versions.map { ($0.id, $0) }) { first, _ in first }
+        let byID = Dictionary(versions.map { ($0.id, $0) }) { first, _ in first }
+        self.byID = byID
         children = Dictionary(grouping: versions.dropFirst()) { $0.payload.parent }
+
+        var removed: [Data: Set<String>] = [:], signers: [Data: String] = [:], removers: [String: [Keyring.Checked]] = [:]
+        for version in versions {
+            guard let parent = byID[version.payload.parent] else { continue }
+            signers[version.id] = version.payload.signer == Keyring.recoveryID ? Self.name(of: parent.payload.recovery) : version.payload.signer
+            let gone = Self.removed(by: version, parent: parent)
+            removed[version.id] = gone
+            for name in gone { removers[name, default: []].append(version) }
+        }
+        (self.removed, self.signers) = (removed, signers)
+        voiding = Dictionary(uniqueKeysWithValues: versions.map { version in
+            (version.id, (signers[version.id].flatMap { removers[$0] } ?? []).filter { !Self.descends($0, from: version, byID) }.map(\.id))
+        })
+
         var followers: [String: Set<String>] = [:]
         for (device, ids) in acks { for id in ids { followers[id, default: []].insert(device) } }
         var sides: [Data: Side] = [:]
         for version in versions.reversed() {
-            guard let parent = byID[version.payload.parent] else { continue }
-            var own = Side(signers: [Self.signer(of: version, parent: parent)], removed: Self.removed(by: version, parent: parent),
-                           followers: followers[version.id.hex] ?? [])
+            var own = Side(followers: followers[version.id.hex] ?? [])
             own.followers.insert(version.payload.signer)
+            if let parent = byID[version.payload.parent] {
+                let recovery = Self.name(of: parent.payload.recovery)
+                if signers[version.id] == recovery { own.recoverySignatures[recovery] = 1 }
+                if version.payload.recovery != parent.payload.recovery { own.replacedRecovery.insert(recovery) }
+            }
             sides[version.id, default: Side()].add(own)
-            if let side = sides[version.id] { sides[parent.id, default: Side()].add(side) }
+            if let side = sides[version.id], byID[version.payload.parent] != nil { sides[version.payload.parent, default: Side()].add(side) }
         }
-        self.sides = sides
+        below = sides
     }
 
-    /// What a recovery key is called among signers, so that one that was
-    /// replaced counts as removed.
+    private static func descends(_ version: Keyring.Checked, from ancestor: Keyring.Checked, _ byID: [Data: Keyring.Checked]) -> Bool {
+        var next: Keyring.Checked? = version
+        while let current = next, current.version > ancestor.version { next = byID[current.payload.parent] }
+        return next?.id == ancestor.id
+    }
+
+    /// What a recovery key is called among signers.
     private static func name(of recovery: PublicKeys) -> String {
         "recovery/" + Data(SHA256.hash(data: recovery.agreement + recovery.mldsa + recovery.p256)).hex
-    }
-
-    private static func signer(of version: Keyring.Checked, parent: Keyring.Checked) -> String {
-        version.payload.signer == Keyring.recoveryID ? name(of: parent.payload.recovery) : version.payload.signer
     }
 
     /// The devices a version removes, but not one that removes itself, as
@@ -70,13 +94,72 @@ struct KeyringTree {
         return result
     }
 
+    // MARK: Which versions count
+
+    private enum Standing {
+        /// Nothing that counts voids it.
+        case counts
+        case void
+        /// Devices removed each other.
+        case open
+    }
+
+    /// Works out which of `alive` count, taking `accepted` for granted. A
+    /// version is void when its parent is, or when one that counts removed its
+    /// signer without descending from it. What this can't settle, because
+    /// removals go round in a circle, stays open.
+    private func standings(_ alive: Set<Data>, accepting accepted: Set<Data>) -> [Data: Standing] {
+        var result: [Data: Standing] = [:]
+        for id in accepted { result[id] = .counts }
+        var isChanging = true
+        while isChanging {
+            isChanging = false
+            for version in versions where result[version.id] == nil && alive.contains(version.id) {
+                let parent = result[version.payload.parent], against = (voiding[version.id] ?? []).filter(alive.contains)
+                if parent == .void || against.contains(where: { result[$0] == .counts }) {
+                    result[version.id] = .void
+                } else if parent == .counts, against.allSatisfy({ result[$0] == .void }) {
+                    result[version.id] = .counts
+                } else { continue }
+                isChanging = true
+            }
+        }
+        for id in alive where result[id] == nil { result[id] = .open }
+        return result
+    }
+
+    // MARK: Which one to follow
+
+    struct Choice {
+        var version: Keyring.Checked
+        /// Whether devices removed each other, so that others may follow
+        /// another version.
+        var isDisputed: Bool
+        /// The changes that `version` lacks and that must be made again.
+        fileprivate(set) var lostRemovals: [LostRemoval] = []
+        fileprivate(set) var lostAdditions: [LostAddition] = []
+        /// The versions that a use of the recovery code overruled.
+        fileprivate(set) var overruled: Set<Data> = []
+    }
+
+    struct LostRemoval {
+        var device: Keyring.Removed
+        /// Whether this device followed it.
+        var wasFollowed: Bool
+        var at: Date
+    }
+
+    struct LostAddition {
+        var device: Keyring.Device
+        /// The version that added it.
+        var version: Keyring.Checked
+    }
+
     enum Outcome {
-        /// The version to follow. `isDisputed` when this device stays on a
-        /// side that the others needn't agree with.
-        case follow(Keyring.Checked, isDisputed: Bool)
-        /// Children of this version removed each other's signers, and only
+        case follow(Choice)
+        /// These children of one version removed each other's signers. Only
         /// the recovery code settles it.
-        case stalemate(after: Keyring.Checked)
+        case stalemate([Keyring.Checked])
     }
 
     /// Goes from version 1 to the version to follow.
@@ -86,58 +169,105 @@ struct KeyringTree {
     func outcome(following current: Data? = nil) -> Outcome? {
         guard var version = versions.first else { return nil }
         let mine = current.map(lineage) ?? []
-        var isDisputed = false
-        while let siblings = children[version.id], !siblings.isEmpty {
-            let winner = winner(of: siblings, parent: version), own = siblings.first { mine.contains($0.id) }
-            switch (winner, own) {
-            case (nil, nil): return .stalemate(after: version)
-            case (nil, let own?):
-                isDisputed = true
-                version = own
-            case (let winner?, let own?) where winner.id != own.id && mayNotLeave(own, for: winner, parent: version, mine: mine):
-                isDisputed = true
-                version = own
-            case (let winner?, _): version = winner
-            }
+        var alive = Set(versions.map(\.id)), path: Set<Data> = [version.id], overruled: Set<Data> = [], isDisputed = false
+        // `plain` is what everyone with these versions works out. A device
+        // also takes for granted what it already followed, up to the first
+        // version that is void for everyone.
+        var plain: [Data: Standing] = [:], standing: [Data: Standing] = [:]
+        func judge() {
+            plain = standings(alive, accepting: path)
+            let own = versions.filter { mine.contains($0.id) && alive.contains($0.id) }.prefix { plain[$0.id] != .void }.map(\.id)
+            standing = standings(alive, accepting: path.union(own))
         }
-        return .follow(version, isDisputed: isDisputed)
+        judge()
+        while true {
+            let siblings = (children[version.id] ?? []).filter { alive.contains($0.id) }
+            let recovery = Self.name(of: version.payload.recovery)
+            let recovered = siblings.filter { below[$0.id]?.recoverySignatures[recovery] != nil }
+            if !recovered.isEmpty {
+                // The recovery code goes before everything.
+                let replaced = recovered.filter { below[$0.id]?.replacedRecovery.contains(recovery) == true }
+                let winner: Keyring.Checked
+                if replaced.count > 1 {
+                    guard let own = replaced.first(where: { mine.contains($0.id) }) else { return .stalemate(replaced) }
+                    isDisputed = true
+                    winner = own
+                } else {
+                    func uses(_ side: Keyring.Checked) -> Int { below[side.id]?.recoverySignatures[recovery] ?? 0 }
+                    guard let best = replaced.first ?? recovered.min(by: { (uses($1), $0.id.hex) < (uses($0), $1.id.hex) }) else { return nil }
+                    winner = best
+                }
+                for other in siblings where other.id != winner.id { overruled.formUnion(descendants(of: other)) }
+                version = winner
+                path.insert(version.id)
+                if siblings.count > 1 || standing[version.id] != .counts || plain[version.id] != .counts {
+                    alive.subtract(overruled)
+                    judge()
+                }
+                continue
+            }
+            let possible = siblings.filter { standing[$0.id] != .void }
+            guard let best = possible.min(by: { $0.id.hex < $1.id.hex }) else { break }
+            if standing[best.id] == .counts { version = best } else if let own = possible.first(where: { mine.contains($0.id) && standing[$0.id] == .counts }) {
+                version = own
+            } else {
+                return .stalemate(possible.filter { standing[$0.id] == .open })
+            }
+            if plain[version.id] != .counts { isDisputed = true }
+            path.insert(version.id)
+        }
+        var choice = Choice(version: version, isDisputed: isDisputed, overruled: overruled)
+        addLost(to: &choice, path: path, mine: mine, standing.filter { alive.contains($0.key) && !path.contains($0.key) })
+        return .follow(choice)
     }
 
-    private func side(_ version: Keyring.Checked) -> Side { sides[version.id] ?? Side() }
-
-    /// Whether this device follows a version that removed someone who signed
-    /// on the other side. Going there would let whoever was removed back in.
-    /// Only the recovery code may do that.
-    private func mayNotLeave(_ own: Keyring.Checked, for other: Keyring.Checked, parent: Keyring.Checked, mine: Set<Data>) -> Bool {
-        let recovery = Self.name(of: parent.payload.recovery)
-        if side(other).signers.contains(recovery), !side(own).signers.contains(recovery) { return false }
-        let removed = versions.reduce(into: Set<String>()) { result, version in
-            guard mine.contains(version.id), version.version > parent.version, let before = byID[version.payload.parent] else { return }
-            result.formUnion(Self.removed(by: version, parent: before))
-        }
-        return !removed.isDisjoint(with: side(other).signers)
-    }
-
-    private func winner(of siblings: [Keyring.Checked], parent: Keyring.Checked) -> Keyring.Checked? {
-        // The recovery code goes before everything.
-        let recovery = Self.name(of: parent.payload.recovery)
-        let recovered = siblings.filter { side($0).signers.contains(recovery) }
-        let candidates = recovered.isEmpty ? siblings : recovered
-        let devices = Set(parent.payload.devices.map(\.id))
-        let counts = Dictionary(uniqueKeysWithValues: candidates.map { ($0.id, side($0).followers.intersection(devices).count) })
-        func count(_ version: Keyring.Checked) -> Int { counts[version.id] ?? 0 }
-        func removes(_ a: Keyring.Checked, _ b: Keyring.Checked) -> Bool { !side(a).removed.isDisjoint(with: side(b).signers) }
-
-        // A side is out when another removed one of its signers, unless it
-        // removed one of the other's too and as many devices followed it.
-        let standing = candidates.filter { version in
-            !candidates.contains { other in
-                other.id != version.id && removes(other, version) && !(removes(version, other) && count(version) >= count(other))
+    /// The versions that devices may follow: one, or where devices removed
+    /// each other, what each side comes to.
+    func sides() -> [Keyring.Checked] {
+        var result: [Keyring.Checked] = [], open: [Data?] = [nil], seen: Set<Data?> = []
+        while let next = open.popLast() {
+            guard seen.insert(next).inserted else { continue }
+            switch outcome(following: next) {
+            case .follow(let choice): if !result.contains(where: { $0.id == choice.version.id }) { result.append(choice.version) }
+            case .stalemate(let children): open += children.map(\.id)
+            case nil: break
             }
         }
-        guard let best = (standing.isEmpty ? candidates : standing).min(by: { (count($1), $0.id.hex) < (count($0), $1.id.hex) }) else { return nil }
-        let isTied = candidates.contains { $0.id != best.id && count($0) == count(best) && (standing.isEmpty || (removes($0, best) && removes(best, $0))) }
-        return isTied ? nil : best
+        return result.sorted { $0.id.hex < $1.id.hex }
+    }
+
+    /// Finds the changes in versions that aren't followed and that must be made
+    /// again: those of a device that's still in the vault, even where it built
+    /// on a version that is void, and removals that this device followed.
+    private func addLost(to choice: inout Choice, path: Set<Data>, mine: Set<Data>, _ lost: [Data: Standing]) {
+        let current = Set(choice.version.payload.devices.map(\.id)), gone = Set(choice.version.payload.removed.map(\.id))
+        let candidates = versions.filter { lost[$0.id] != nil && byID[$0.payload.parent] != nil }
+        let isSigned = { (version: Keyring.Checked) in version.payload.signer == Keyring.recoveryID || current.contains(version.payload.signer) }
+        let removedElsewhere = candidates.filter(isSigned).reduce(into: Set<String>()) { $0.formUnion(removed[$1.id] ?? []) }
+        var removals: [String: LostRemoval] = [:], additions: Set<String> = []
+        for version in candidates {
+            let wasFollowed = mine.contains(version.id)
+            // Its signer may be out since, but what it did before counts.
+            guard isSigned(version) || (wasFollowed && lost[version.id] == .counts) else { continue }
+            for entry in version.payload.removed where removed[version.id]?.contains(entry.id) == true && current.contains(entry.id) {
+                if let known = removals[entry.id], known.wasFollowed || !wasFollowed { continue }
+                removals[entry.id] = LostRemoval(device: entry, wasFollowed: wasFollowed, at: version.payload.createdAt)
+            }
+            // A device that took a new ID does that again itself.
+            guard isSigned(version), !version.payload.removed.contains(where: { $0.id == version.payload.signer }),
+                  let parent = byID[version.payload.parent] else { continue }
+            for device in version.payload.devices where !parent.payload.devices.contains(where: { $0.id == device.id })
+                && !current.contains(device.id) && !gone.contains(device.id) && !removedElsewhere.contains(device.id) && additions.insert(device.id).inserted {
+                choice.lostAdditions.append(LostAddition(device: device, version: version))
+            }
+        }
+        choice.lostRemovals = removals.values.sorted { $0.device.id < $1.device.id }
+    }
+
+    private func descendants(of version: Keyring.Checked) -> Set<Data> {
+        var result: Set<Data> = [version.id]
+        for other in versions where result.contains(other.payload.parent) { result.insert(other.id) }
+        return result
     }
 
     /// The IDs of a version and those it descends from.
@@ -148,22 +278,11 @@ struct KeyringTree {
     }
 
     /// Whether every device of a version followed it or one that descends
-    /// from it. Then none of them follows a version next to it.
+    /// from it. Then none of them still writes a version next to it.
     func isSettled(_ id: Data) -> Bool {
         guard let version = byID[id] else { return false }
-        if Set(version.payload.devices.map(\.id)).isSubset(of: side(version).followers) { return true }
+        if Set(version.payload.devices.map(\.id)).isSubset(of: below[id]?.followers ?? []) { return true }
         return (children[id] ?? []).contains { isSettled($0.id) }
-    }
-
-    /// Devices that a version which lost removed, by someone `ring` still
-    /// trusts, and that `ring` still has.
-    func lostRemovals(after ring: Keyring.Checked, before date: Date) -> Set<String> {
-        let lineage = lineage(of: ring.id), current = Set(ring.payload.devices.map(\.id))
-        return versions.reduce(into: []) { result, version in
-            guard !lineage.contains(version.id), version.payload.createdAt < date, current.contains(version.payload.signer),
-                  let parent = byID[version.payload.parent] else { return }
-            result.formUnion(Self.removed(by: version, parent: parent).intersection(current))
-        }
     }
 
     func version(_ id: Data) -> Keyring.Checked? { byID[id] }

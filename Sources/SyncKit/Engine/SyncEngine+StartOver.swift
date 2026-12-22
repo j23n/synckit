@@ -124,7 +124,7 @@ extension SyncEngine {
 
         guard let stored = try secrets.read(Self.keyName(id)) else { throw SyncError.damaged("device keys") }
         let newKeys = try PrivateKeys(serialized: stored)
-        try install(fresh, keeping: rebuild.former.map { .unsent(after: fresh.state.applied[$0.id] ?? 0) } ?? .everything) { state in
+        try install(fresh, keeping: rebuild.former == nil ? .withAllBlobs : .withNewBlobs) { state in
             state.device = id
             state.applied = [:]
             state.seen = [:]
@@ -176,12 +176,15 @@ extension SyncEngine {
         }
     }
 
-    /// Which of this device's own entities go into what was read again.
+    /// What becomes of this device's own entities when the vault's are read
+    /// again. Kept whole, because the vault may lack edits that this device
+    /// had sent, such as when it lost the logs or their writer lost its place.
     enum Kept {
         case nothing
-        /// Those with edits that aren't in its logs up to a number.
-        case unsent(after: Int)
-        case everything
+        /// The vault had them before. Only blobs that it doesn't know go up.
+        case withNewBlobs
+        /// They come from outside the vault.
+        case withAllBlobs
     }
 
     /// Replaces the entities with those of `fresh`, merged with the kept ones,
@@ -189,12 +192,7 @@ extension SyncEngine {
     func install(_ fresh: Replica, keeping: Kept, _ change: (inout SyncState) throws -> Void) throws {
         var before: [EntityID: Set<String>] = [:]
         try main.change { state in
-            let kept: [EntityID] = switch keeping {
-            case .nothing: []
-            case .unsent(let number): try main.ids(sentAfter: number)
-            case .everything: try main.allIDs()
-            }
-            let mine = try kept.compactMap { try main.entity($0) }
+            let mine = keeping == .nothing ? [] : try main.allIDs().compactMap { try main.entity($0) }
             for id in try main.livingIDs(kind: nil) { before[id] = try main.entity(id).map { Set($0.heads.map(\.debugDescription)) } }
             try change(&state)
             state.applied = fresh.state.applied
@@ -214,12 +212,12 @@ extension SyncEngine {
             }
             switch keeping {
             case .nothing: try main.removeAllUploads()
-            case .unsent:
+            case .withNewBlobs:
                 // Nobody else knew of these, and may have taken what went up
                 // for leftovers.
                 let known = Set(try fresh.referencedBlobs())
                 try upload { !known.contains($0.description) }
-            case .everything: try upload { _ in true }
+            case .withAllBlobs: try upload { _ in true }
             }
             for id in try main.livingIDs(kind: nil) {
                 let heads = try main.entity(id).map { Set($0.heads.map(\.debugDescription)) }

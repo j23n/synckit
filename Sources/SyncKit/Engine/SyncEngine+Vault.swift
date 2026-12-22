@@ -402,19 +402,18 @@ extension SyncEngine {
         }
     }
 
-    private struct Recovered {
+    /// What a recovery code opens.
+    private struct Found {
         var vault: VaultStore
         var tree: KeyringTree
-        /// The version the vault's devices follow, or the one before the fork
-        /// they can't settle, opened with the recovery key.
-        var ring: Keyring
+        /// The newest version that this code proves.
+        var anchor: Keyring.Checked
+        /// Every vault key that the code can open.
+        var readKeys: [Data: SymmetricKey]
     }
 
     /// The vault this code opens.
-    ///
-    /// - Parameter acceptingLosses: whether to choose where the devices
-    ///   disagree, and to go back to the last version this app knows.
-    private func findVault(_ recovery: PrivateKeys, acceptingLosses: Bool) async throws -> Recovered {
+    private func findVault(_ recovery: PrivateKeys) async throws -> Found {
         var best: (vault: VaultStore, anchor: Keyring.Checked)?
         for vault in try await vaults().keys.sorted() {
             let scoped = VaultStore(base: store, vault: vault)
@@ -432,60 +431,87 @@ extension SyncEngine {
             }
         }
         guard let best else { throw SyncError.wrongCode }
-        let anchor = best.anchor, history: [Keyring.Checked]
-        do { history = try await self.history(of: anchor, in: best.vault) } catch ObjectStoreError.notFound { throw SyncError.incomplete }
-        let first = history[history.count - 1], versions = try await versions(from: first, in: best.vault)
-        func open(_ version: Keyring.Checked) throws -> Keyring { try Keyring.open(version, reader: Keyring.recoveryID, keys: recovery) }
+        let history: [Keyring.Checked]
+        do { history = try await self.history(of: best.anchor, in: best.vault) } catch ObjectStoreError.notFound { throw SyncError.incomplete }
+        let versions = try await versions(from: history[history.count - 1], in: best.vault)
         // Something may have been written under a version that lost.
-        let readKeys = versions.reduce(into: [:]) { result, version in result.merge((try? open(version))?.sealer.keys ?? [:]) { first, _ in first } }
-        var ignored = SyncReport()
-        let acks = try await readAcks(versions, best.vault, open(anchor).adding(readKeys: readKeys), known: [:], &ignored)
-        let tree = KeyringTree(versions, acks: acks), last: Keyring.Checked
-        // A device that is in the vault settles it for its own side.
-        switch tree.outcome(following: state.vault == best.vault.vault ? keyring?.id : nil) {
-        case .follow(let version, _): last = version
-        case .stalemate(let version):
-            guard acceptingLosses else { throw SyncError.keyringStalemate }
-            last = version
-        case nil: throw SyncError.wrongCode
+        let readKeys = versions.reduce(into: [:]) { result, version in
+            result.merge((try? Keyring.open(version, reader: Keyring.recoveryID, keys: recovery))?.sealer.keys ?? [:]) { first, _ in first }
         }
-        // The code was changed since, or its version lost.
-        guard last.payload.recovery == recovery.publicKeys, tree.lineage(of: last.id).contains(anchor.id) else { throw SyncError.wrongCode }
-        guard acceptingLosses || last.payload.format <= SyncFormat.version else { throw SyncError.needsNewerApp }
-        // A stolen device may have written versions that the recovery key
-        // can't open. Whoever has the code goes on from before them.
-        let lineage = tree.lineage(of: last.id)
-        for version in tree.versions.reversed() where lineage.contains(version.id) && version.payload.recovery == recovery.publicKeys
+        return Found(vault: best.vault, tree: KeyringTree(versions, acks: [:]), anchor: best.anchor, readKeys: readKeys)
+    }
+
+    /// The versions that the vault's devices may follow and where this code
+    /// counts: more than one where devices removed each other.
+    private func candidates(_ found: Found, _ recovery: PrivateKeys) -> [Keyring.Checked] {
+        func isOpen(_ version: Keyring.Checked) -> Bool {
+            version.payload.recovery == recovery.publicKeys && found.tree.lineage(of: version.id).contains(found.anchor.id)
+        }
+        // A device that is in the vault settles it for its own side.
+        if state.vault == found.vault.vault, let keyring, case .follow(let mine)? = found.tree.outcome(following: keyring.id), isOpen(mine.version) {
+            return [mine.version]
+        }
+        return found.tree.sides().filter(isOpen)
+    }
+
+    /// Where devices of the vault removed each other, what each side has.
+    /// Show their devices, and pass the one whose devices the person still has
+    /// to ``recover(with:keeping:keepingEdits:side:acceptingLosses:)``.
+    public func keyringSides(with code: RecoveryCode) async throws -> [KeyringSide] {
+        try await exclusively {
+            let recovery = try code.keys(app: app.id), found = try await findVault(recovery)
+            return try candidates(found, recovery).map { version in
+                let details = try goingOn(from: version, found, recovery).details
+                return KeyringSide(id: version.id.hex, changedAt: version.payload.createdAt, devices: version.payload.devices.map { entry in
+                    SyncDevice(id: entry.id, name: details[entry.id]?.name ?? "", kind: details[entry.id]?.kind ?? "",
+                               isThisDevice: entry.id == device, addedAt: entry.addedAt, lastSynced: nil)
+                })
+            }
+        }
+    }
+
+    /// The last version on the way to `version` that the recovery key opens.
+    /// A stolen device may have written some that it can't. Whoever has the
+    /// code goes on from before them.
+    private func goingOn(from version: Keyring.Checked, _ found: Found, _ recovery: PrivateKeys) throws -> Keyring {
+        let lineage = found.tree.lineage(of: version.id)
+        for version in found.tree.versions.reversed() where lineage.contains(version.id) && version.payload.recovery == recovery.publicKeys
             && version.payload.format <= SyncFormat.version {
-            if let ring = try? open(version) { return Recovered(vault: best.vault, tree: tree, ring: ring.adding(readKeys: readKeys)) }
+            if let ring = try? Keyring.open(version, reader: Keyring.recoveryID, keys: recovery) { return ring.adding(readKeys: found.readKeys) }
         }
         throw SyncError.wrongCode
     }
 
     /// Opens the vault with the recovery code, without another device, and
     /// adds this one. Removes the others, which recovering means are lost,
-    /// except those in `keeping`. Also settles a keyring stalemate or dispute,
-    /// for the side that this device is on.
+    /// except those in `keeping`. Also settles it when devices removed each
+    /// other, for the side that this device is on.
     ///
-    /// What's on this device is replaced by the vault's. When this device was
-    /// in the vault, its edits that hadn't gone out stay.
+    /// What's on this device becomes the vault's. When it was in the vault
+    /// before, everything it has stays, too.
     ///
     /// - Parameters:
     ///   - keepingEdits: whether what's on a device from outside the vault
     ///     goes into it.
+    ///   - side: which devices to go on with, by ``KeyringSide/id``. Without
+    ///     it, this throws ``SyncError/keyringStalemate`` on a device from
+    ///     outside the vault when the vault's devices removed each other.
     ///   - acceptingLosses: go on even if the store misses some of what the
     ///     devices wrote. Without it that throws ``SyncError/incomplete``: a
     ///     store that syncs slowly may still show it later, and what a
-    ///     removed device wrote can't be read afterwards. Also go on, on a
-    ///     device from outside the vault, when its devices removed each other
-    ///     (``SyncError/keyringStalemate``) or one says that the vault needs a
-    ///     newer app.
+    ///     removed device wrote can't be read afterwards. Also go on when one
+    ///     of the devices says that the vault needs a newer app.
     @discardableResult
-    public func recover(with code: RecoveryCode, keeping: Set<String> = [], keepingEdits: Bool,
+    public func recover(with code: RecoveryCode, keeping: Set<String> = [], keepingEdits: Bool, side: String? = nil,
                         acceptingLosses: Bool = false) async throws -> SyncReport {
         try await exclusively {
-            let recovery = try code.keys(app: app.id)
-            let found = try await findVault(recovery, acceptingLosses: acceptingLosses), opened = found.ring
+            let recovery = try code.keys(app: app.id), found = try await findVault(recovery)
+            let candidates = candidates(found, recovery).filter { side == nil || $0.id.hex == side }
+            // The code was changed since, or the version that set it lost.
+            guard let last = candidates.first else { throw side == nil ? SyncError.wrongCode : SyncError.keyringStalemate }
+            guard candidates.count == 1 else { throw SyncError.keyringStalemate }
+            guard acceptingLosses || last.payload.format <= SyncFormat.version else { throw SyncError.needsNewerApp }
+            let opened = try goingOn(from: last, found, recovery)
             // Read everything with the recovery key first.
             let id = UUID().uuidString.lowercased()
             let fresh = try freshReplica(id)
@@ -494,10 +520,7 @@ extension SyncEngine {
             var session = Session(ring: opened, objects: found.vault, versions: Set(found.tree.versions.map(\.id.hex)))
             session.isLastReader = acceptingLosses && keeping.isEmpty
             try await readLogs(session, into: fresh, &report)
-            let expected = try await markers(session, after: [:], &report).values.map(\.body.applied)
-            guard acceptingLosses || (!report.isWaitingForKeyring && (expected + [session.lastLogs]).allSatisfy { session.reaches(fresh.state.applied, $0) }) else {
-                throw SyncError.incomplete
-            }
+            if !acceptingLosses { try await requireAll(in: fresh, session, &report) }
 
             let keys = try PrivateKeys.generate(enclave: usesEnclave)
             let joined = try opened.child(signer: Keyring.recoveryID, keys: recovery, now: now, newKey: SymmetricKey(size: .bits256)) { payload, details in
@@ -515,8 +538,7 @@ extension SyncEngine {
             }
             try await found.vault.create(joined.name, joined.object)
             let wasHere = state.vault == joined.vault
-            let kept: Kept = wasHere ? .unsent(after: fresh.state.applied[state.former ?? device] ?? 0) : keepingEdits ? .everything : .nothing
-            try install(fresh, keeping: kept) { state in
+            try install(fresh, keeping: wasHere || keepingEdits ? isFromOutside(joined.vault) ? .withAllBlobs : .withNewBlobs : .nothing) { state in
                 let setUp = state.recoverySavedAt
                 state = SyncState(device: id)
                 state.vault = joined.vault
@@ -531,5 +553,28 @@ extension SyncEngine {
             joinedWith = nil
             return try await run()
         }
+    }
+
+    /// Throws `incomplete` unless `fresh` has everything that the vault's
+    /// devices wrote, as far as the store shows.
+    private func requireAll(in fresh: Replica, _ session: Session, _ report: inout SyncReport) async throws {
+        let applied = fresh.state.applied
+        let markers = try await markers(session, after: [:], &report)
+        let listed = Dictionary(grouping: try await session.objects.list("log/").compactMap(Self.parseLog), by: \.device)
+            .compactMapValues { $0.map(\.number).max() }
+        // A device writes a marker once it's in, so one without any may have
+        // written more that doesn't show yet. One that stopped while it
+        // recovered or started over has a snapshot.
+        let snapshots = Set(try await indexes(session, known: [], &report).snapshots.map(\.device))
+        let areShown = session.ring.devices.allSatisfy { markers[$0.id] != nil || snapshots.contains($0.id) || $0.id == device }
+        guard areShown, !report.isWaitingForKeyring,
+              (markers.values.map(\.body.applied) + [session.lastLogs, listed]).allSatisfy({ session.reaches(applied, $0) }) else {
+            throw SyncError.incomplete
+        }
+    }
+
+    /// Whether what's on this device hasn't been in that vault.
+    func isFromOutside(_ vault: String) -> Bool {
+        state.vault != vault || state.rebuild.map { $0.former == nil } == true
     }
 }

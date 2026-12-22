@@ -17,9 +17,9 @@ extension SyncEngine {
         // An edit made meanwhile waits for the next sync, and so does this.
         if try main.unsentIDs().isEmpty {
             try main.change { state in try main.noteWhatDied(state.applied) }
-            try eraseSettled(session)
+            if !state.isDisputed { try eraseSettled(session) }
         }
-        try await collectBlobs(session)
+        if !state.isDisputed { try await collectBlobs(session) }
 
         let logs = try await session.objects.list("log/").compactMap(Self.parseLog)
         if try main.unsentIDs().isEmpty, try needsSnapshot(logs, session) {
@@ -28,7 +28,7 @@ extension SyncEngine {
                 try await finishSnapshot(session, &report)
             }
         }
-        try await deleteOldObjects(logs, session)
+        if !state.isDisputed { try await deleteOldObjects(logs, session) }
     }
 
     /// Whether every device knows what this one knew when it had read as far

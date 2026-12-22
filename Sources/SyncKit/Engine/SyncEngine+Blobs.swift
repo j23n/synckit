@@ -117,7 +117,7 @@ extension SyncEngine {
     @discardableResult
     public func evict(_ reference: BlobReference) throws -> Bool {
         let blob = reference.description
-        guard phase == .on, !state.isLeftOut, state.rebuild == nil, state.replacing == nil, let session, session.ring.isCurrent(device),
+        guard phase == .on, !state.isLeftOut, !state.isDisputed, state.rebuild == nil, state.replacing == nil, let session, session.ring.isCurrent(device),
               try main.upload(blob) == nil, let log = try main.lastLog(referringTo: blob) else { return false }
         let others = session.ring.devices.map(\.id).filter { $0 != device }
         guard log == 0 || others.isEmpty || others.contains(where: { other in

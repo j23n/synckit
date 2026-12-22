@@ -72,11 +72,10 @@ public struct SyncReport: Sendable, Equatable {
     /// again when it syncs. If that one was removed or lost, only adding this
     /// device again helps.
     public var isLeftOut = false
-    /// Someone this device saw removed wrote another keyring that could win,
-    /// or two devices removed each other. This device stays with the one it
-    /// follows and goes on, but others may follow the other one. Show the list
-    /// of devices. ``SyncEngine/recover(with:keeping:keepingEdits:acceptingLosses:)``
-    /// on this device settles it.
+    /// Two devices removed each other. This device stays with the list of
+    /// devices it follows and goes on, but others may follow the other one.
+    /// Show the list. ``SyncEngine/recover(with:keeping:keepingEdits:side:acceptingLosses:)``
+    /// on a device that the person still has settles it.
     public var isKeyringDisputed = false
     /// Another device changed the recovery code: one saved here is void.
     public var recoveryCodeChanged = false
@@ -88,6 +87,14 @@ public struct SyncReport: Sendable, Equatable {
     public var otherVault: OtherVault?
 
     public init() {}
+}
+
+/// One side of a vault whose devices removed each other.
+public struct KeyringSide: Identifiable, Sendable, Equatable {
+    public let id: String
+    /// When its list of devices last changed.
+    public let changedAt: Date
+    public let devices: [SyncDevice]
 }
 
 /// Another vault for the same app, found soon after this device set one up.

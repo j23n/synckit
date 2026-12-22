@@ -610,6 +610,69 @@ import Testing
         }
     }
 
+    /// The iPhone undoes a deletion after the others noted the blob as
+    /// dropped. They delete it from the store before they know.
+    @Test(arguments: [100, BlobReference.chunkSize + 100]) func aBlobPutBackGoesUpAgain(size: Int) async throws {
+        let vault = TestVault(), album = entityID("album:cover")
+        let devices = try await vault.devices("Mac", "iPhone", "iPad"), mac = devices[0], phone = devices[1], pad = devices[2]
+        let reference = try await mac.engine.attach(mac.file(size), to: album, as: "cover")
+        try await mac.sync()
+        try await mac.engine.uploadBlobs()
+        try await vault.settle(devices)
+        _ = try await phone.engine.download(reference)
+        try await mac.set(album.description, "blob.cover", nil)
+        try await mac.sync()
+        try await phone.sync()
+        try await phone.set(album.description, "blob.cover", reference.description)
+        #expect(try await !phone.engine.evict(reference))
+        try await pad.sync()
+        try await mac.sync()
+        #expect(vault.store.names("blob").isEmpty)
+        #expect(await mac.engine.localFile(of: reference) == nil)
+        for _ in 0..<4 {
+            for device in devices {
+                try await device.sync()
+                try await device.engine.uploadBlobs()
+            }
+            #expect(await phone.engine.localFile(of: reference) != nil || vault.store.names("blob").count == reference.objectNames.count)
+            _ = try await phone.engine.evict(reference)
+        }
+        #expect(vault.store.names("blob").count == reference.objectNames.count)
+        #expect(try Data(contentsOf: await mac.engine.download(reference)) == content(size, seed: 1))
+        #expect(await phone.engine.localFile(of: reference) == nil)
+        #expect(try Data(contentsOf: await phone.engine.download(reference)) == content(size, seed: 1))
+    }
+
+    /// The same when the iPhone's database goes back afterwards, so that it
+    /// reads everything again and knows of the undo only from the store.
+    @Test func aBlobPutBackSurvivesStartingOver() async throws {
+        let vault = TestVault(), album = entityID("album:cover")
+        let devices = try await vault.devices("Mac", "iPhone", "iPad"), mac = devices[0], phone = devices[1], pad = devices[2]
+        let reference = try await mac.engine.attach(mac.file(100), to: album, as: "cover")
+        try await mac.sync()
+        try await mac.engine.uploadBlobs()
+        try await vault.settle(devices)
+        _ = try await phone.engine.download(reference)
+        try await mac.set(album.description, "blob.cover", nil)
+        try await mac.sync()
+        try await phone.sync()
+        let backup = try await phone.backup()
+        try await phone.set(album.description, "blob.cover", reference.description)
+        try await pad.sync()
+        try await mac.sync()
+        #expect(vault.store.names("blob").isEmpty)
+        try await phone.sync()
+        try phone.restore(backup)
+        for _ in 0..<5 {
+            for device in devices {
+                try await device.sync()
+                try await device.engine.uploadBlobs()
+            }
+        }
+        try await expectSame(devices)
+        #expect(try Data(contentsOf: await mac.engine.download(reference)) == content(100, seed: 1))
+    }
+
     /// A blob that only a removed device's uncounted logs refer to.
     @Test func leftoversOfARemovedDeviceGo() async throws {
         let vault = TestVault()

@@ -74,6 +74,9 @@ final class Replica: @unchecked Sendable {
             "refs (entity TEXT, blob TEXT, PRIMARY KEY (entity, blob)) WITHOUT ROWID",
             // Blobs that nothing refers to any more. `noted` as above.
             "dropped (blob TEXT PRIMARY KEY, noted BLOB) WITHOUT ROWID",
+            // Dropped blobs that something refers to again. Another device may
+            // still delete them from the store. `noted` as above.
+            "restored (blob TEXT PRIMARY KEY, noted BLOB) WITHOUT ROWID",
             "outbox (number INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, body BLOB)",
             // Every valid keyring version seen.
             "keyrings (vault TEXT, name TEXT, object BLOB, PRIMARY KEY (vault, name)) WITHOUT ROWID",
@@ -171,7 +174,9 @@ final class Replica: @unchecked Sendable {
         let old = Set(try database.run("SELECT blob FROM refs WHERE entity = ?", entity).compactMap { $0[0].string })
         for blob in new.subtracting(old) {
             try database.run("INSERT INTO refs VALUES (?, ?)", entity, .text(blob))
+            guard try !database.run("SELECT 1 FROM dropped WHERE blob = ?", .text(blob)).isEmpty else { continue }
             try database.run("DELETE FROM dropped WHERE blob = ?", .text(blob))
+            try restore(blob)
         }
         for blob in old.subtracting(new) {
             try database.run("DELETE FROM refs WHERE entity = ? AND blob = ?", entity, .text(blob))
@@ -183,6 +188,12 @@ final class Replica: @unchecked Sendable {
     func drop(_ blob: String) throws {
         guard try !isReferenced(blob) else { return }
         try database.run("INSERT OR IGNORE INTO dropped VALUES (?, NULL)", .text(blob))
+    }
+
+    /// Notes a blob that something refers to again after it was dropped.
+    func restore(_ blob: String) throws {
+        precondition(database.inTransaction)
+        try database.run("INSERT OR REPLACE INTO restored VALUES (?, NULL)", .text(blob))
     }
 
     private func ids(where condition: String, _ values: [SQLValue] = []) throws -> [EntityID] {
@@ -209,12 +220,12 @@ final class Replica: @unchecked Sendable {
             for index in entity.marks.indices { entity.marks[index].isSent = false }
             try save(entity)
         }
-        try database.run("UPDATE dropped SET noted = NULL")
+        for table in ["dropped", "restored"] { try database.run("UPDATE \(table) SET noted = NULL") }
     }
 
     func removeAllEntities() throws {
         precondition(database.inTransaction)
-        for table in ["entities", "erased", "refs", "dropped", "outbox"] { try database.run("DELETE FROM \(table)") }
+        for table in ["entities", "erased", "refs", "dropped", "restored", "outbox"] { try database.run("DELETE FROM \(table)") }
     }
 
     // MARK: Waiting to erase
@@ -223,17 +234,20 @@ final class Replica: @unchecked Sendable {
         try database.run("SELECT noted FROM entities WHERE id = ?", .text(id.description)).first?[0].data.map { try Wire.decode([String: Int].self, from: $0) }
     }
 
-    /// Writes how far this device has read next to each dead entity and
-    /// dropped blob that has nothing noted. Call when nothing is unsent.
+    /// Writes how far this device has read next to each dead entity, and each
+    /// dropped or restored blob, that has nothing noted. Call when nothing is unsent.
     func noteWhatDied(_ applied: [String: Int]) throws {
         precondition(database.inTransaction)
         let noted = SQLValue.blob(try Wire.encode(applied))
         try database.run("UPDATE entities SET noted = ? WHERE dead = 1 AND noted IS NULL", noted)
-        try database.run("UPDATE dropped SET noted = ? WHERE noted IS NULL", noted)
+        for table in ["dropped", "restored"] { try database.run("UPDATE \(table) SET noted = ? WHERE noted IS NULL", noted) }
     }
 
-    func droppedBlobs() throws -> [(blob: String, noted: [String: Int]?)] {
-        try database.run("SELECT blob, noted FROM dropped ORDER BY blob").compactMap { row in
+    func droppedBlobs() throws -> [(blob: String, noted: [String: Int]?)] { try blobs(in: "dropped") }
+    func restoredBlobs() throws -> [(blob: String, noted: [String: Int]?)] { try blobs(in: "restored") }
+
+    private func blobs(in table: String) throws -> [(blob: String, noted: [String: Int]?)] {
+        try database.run("SELECT blob, noted FROM \(table) ORDER BY blob").compactMap { row in
             guard let blob = row[0].string else { return nil }
             return (blob, try row[1].data.map { try Wire.decode([String: Int].self, from: $0) })
         }
@@ -243,6 +257,9 @@ final class Replica: @unchecked Sendable {
         try database.run("DELETE FROM dropped WHERE blob = ?", .text(blob))
         try database.run("DELETE FROM uploads WHERE blob = ?", .text(blob))
     }
+
+    func isRestored(_ blob: String) throws -> Bool { try !database.run("SELECT 1 FROM restored WHERE blob = ?", .text(blob)).isEmpty }
+    func forgetRestored(_ blob: String) throws { try database.run("DELETE FROM restored WHERE blob = ?", .text(blob)) }
 
     // MARK: Blobs
 

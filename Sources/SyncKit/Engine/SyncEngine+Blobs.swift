@@ -83,10 +83,10 @@ extension SyncEngine {
 
     /// Frees the space of a blob's content on this device. The store then may
     /// hold the only copy. Returns `false`, and keeps it, while it hasn't all
-    /// gone up.
+    /// gone up, or while another device may still delete it from the store.
     @discardableResult
     public func evict(_ reference: BlobReference) throws -> Bool {
-        guard state.vault != nil, try !main.isUploading(reference.description) else { return false }
+        guard state.vault != nil, try !main.isUploading(reference.description), try !main.isRestored(reference.description) else { return false }
         try? FileManager.default.removeItem(at: file(reference))
         return true
     }
@@ -222,6 +222,7 @@ extension SyncEngine {
                 }
             }
         }
+        try await sendRestoredBlobs(session)
         // Blobs that only logs that don't count referred to: those of a removed
         // device past its last one, or of a device whose addition lost.
         let back = state.swept.filter(session.ring.isCurrent)
@@ -234,6 +235,28 @@ extension SyncEngine {
                 try await session.objects.delete(name)
             }
             try main.change { $0.swept.insert(gone) }
+        }
+    }
+
+    /// Sends dropped blobs that something refers to again, if this device has
+    /// them and they're gone from the store. Another device may have deleted
+    /// them before it knew, so each is watched until all devices know and
+    /// it's all there.
+    private func sendRestoredBlobs(_ session: Session) async throws {
+        for (blob, noted) in try main.restoredBlobs() {
+            guard let reference = BlobReference(blob) else { continue }
+            // Before the store is asked: what's there then stays there.
+            let isLast = noted.map { isSettled($0, session) } ?? false
+            var isMissing = false
+            if try main.isReferenced(blob), try !main.isUploading(blob), localFile(of: reference) != nil {
+                let first = reference.objectName(1)
+                let stored = Set(try await session.objects.list(String(first.dropLast())))
+                isMissing = !stored.isSuperset(of: reference.objectNames)
+            }
+            try main.change { _ in
+                if isMissing, try main.isReferenced(blob) { try main.addUpload(blob, next: reference.chunks > 1 ? 0 : 1) }
+                if isLast, try !main.isUploading(blob) { try main.forgetRestored(blob) }
+            }
         }
     }
 }

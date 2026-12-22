@@ -178,6 +178,7 @@ extension SyncEngine {
             }
             let mine = try kept.compactMap { try main.entity($0) }
             for id in try main.livingIDs(kind: nil) { before[id] = try main.entity(id).map { Set($0.heads.map(\.debugDescription)) } }
+            let dropped = try (main.droppedBlobs() + main.restoredBlobs() + fresh.restoredBlobs()).map(\.blob)
             try change(&state)
             state.applied = fresh.state.applied
             try main.removeAllEntities()
@@ -194,6 +195,7 @@ extension SyncEngine {
                 target.add(entity.marks.map(\.tombstone), sent: false)
                 try main.save(target)
             }
+            for blob in dropped where try main.isReferenced(blob) { try main.restore(blob) }
             if case .everything = keeping { try uploadEveryBlob() }
         }
         actor = ActorId()

@@ -172,10 +172,15 @@ extension SyncEngine {
         if !FileManager.default.fileExists(atPath: part.path) { try Data().write(to: part) }
         let handle = try FileHandle(forUpdating: part)
         defer { try? handle.close() }
-        // Only checked chunks are written, but the last may be cut short.
-        var next = Int(try handle.seekToEnd()) / BlobReference.chunkSize + 1
-        if next > reference.chunks { next = 1 }
-        try handle.truncate(atOffset: UInt64((next - 1) * BlobReference.chunkSize))
+        // Only checked chunks are written, but a power cut may have damaged
+        // them or cut them short. So what's there is checked again.
+        var next = 1
+        while let hashes, next <= reference.chunks, let chunk = try handle.read(upToCount: BlobReference.chunkSize),
+              Data(SHA256.hash(data: chunk)) == hashes[next - 1] {
+            try Task.checkCancellation()
+            next += 1
+        }
+        try handle.truncate(atOffset: UInt64(min((next - 1) * BlobReference.chunkSize, reference.size)))
         while next <= reference.chunks {
             try Task.checkCancellation()
             let content = try await get(next)

@@ -535,6 +535,24 @@ import Testing
         #expect(try Data(contentsOf: await devices[1].engine.download(reference)) == content(size, seed: 1))
     }
 
+    /// A power cut can leave a partial file of the right length whose bytes
+    /// never reached the disk. What's good of it isn't fetched again.
+    @Test(arguments: [0, 1, 2, 3]) func aDamagedPartialDownloadIsNoticed(good: Int) async throws {
+        let vault = TestVault(), size = 2 * BlobReference.chunkSize + 100, whole = content(size, seed: 1)
+        let devices = try await vault.devices("Mac", "iPhone"), phone = devices[1]
+        let reference = try await devices[0].engine.attach(devices[0].file(size), to: photo, as: "original")
+        try await devices[0].sync()
+        try await devices[0].engine.uploadBlobs()
+        try await phone.sync()
+        var part = Data(count: size)
+        let intact = min(good * BlobReference.chunkSize, size)
+        part.replaceSubrange(0..<intact, with: whole[0..<intact])
+        try part.write(to: SyncEngine.blobFile(phone.folder, reference.fileName + ".part"))
+        let fetched = Set((0..<good).map { reference.objectName($0 + 1).replacingOccurrences(of: "blob/", with: "") })
+        vault.store.hide { name in fetched.contains { name.hasSuffix($0) } }
+        #expect(try Data(contentsOf: await phone.engine.download(reference)) == whole)
+    }
+
     /// Whoever holds an old vault key can seal an object, but not make it
     /// match the reference.
     @Test func aReplacedChunkIsRefused() async throws {

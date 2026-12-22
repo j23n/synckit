@@ -46,7 +46,7 @@ extension SyncEngine {
 
     /// When this device's database went back, replaces its ID in the keyring
     /// with a new one. Goes on where it stopped.
-    func startOverIfNeeded() async throws {
+    func startOverIfNeeded(_ report: inout SyncReport) async throws {
         guard state.rebuild == nil, let session else { return }
         if state.replacing == nil {
             guard session.ring.isCurrent(device), try await wentBack(session) else { return }
@@ -57,7 +57,27 @@ extension SyncEngine {
         }
         guard let replacing = state.replacing, let stored = try secrets.read(Self.keyName(replacing.id)) else { return }
         if session.ring.isCurrent(device) {
-            let new = Keyring.Device(id: replacing.id, keys: try PrivateKeys(serialized: stored).publicKeys, addedAt: now)
+            // The old ID's logs and snapshots stop counting with the version
+            // that replaces it, so a snapshot under the new ID, with all that
+            // those have, goes up first.
+            let fresh = try freshReplica(replacing.id)
+            defer { discard(fresh) }
+            var reading = SyncReport(), expected = [device: replacing.lastLog], asOther = session
+            for snapshot in state.snapshots where snapshot.device == device { expected.merge(snapshot.covers) { max($0, $1) } }
+            asOther.former = replacing
+            asOther.former?.id = device
+            try await readLogs(asOther, into: fresh, &reading)
+            guard session.reaches(fresh.state.applied, expected) else {
+                report.isWaiting = true
+                return
+            }
+            let keys = try PrivateKeys(serialized: stored), objects = session.objects
+            let new = Keyring.Device(id: replacing.id, keys: keys.publicKeys, addedAt: now)
+            // It names the version before, because the next may never be
+            // written, and the others wait for a version that's named.
+            _ = try await makeSnapshot(of: fresh, by: replacing.id) { name, body in
+                try await objects.create(name, Self.seal(body, name: name, as: replacing.id, keys, session.ring))
+            }
             try await writeKeyring(.replace(old: device, lastLog: replacing.lastLog, new: new))
         }
         guard let keyring, keyring.isCurrent(replacing.id), let old = keyring.removed.first(where: { $0.id == device }) else { return }
@@ -98,13 +118,13 @@ extension SyncEngine {
         var expected = state.catchUp ?? [:]
         if rebuild.former != nil { expected.merge(state.applied) { max($0, $1) } }
         guard session.reaches(fresh.state.applied, expected), !reading.isWaitingForKeyring else {
-            report.isWaitingForKeyring = true
+            report.isWaiting = true
             return
         }
 
         guard let stored = try secrets.read(Self.keyName(id)) else { throw SyncError.damaged("device keys") }
         let newKeys = try PrivateKeys(serialized: stored)
-        try install(fresh, keeping: rebuild.former.map { .unsent(after: fresh.state.applied[$0.id] ?? 0) } ?? .everything, &report) { state in
+        try install(fresh, keeping: rebuild.former.map { .unsent(after: fresh.state.applied[$0.id] ?? 0) } ?? .everything) { state in
             state.device = id
             state.applied = [:]
             state.seen = [:]
@@ -116,7 +136,6 @@ extension SyncEngine {
             state.replacing = nil
             state.mustStartOver = false
             state.rebuild = nil
-            state.erased = false
         }
         keys = newKeys
     }
@@ -146,7 +165,7 @@ extension SyncEngine {
                         for (place, operation) in body.operations.enumerated() where !state.formers[index].done.contains("\(log.name)#\(place)") {
                             do {
                                 try receive(operation.entity, changes: operation.changes, heads: operation.heads,
-                                            tombstones: operation.tombstones ?? [], isSent: false, into: main, &report)
+                                            tombstones: operation.tombstones ?? [], isSent: false, into: main)
                                 state.formers[index].done.insert("\(log.name)#\(place)")
                             } catch SyncError.incomplete { isComplete = false }
                         }
@@ -167,8 +186,7 @@ extension SyncEngine {
 
     /// Replaces the entities with those of `fresh`, merged with the kept ones,
     /// in one step.
-    func install(_ fresh: Replica, keeping: Kept, _ report: inout SyncReport,
-                 _ change: (inout SyncState) throws -> Void) throws {
+    func install(_ fresh: Replica, keeping: Kept, _ change: (inout SyncState) throws -> Void) throws {
         var before: [EntityID: Set<String>] = [:]
         try main.change { state in
             let kept: [EntityID] = switch keeping {
@@ -182,7 +200,7 @@ extension SyncEngine {
             state.applied = fresh.state.applied
             try main.removeAllEntities()
             for id in try fresh.allIDs() { if let entity = try fresh.entity(id) { try main.save(entity) } }
-            try main.addErased(fresh.erasedNames())
+            try main.addErased(fresh.erasedNames(), in: nil)
             for dropped in try fresh.droppedBlobs() { try main.drop(dropped.blob) }
 
             for entity in mine {
@@ -194,15 +212,22 @@ extension SyncEngine {
                 target.add(entity.marks.map(\.tombstone), sent: false)
                 try main.save(target)
             }
-            if case .everything = keeping { try uploadEveryBlob() }
+            switch keeping {
+            case .nothing: try main.removeAllUploads()
+            case .unsent:
+                // Nobody else knew of these, and may have taken what went up
+                // for leftovers.
+                let known = Set(try fresh.referencedBlobs())
+                try upload { !known.contains($0.description) }
+            case .everything: try upload { _ in true }
+            }
+            for id in try main.livingIDs(kind: nil) {
+                let heads = try main.entity(id).map { Set($0.heads.map(\.debugDescription)) }
+                if before.removeValue(forKey: id) != heads { try main.noteChange(id) }
+            }
+            for id in before.keys { try main.noteChange(id) }
         }
         actor = ActorId()
-        for id in try main.livingIDs(kind: nil) {
-            let heads = try main.entity(id).map { Set($0.heads.map(\.debugDescription)) }
-            if before.removeValue(forKey: id) != heads { report.changed.insert(id) }
-        }
-        report.changed.formUnion(before.keys)
-        if case .nothing = keeping { try main.change { _ in try main.removeAllUploads() } }
-        try Self.sweepBlobs(folder: folder, main)
+        try Self.sweepBlobs(folder: folder, main, besides: attaching)
     }
 }

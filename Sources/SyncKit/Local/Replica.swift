@@ -69,16 +69,20 @@ final class Replica: @unchecked Sendable {
                       dead INTEGER, unsent INTEGER, noted BLOB) WITHOUT ROWID
             """,
             // The random names of erased entities. Kept for good, so that an old
-            // snapshot or log can't bring one back.
-            "erased (name BLOB PRIMARY KEY) WITHOUT ROWID",
+            // snapshot or log can't bring one back. `snapshot`: one in the
+            // store that lists the name.
+            "erased (name BLOB PRIMARY KEY, snapshot TEXT) WITHOUT ROWID",
+            // What other devices changed and the app hasn't handled yet.
+            "changes (number INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE, revived INTEGER)",
             "refs (entity TEXT, blob TEXT, PRIMARY KEY (entity, blob)) WITHOUT ROWID",
             // Blobs that nothing refers to any more. `noted` as above.
             "dropped (blob TEXT PRIMARY KEY, noted BLOB) WITHOUT ROWID",
             "outbox (number INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, body BLOB)",
             // Every valid keyring version seen.
             "keyrings (vault TEXT, name TEXT, object BLOB, PRIMARY KEY (vault, name)) WITHOUT ROWID",
-            // Blobs still to go up, and their next chunk.
-            "uploads (blob TEXT PRIMARY KEY, next INTEGER) WITHOUT ROWID",
+            // Blobs still to go up, their next chunk, and their chunks' hashes
+            // if they're known.
+            "uploads (blob TEXT PRIMARY KEY, next INTEGER, hashes BLOB)",
         ] { try database.run("CREATE TABLE IF NOT EXISTS " + table) }
         try database.run("CREATE INDEX IF NOT EXISTS unsent ON entities (id) WHERE unsent = 1")
         try database.run("CREATE INDEX IF NOT EXISTS dead ON entities (id) WHERE dead = 1")
@@ -87,14 +91,14 @@ final class Replica: @unchecked Sendable {
             state = try Wire.decode(SyncState.self, from: stored)
         } else {
             state = SyncState()
-            try change { _ in }
+            try database.run("INSERT INTO meta VALUES ('state', ?)", .blob(Wire.encode(state)))
         }
     }
 
     func close() { database.close() }
 
     static func remove(at url: URL) {
-        for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) }
+        for suffix in ["", "-wal", "-shm", "-lock"] { try? FileManager.default.removeItem(atPath: url.path + suffix) }
     }
 
     /// Changes the state and whatever else `body` writes, all or nothing.
@@ -104,7 +108,8 @@ final class Replica: @unchecked Sendable {
         var changed = state
         let result = try database.transaction {
             let result = try body(&changed)
-            try database.run("INSERT OR REPLACE INTO meta VALUES ('state', ?)", .blob(Wire.encode(changed)))
+            // An edit leaves the state as it was.
+            if changed != state { try database.run("INSERT OR REPLACE INTO meta VALUES ('state', ?)", .blob(Wire.encode(changed))) }
             return result
         }
         state = changed
@@ -134,9 +139,11 @@ final class Replica: @unchecked Sendable {
     /// Call inside ``change(_:)``.
     func save(_ entity: StoredEntity) throws {
         precondition(database.inTransaction)
-        let id = SQLValue.text(entity.id.description)
+        let id = SQLValue.text(entity.id.description), document = entity.document.save()
+        // Well under what a reader accepts in one object.
+        guard document.count < 100_000_000 else { throw SyncError.tooLarge(entity.id) }
         try database.run(
-            "INSERT OR REPLACE INTO entities VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)", id, .text(entity.id.kind), .blob(entity.document.save()),
+            "INSERT OR REPLACE INTO entities VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)", id, .text(entity.id.kind), .blob(document),
             SQLValue(entity.published), .integer(entity.sentIn), entity.marks.isEmpty ? .null : .blob(try Wire.encode(entity.marks)),
             .integer(entity.isDead ? 1 : 0), .integer(entity.isUnsent ? 1 : 0))
         try setReferences(entity.id, Set(entity.references.map(\.description)))
@@ -148,7 +155,15 @@ final class Replica: @unchecked Sendable {
         guard let name = id.randomBytes else { return }
         try setReferences(id, [])
         try database.run("DELETE FROM entities WHERE id = ?", .text(id.description))
-        try database.run("INSERT OR IGNORE INTO erased VALUES (?)", .blob(name))
+        try database.run("INSERT OR IGNORE INTO erased VALUES (?, NULL)", .blob(name))
+    }
+
+    /// Removes an entity without a trace, on a device that never was in a
+    /// vault.
+    func forget(_ id: EntityID) throws {
+        precondition(database.inTransaction)
+        try setReferences(id, [])
+        try database.run("DELETE FROM entities WHERE id = ?", .text(id.description))
     }
 
     func isErased(_ id: EntityID) throws -> Bool {
@@ -158,13 +173,51 @@ final class Replica: @unchecked Sendable {
 
     func erasedNames() throws -> [Data] { try database.run("SELECT name FROM erased ORDER BY name").compactMap { $0[0].data } }
 
-    /// Erases what another device erased.
-    func addErased(_ names: [Data]) throws {
+    /// Erases what another device erased, as `snapshot` lists it.
+    func addErased(_ names: [Data], in snapshot: String?) throws {
         precondition(database.inTransaction)
-        guard !names.isEmpty else { return }
-        for name in names { try database.run("INSERT OR IGNORE INTO erased VALUES (?)", .blob(name)) }
-        for id in try allIDs() where try isErased(id) { try erase(id) }
+        var isNew = false
+        for name in names where name.count == 16 {
+            if try database.run("SELECT 1 FROM erased WHERE name = ?", .blob(name)).isEmpty { isNew = true }
+            try database.run("INSERT INTO erased VALUES (?1, ?2) ON CONFLICT (name) DO UPDATE SET snapshot = ifnull(?2, snapshot)",
+                             .blob(name), snapshot.map(SQLValue.text) ?? .null)
+        }
+        guard isNew else { return }
+        for id in try allIDs() where try isErased(id) {
+            if try entity(id)?.isDead == false { try noteChange(id) }
+            try erase(id)
+        }
     }
+
+    /// Every erased name is in this device's new snapshot.
+    func listErased(in snapshot: String) throws { try database.run("UPDATE erased SET snapshot = ?", .text(snapshot)) }
+
+    /// Whether some erased name is in none of these snapshots.
+    func hasUnlistedErased(besides snapshots: [String]) throws -> Bool {
+        let marks = snapshots.map { _ in "?" }.joined(separator: ",")
+        return try !database.run("SELECT 1 FROM erased WHERE snapshot IS NULL OR snapshot NOT IN (\(marks)) LIMIT 1", snapshots.map(SQLValue.text)).isEmpty
+    }
+
+    func isListing(_ snapshot: String) throws -> Bool { try !database.run("SELECT 1 FROM erased WHERE snapshot = ? LIMIT 1", .text(snapshot)).isEmpty }
+
+    // MARK: What the app has to handle
+
+    func noteChange(_ id: EntityID, isRevived: Bool = false) throws {
+        precondition(database.inTransaction)
+        // Always under a new number, so that handling an earlier change
+        // doesn't cover this one.
+        let wasRevived = try database.run("SELECT 1 FROM changes WHERE id = ? AND revived = 1", .text(id.description)).isEmpty == false
+        try database.run("INSERT OR REPLACE INTO changes (id, revived) VALUES (?, ?)", .text(id.description), .integer(isRevived || wasRevived ? 1 : 0))
+    }
+
+    func changes() throws -> [(number: Int, id: EntityID, isRevived: Bool)] {
+        try database.run("SELECT number, id, revived FROM changes ORDER BY number").compactMap { row in
+            guard let number = row[0].int, let id = row[1].string.flatMap(EntityID.init) else { return nil }
+            return (number, id, row[2].int == 1)
+        }
+    }
+
+    func handledChanges(through number: Int) throws { try database.run("DELETE FROM changes WHERE number <= ?", .integer(number)) }
 
     private func setReferences(_ id: EntityID, _ new: Set<String>) throws {
         let entity = SQLValue.text(id.description)
@@ -214,7 +267,7 @@ final class Replica: @unchecked Sendable {
 
     func removeAllEntities() throws {
         precondition(database.inTransaction)
-        for table in ["entities", "erased", "refs", "dropped", "outbox"] { try database.run("DELETE FROM \(table)") }
+        for table in ["entities", "refs", "dropped", "outbox"] { try database.run("DELETE FROM \(table)") }
     }
 
     // MARK: Waiting to erase
@@ -249,10 +302,28 @@ final class Replica: @unchecked Sendable {
     func isReferenced(_ blob: String) throws -> Bool { try !database.run("SELECT 1 FROM refs WHERE blob = ? LIMIT 1", .text(blob)).isEmpty }
     func referencedBlobs() throws -> [String] { try database.run("SELECT DISTINCT blob FROM refs ORDER BY blob").compactMap { $0[0].string } }
 
-    func addUpload(_ blob: String, next: Int) throws { try database.run("INSERT OR REPLACE INTO uploads VALUES (?, ?)", .text(blob), .integer(next)) }
+    /// Puts a blob in line to go up from its first object.
+    func addUpload(_ blob: String, hashes: Data? = nil) throws {
+        try database.run("INSERT INTO uploads VALUES (?1, -1, ?2) ON CONFLICT (blob) DO UPDATE SET next = -1, hashes = ifnull(?2, hashes)", .text(blob), SQLValue(hashes))
+    }
+    /// Notes the next chunk to go up; -1 before the first.
+    func setUpload(_ blob: String, next: Int, hashes: Data) throws {
+        try database.run("UPDATE uploads SET next = ?, hashes = ? WHERE blob = ?", .integer(next), .blob(hashes), .text(blob))
+    }
     func finishUpload(_ blob: String) throws { try database.run("DELETE FROM uploads WHERE blob = ?", .text(blob)) }
-    func blobUploads() throws -> [(blob: String, next: Int)] {
-        try database.run("SELECT blob, next FROM uploads ORDER BY blob").compactMap { row in row[0].string.map { ($0, row[1].int ?? 0) } }
+    /// The blobs still to go up, in the order they were added.
+    func blobUploads() throws -> [String] { try database.run("SELECT blob FROM uploads ORDER BY rowid").compactMap { $0[0].string } }
+    func upload(_ blob: String) throws -> (next: Int, hashes: Data?)? {
+        try database.run("SELECT next, hashes FROM uploads WHERE blob = ?", .text(blob)).first.map { ($0[0].int ?? -1, $0[1].data) }
+    }
+
+    /// The last of this device's own logs that carried a change to an entity
+    /// that refers to the blob; `nil` when nothing does, or one hasn't gone
+    /// out.
+    func lastLog(referringTo blob: String) throws -> Int? {
+        let row = try database.run("SELECT max(sent), max(unsent) FROM entities JOIN refs ON entity = id WHERE blob = ?", .text(blob)).first
+        guard let sent = row?[0].int, row?[1].int == 0 else { return nil }
+        return sent
     }
     func removeAllUploads() throws { try database.run("DELETE FROM uploads") }
     func isUploading(_ blob: String) throws -> Bool { try !database.run("SELECT 1 FROM uploads WHERE blob = ?", .text(blob)).isEmpty }
@@ -269,6 +340,10 @@ final class Replica: @unchecked Sendable {
         guard let row = try database.run("SELECT name, body FROM outbox ORDER BY number LIMIT 1").first, let name = row[0].string,
               let body = row[1].data else { return nil }
         return (name, body)
+    }
+
+    func takeBack(prefix: String) throws {
+        try database.run("DELETE FROM outbox WHERE substr(name, 1, ?) = ?", .integer(prefix.count), .text(prefix))
     }
 
     func sent(_ name: String) throws { try database.run("DELETE FROM outbox WHERE name = ?", .text(name)) }

@@ -22,7 +22,7 @@ import Testing
                 throw Stopped()
             }
         }
-        try mac.restart()
+        try await mac.restart()
         #expect(try await mac.value("person:ada", "name") == "Ada")
         let photo = try #require(EntityID.random(kind: "photo"))
         try await mac.set(photo.description, "place", "Rome")
@@ -133,7 +133,8 @@ import Testing
             let devices = try await vault.devices("Mac", "iPhone")
             try await devices[0].set("person:ada", "note", "Earlier")
             try await vault.settle(devices)
-            let before = try #require(vault.store.names("log").first { $0.contains(try! awaitID(devices[0])) })
+            let macID = await devices[0].id
+            let before = try #require(vault.store.names("log").first { $0.contains(macID) })
             let known = Set(vault.store.names("log"))
             try await devices[0].set("person:ada", "name", "New")
             try await devices[0].sync()
@@ -152,11 +153,6 @@ import Testing
             #expect(try await devices[1].sync().rejected.isEmpty)
             #expect(try await devices[1].value("person:ada", "name") == "New")
         }
-    }
-
-    private func awaitID(_ device: TestDevice) throws -> String {
-        // The device's ID is in its folder's state; read without the actor.
-        try Replica(url: device.folder.appendingPathComponent("sync.sqlite")).state.device
     }
 
     /// Stops the app at every write to the store in turn, before and after
@@ -187,7 +183,7 @@ import Testing
                         try await mac.sync()
                     } catch is Stopped { wasStopped = true }
                     vault.store.stop(after: nil)
-                    try mac.restart()
+                    try await mac.restart()
                     try await mac.set("person:ada", "note", "After")
                     try await mac.sync()
                     if await mac.engine.devices().count == 3 { try await mac.engine.remove(pad) }
@@ -390,8 +386,7 @@ import Testing
 private extension SyncEngine {
     /// Reads an entity as from an old snapshot.
     func receiveAgain(_ old: StoredEntity) throws {
-        var report = SyncReport()
-        try main.change { _ in try receive(old.id.description, document: old.document.save(), tombstones: [], into: main, &report) }
-        #expect(report.changed.isEmpty)
+        try main.change { _ in try receive(old.id.description, document: old.document.save(), tombstones: [], into: main) }
+        #expect(try unhandledChanges().changed.isEmpty)
     }
 }

@@ -16,6 +16,13 @@ struct Envelope: Codable, Sendable {
     }
 }
 
+/// A value from another device with numbers to count with.
+protocol Counting { var isSound: Bool { get } }
+extension LogBody: Counting { var isSound: Bool { Wire.areCounts(after) } }
+extension SnapshotIndex: Counting { var isSound: Bool { Wire.areCounts(covers) && (0...1 << 20).contains(parts) && erased.count.isMultiple(of: 16) } }
+extension SeenBody: Counting { var isSound: Bool { Wire.areCounts(applied) } }
+extension PairReply: Counting { var isSound: Bool { Wire.areCounts(applied) && Wire.isCount(version) } }
+
 /// Says that someone deleted an entity, having seen it at `heads`.
 struct Tombstone: Codable, Sendable, Hashable {
     /// The hashes of the changes the person had seen, 32 bytes each, joined.
@@ -52,13 +59,12 @@ struct SnapshotIndex: Codable, Sendable {
     /// References to blobs that no document refers to any more but that may
     /// still be in the store.
     var dropped: [String]
+    /// The random names of every erased entity, 16 bytes each, joined.
+    var erased: Data
 }
 
 struct SnapshotPart: Codable, Sendable {
     var entities: [SnapshotEntity]
-    /// In the first part, the random names of every erased entity, 16 bytes
-    /// each.
-    var erased: [Data]?
 }
 
 struct SnapshotEntity: Codable, Sendable {

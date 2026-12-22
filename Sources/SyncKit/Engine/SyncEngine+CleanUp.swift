@@ -23,9 +23,10 @@ extension SyncEngine {
 
         let logs = try await session.objects.list("log/").compactMap(Self.parseLog)
         if try main.unsentIDs().isEmpty, try needsSnapshot(logs, session) {
-            try writeSnapshot()
-            try await upload(&report)
-            try await finishSnapshot(session, &report)
+            if try await writeSnapshot() {
+                try await upload(&report)
+                try await finishSnapshot(session, &report)
+            }
         }
         try await deleteOldObjects(logs, session)
     }
@@ -47,16 +48,14 @@ extension SyncEngine {
     private func eraseSettled(_ session: Session) throws {
         for id in try main.deadIDs() where id.isRandom {
             guard let noted = try main.noted(id), isSettled(noted, session) else { continue }
-            try main.change { state in
-                try main.erase(id)
-                state.erased = true
-            }
+            try main.change { _ in try main.erase(id) }
         }
     }
 
     private func needsSnapshot(_ logs: [LogName], _ session: Session) throws -> Bool {
         guard state.writing == nil else { return false }
         guard let newest = state.newestSnapshot else { return try !main.isEmpty() }
+        if state.mustWriteSnapshot { return true }
         // What a removed device wrote counts only through a snapshot.
         if session.ring.removed.contains(where: { newest.covers[$0.id] ?? 0 < $0.lastLog && state.applied[$0.id] ?? 0 >= $0.lastLog }) { return true }
         let listed = Dictionary(grouping: logs, by: \.device).mapValues { Set($0.map(\.number)) }
@@ -70,14 +69,15 @@ extension SyncEngine {
         // A big snapshot is worth more logs.
         if uncovered >= Self.logsBeforeSnapshot * min(max(newest.parts, 1), 16) { return true }
         let age = now.timeIntervalSince(newest.at)
-        return (uncovered > 0 && age > Self.snapshotAge) || (state.erased && age > Self.erasingPause)
+        if uncovered > 0, age > Self.snapshotAge { return true }
+        return try age > Self.erasingPause && main.hasUnlistedErased(besides: state.snapshots.map(\.name))
     }
 
     private func deleteOldObjects(_ logs: [LogName], _ session: Session) async throws {
         let ring = session.ring, others = ring.devices.map(\.id).filter { $0 != device }, removed = session.lastLogs
         guard let newest = state.newestSnapshot else { return }
         let covers = newest.covers
-        let isOld = now.timeIntervalSince(ring.payload.createdAt) > Self.leftoverAge
+        let isOld = now.timeIntervalSince(state.keyringSince ?? now) > Self.leftoverAge
         let twice = Set(Dictionary(grouping: logs) { "\($0.device)/\($0.number)" }.filter { $1.count > 1 }.keys)
         for log in logs {
             let isCovered = log.number <= covers[log.device] ?? 0

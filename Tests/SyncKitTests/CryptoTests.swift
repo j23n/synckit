@@ -103,7 +103,7 @@ private let app = "com.example.notes"
     private func winner(after chain: [Keyring], _ siblings: [Keyring], acks: [(String, Keyring)] = [], following: Keyring? = nil) -> Data? {
         let byDevice = Dictionary(grouping: acks, by: \.0).mapValues { Set($0.map(\.1.id.hex)) }
         let tree = KeyringTree((chain + siblings).map(\.checked), acks: byDevice)
-        guard case .follow(let version)? = tree.outcome(following: following?.id) else { return nil }
+        guard case .follow(let version, _)? = tree.outcome(following: following?.id) else { return nil }
         return version.id
     }
 
@@ -151,7 +151,7 @@ private let app = "com.example.notes"
         // More followed C, but A never changes sides without the code.
         let crossed = [(ids[0], later), (ids[1], forged), (ids[2], forged)]
         #expect(winner(after: chain, [step, later, forged], acks: crossed) == forged.id)
-        #expect(winner(after: chain, [step, later, forged], acks: crossed, following: later) == nil)
+        #expect(winner(after: chain, [step, later, forged], acks: crossed, following: later) == later.id)
         #expect(winner(after: chain, [step, later, forged], acks: crossed, following: forged) == forged.id)
 
         // The same for someone with a recovery code that was replaced.

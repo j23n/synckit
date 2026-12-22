@@ -9,10 +9,10 @@ import Testing
         let mac = try await vault.first(), phone = try vault.device("iPhone")
         let code = PairingCode(app: testApp.id), other = PairingCode(app: testApp.id), offered = vault.clock.now
         try await phone.set("person:mine", "name", "Mine")
-        try await phone.engine.requestToJoin(with: other)
+        try await phone.engine.requestToJoin(with: other, keepingEdits: false)
         #expect(try await mac.engine.joinRequest(for: code, offeredAt: offered) == nil)
         #expect(try await phone.engine.continueJoining(with: other) == .waiting)
-        await #expect(throws: SyncError.codeExpired) { try await mac.engine.requestToJoin(with: other) }
+        await #expect(throws: SyncError.codeExpired) { try await mac.engine.requestToJoin(with: other, keepingEdits: false) }
         vault.clock.advance(days: 1)
         await #expect(throws: SyncError.codeExpired) { try await mac.engine.joinRequest(for: other, offeredAt: offered) }
         await #expect(throws: SyncError.codeExpired) { try await phone.engine.continueJoining(with: other) }
@@ -25,11 +25,11 @@ import Testing
         let vault = TestVault()
         let mac = try await vault.first(), phone = try vault.device("iPhone"), attacker = try vault.device("Attacker")
         let code = PairingCode(app: testApp.id), offered = vault.clock.now
-        try await phone.engine.requestToJoin(with: code)
+        try await phone.engine.requestToJoin(with: code, keepingEdits: false)
         #expect(try await mac.engine.joinRequest(for: code, offeredAt: offered) == nil)
         _ = try await phone.engine.continueJoining(with: code)
         for name in vault.store.names("pair") where !name.hasSuffix("/offer") { vault.store.all[name] = nil }
-        try await attacker.engine.requestToJoin(with: code)
+        try await attacker.engine.requestToJoin(with: code, keepingEdits: false)
         await #expect(throws: SyncError.untrusted("commit")) { try await mac.engine.joinRequest(for: code, offeredAt: offered) }
     }
 
@@ -102,7 +102,7 @@ import Testing
         try await vault.pair(pad, via: mac)
         vault.store.hide { $0.hasPrefix("keys/") && !known.contains($0) && !$0.contains("none") }
         let code = PairingCode(app: testApp.id), offered = vault.clock.now
-        try await air.engine.requestToJoin(with: code)
+        try await air.engine.requestToJoin(with: code, keepingEdits: false)
         _ = try await phone.engine.joinRequest(for: code, offeredAt: offered)
         _ = try await air.engine.continueJoining(with: code)
         let request = try #require(try await phone.engine.joinRequest(for: code, offeredAt: offered))
@@ -178,6 +178,43 @@ import Testing
         try await expectSame([mac, phone])
     }
 
+    /// The same when an edit of the iPhone's builds on it: the Mac doesn't
+    /// say that it has that before it does.
+    @Test(arguments: [false, true]) func anEditThatBuildsOnALostOneWaitsForIt(isRemovedToo: Bool) async throws {
+        let vault = TestVault()
+        let devices = try await vault.devices("Mac", "iPhone", "Old"), mac = devices[0], phone = devices[1], old = devices[2]
+        let macID = await mac.id, phoneID = await phone.id
+        try await old.set("person:old", "name", "Late")
+        let known = Set(vault.store.names("log"))
+        try await old.sync()
+        let late = Set(vault.store.names("log")).subtracting(known)
+        try await phone.sync()
+        try await phone.set("person:old", "phone", "123")
+        try await phone.set("person:other", "name", "Other")
+        try await phone.sync()
+        vault.store.hide { late.contains($0) }
+        try await mac.engine.remove(await old.id)
+        vault.store.hide()
+        try await mac.sync()
+        let written = try #require(await phone.engine.state.applied[phoneID])
+        #expect(await mac.engine.state.applied[phoneID] ?? 0 < written)
+        #expect(await mac.engine.state.lastSeen?.applied[phoneID] != written)
+        if isRemovedToo {
+            // What doesn't build on it isn't lost.
+            try await mac.engine.remove(phoneID)
+            #expect(try await mac.value("person:other", "name") == "Other")
+        } else {
+            try await vault.settle([phone, mac])
+            #expect(try await mac.value("person:old", "phone") == "123")
+            #expect(try await mac.value("person:old", "name") == "Late")
+            try await expectSame([mac, phone])
+        }
+        let new = try vault.device("New")
+        try await vault.pair(new, via: mac)
+        try await expectSame([mac, new])
+        #expect(await new.engine.devices().contains { $0.id == macID })
+    }
+
     /// The device whose snapshot everyone relied on is removed.
     @Test func aRemovedDevicesSnapshotIsReplaced() async throws {
         let vault = TestVault()
@@ -220,7 +257,7 @@ import Testing
             try await vault.settle(devices)
             #expect(!vault.store.names("log").contains { $0.contains(oldID) })
         }
-        try phone.restore(backup)
+        try await phone.restore(backup)
         try await phone.set("person:ada", "phone", "+44")
         try await phone.write("note:new", text: "New")
         try await phone.sync()
@@ -246,7 +283,7 @@ import Testing
         let backup = try await phone.backup(), known = Set(vault.store.all.keys)
         try await phone.set("person:ada", "name", "First")
         try await phone.sync()
-        try phone.restore(backup)
+        try await phone.restore(backup)
         vault.store.hide { !known.contains($0) && !$0.hasPrefix("keys/") }
         try await phone.set("person:ada", "phone", "Second")
         let other = await phone.id
@@ -270,13 +307,13 @@ import Testing
                     let backup = try await phone.backup()
                     try await phone.set("person:ada", "name", "After the backup")
                     try await phone.sync()
-                    try phone.restore(backup)
+                    try await phone.restore(backup)
                     try await phone.set("person:ada", "phone", "Unsent")
                     vault.store.stop(after: count, afterwards: afterwards)
                     var wasStopped = false
                     do { try await phone.sync() } catch is Stopped { wasStopped = true }
                     vault.store.stop(after: nil)
-                    try phone.restart()
+                    try await phone.restart()
                     #expect(try await phone.value("person:ada", "phone") == "Unsent")
                     try await vault.settle([phone, mac])
                     try await expectSame(devices, "stopped at \(count)")
@@ -304,7 +341,7 @@ import Testing
         }
         let lost = vault.store.names("log").filter { $0.contains(oldID) && !known.contains($0) }
         #expect(lost.count == 3)
-        try phone.restore(backup)
+        try await phone.restore(backup)
         // Its marker still shows, so it knows that it went back.
         vault.store.hide { lost.contains($0) }
         try await phone.sync()
@@ -325,7 +362,7 @@ import Testing
         let vault = TestVault()
         let mac = try await vault.first()
         let other = try vault.device("Copy")
-        try other.restore(try await mac.backup())
+        try await other.restore(mac.backup())
         #expect(await other.engine.phase == .off)
         #expect(try await other.value("person:ada", "name") == "Ada")
         try await vault.pair(other, via: mac)
@@ -343,8 +380,8 @@ import Testing
         try await devices[1].sync()
         try await devices[1].engine.uploadBlobs()
         let fresh = try vault.device("New")
-        await #expect(throws: SyncError.wrongCode) { try await fresh.engine.recover(with: RecoveryCode()) }
-        try await fresh.engine.recover(with: vault.code)
+        await #expect(throws: SyncError.wrongCode) { try await fresh.engine.recover(with: RecoveryCode(), keepingEdits: false) }
+        try await fresh.engine.recover(with: vault.code, keepingEdits: false)
         try await expectSame([fresh, devices[1]])
         let avatar = try #require(try await fresh.engine.blobs(of: entityID("person:ada"))["avatar"])
         #expect(try Data(contentsOf: await fresh.engine.download(avatar)).count == 900)
@@ -353,7 +390,7 @@ import Testing
         for device in devices { await #expect(throws: SyncError.removed) { try await device.sync() } }
         // And again, from what the first recovery left.
         let second = try vault.device("Second")
-        try await second.engine.recover(with: vault.code)
+        try await second.engine.recover(with: vault.code, keepingEdits: false)
         try await expectSame([fresh, second])
     }
 
@@ -367,10 +404,10 @@ import Testing
         try await devices[1].sync()
         vault.store.hide { $0.hasPrefix("log/") && !known.contains($0) }
         let fresh = try vault.device("New")
-        await #expect(throws: SyncError.incomplete) { try await fresh.engine.recover(with: vault.code) }
+        await #expect(throws: SyncError.incomplete) { try await fresh.engine.recover(with: vault.code, keepingEdits: false) }
         #expect(await fresh.engine.phase == .off)
         vault.store.hide()
-        try await fresh.engine.recover(with: vault.code)
+        try await fresh.engine.recover(with: vault.code, keepingEdits: false)
         #expect(try await fresh.value("person:ada", "name") == "Newest")
     }
 
@@ -379,10 +416,10 @@ import Testing
             let vault = TestVault()
             let mac = try await vault.first(), fresh = try vault.device("New")
             vault.store.stop(after: count, afterwards: afterwards)
-            do { try await fresh.engine.recover(with: vault.code) } catch is Stopped {}
+            do { try await fresh.engine.recover(with: vault.code, keepingEdits: false) } catch is Stopped {}
             vault.store.stop(after: nil)
-            try fresh.restart()
-            if await fresh.engine.phase != .on { try await fresh.engine.recover(with: vault.code) }
+            try await fresh.restart()
+            if await fresh.engine.phase != .on { try await fresh.engine.recover(with: vault.code, keepingEdits: false) }
             try await fresh.sync()
             try await expectSame([mac, fresh], "stopped at \(count)")
             #expect(await fresh.engine.devices().map(\.name) == ["New"])
@@ -397,8 +434,8 @@ import Testing
         try await vault.settle(devices)
         #expect(mac.secrets.names.count == 1)
         let fresh = try vault.device("New")
-        await #expect(throws: SyncError.wrongCode) { try await fresh.engine.recover(with: vault.code) }
-        try await fresh.engine.recover(with: new, keeping: [await mac.id])
+        await #expect(throws: SyncError.wrongCode) { try await fresh.engine.recover(with: vault.code, keepingEdits: false) }
+        try await fresh.engine.recover(with: new, keeping: [await mac.id], keepingEdits: false)
         try await mac.sync()
         try await expectSame([mac, fresh])
         #expect(await fresh.engine.devices().count == 2)
@@ -417,7 +454,7 @@ import Testing
         vault.store.hide()
         await #expect(throws: SyncError.keyringStalemate) { try await devices[2].sync() }
         try await mac.set("person:mac", "note", "Unsent")
-        try await mac.engine.recover(with: vault.code, keeping: [await devices[2].id])
+        try await mac.engine.recover(with: vault.code, keeping: [await devices[2].id], keepingEdits: false)
         try await devices[2].sync()
         try await vault.settle([mac, devices[2]])
         try await expectSame([mac, devices[2]])
@@ -448,6 +485,10 @@ import Testing
         let full = vault.store.all.filter { $0.key.hasPrefix("blob/") }.values.map(\.count).max() ?? 0
         #expect(full <= 4 * 1024 * 1024 + 80)
         #expect(try Data(contentsOf: await devices[1].engine.download(reference)) == content(size, seed: 1))
+        // The other device could still delete it, until this one knows that it
+        // read who refers to it.
+        #expect(try await devices[0].engine.evict(reference) == false)
+        try await vault.settle(devices)
         #expect(try await devices[0].engine.evict(reference))
         #expect(await devices[0].engine.localFile(of: reference) == nil)
         #expect(try await devices[0].engine.blobsElsewhere() == [reference])
@@ -463,11 +504,11 @@ import Testing
             vault.store.stop(after: count, afterwards: afterwards)
             await #expect(throws: Stopped.self) { try await devices[0].engine.uploadBlobs() }
             vault.store.stop(after: nil)
-            try devices[0].restart()
+            try await devices[0].restart()
         }
         try await devices[1].sync()
         await #expect(throws: SyncError.notUploadedYet(reference)) { try await devices[1].engine.download(reference) }
-        try devices[1].restart()
+        try await devices[1].restart()
         #expect(try await devices[0].engine.uploadBlobs() == 1)
         #expect(try Data(contentsOf: await devices[1].engine.download(reference)) == content(size, seed: 1))
     }

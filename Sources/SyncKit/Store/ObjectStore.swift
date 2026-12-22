@@ -68,8 +68,10 @@ public struct LocalFolderAccess: FolderAccess {
     public func createFile(at url: URL, with data: Data) throws -> Bool {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let temporary = url.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString).tmp")
-        try data.write(to: temporary)
         defer { try? FileManager.default.removeItem(at: temporary) }
+        try data.write(to: temporary)
+        // Whoever sent it forgets it now, so it must survive a power cut.
+        try syncToDisk(temporary)
         do {
             // A hard link fails when the name exists, so two writers can't
             // both create it.

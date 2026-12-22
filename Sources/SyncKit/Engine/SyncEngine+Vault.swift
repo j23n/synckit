@@ -1,3 +1,4 @@
+import Automerge
 import Crypto
 import Foundation
 
@@ -30,6 +31,9 @@ extension SyncEngine {
     /// Call only once the person has confirmed that they saved the code: this
     /// is where uploading begins.
     ///
+    /// When it throws and ``phase`` is `on`, the vault is set up here and only
+    /// the first sync failed: the code counts, and ``sync()`` goes on.
+    ///
     /// - Parameter besidesOthers: set up another vault even if there is one,
     ///   such as when nobody can get into it any more.
     public func start(savedCode code: RecoveryCode, besidesOthers: Bool = false) async throws {
@@ -39,9 +43,11 @@ extension SyncEngine {
             let id = UUID().uuidString.lowercased(), keys = try PrivateKeys.generate(enclave: usesEnclave)
             let created = try Keyring.create(app: app.id, device: id, keys: keys, details: details, recovery: code.keys(app: app.id), now: now)
             try secrets.write(Self.keyName(id), keys.serialize())
-            try await VaultStore(base: store, vault: created.vault).create(created.name, created.object)
             try main.change { state in
                 state = SyncState(device: id)
+                // It goes up at the beginning of the first sync.
+                state.mustCreateVault = true
+                state.keyringSince = now
                 state.vault = created.vault
                 state.keyring = created.object
                 state.first = created.object
@@ -49,7 +55,7 @@ extension SyncEngine {
                 state.setUpAt = now
                 state.recoverySavedAt = now
                 try main.sendEverythingAgain()
-                try uploadEveryBlob()
+                try upload { _ in true }
             }
             self.keys = keys
             keyring = created
@@ -57,11 +63,11 @@ extension SyncEngine {
         }
     }
 
-    /// Puts every blob whose content is here in line to go up. Call inside a
+    /// Puts the blobs whose content is here in line to go up. Call inside a
     /// change.
-    func uploadEveryBlob() throws {
-        for reference in try main.referencedBlobs().compactMap({ BlobReference($0) }) where localFile(of: reference) != nil {
-            try main.addUpload(reference.description, next: reference.chunks > 1 ? 0 : 1)
+    func upload(where isWanted: (BlobReference) -> Bool) throws {
+        for reference in try main.referencedBlobs().compactMap({ BlobReference($0) }) where isWanted(reference) && localFile(of: reference) != nil {
+            try main.addUpload(reference.description)
         }
     }
 
@@ -89,7 +95,7 @@ extension SyncEngine {
     ///   hadn't gone out; otherwise everything. Without it, joining deletes
     ///   what's here. Download ``blobsElsewhere()`` first when it moves to
     ///   another vault, because the blobs only in the old one stay there.
-    public func requestToJoin(with code: PairingCode, keepingEdits: Bool = false) async throws {
+    public func requestToJoin(with code: PairingCode, keepingEdits: Bool) async throws {
         let id = UUID().uuidString.lowercased(), keys = try PrivateKeys.generate(enclave: usesEnclave)
         let request = try Wire.encode(PairRequest(device: .init(id: id, keys: keys.publicKeys, addedAt: now), details: details, nonce: Self.nonce()))
         let commit = try Wire.encode(PairCommit(hash: Data(SHA256.hash(data: request))))
@@ -102,6 +108,7 @@ extension SyncEngine {
     /// Goes on with joining: sends the request once the other device made its
     /// offer, then waits for the person to confirm the number on both.
     public func continueJoining(with code: PairingCode) async throws -> JoinProgress {
+        if joining == nil, joinedWith == code { return .joined }
         guard var joining, joining.code == code else { throw SyncError.notSetUp }
         guard now.timeIntervalSince(joining.startedAt) < PairingCode.lifetime else {
             self.joining = nil
@@ -113,17 +120,19 @@ extension SyncEngine {
                   decoded.keyring.count == 32 else { throw SyncError.untrusted("offer") }
             // Kept before the request goes out: whoever reads the request may
             // not change the offer afterwards.
-            joining.offer = offer
+            joining = try stillJoining(joining)
+            joining.offer = joining.offer ?? offer
             self.joining = joining
         }
         guard let offerBytes = joining.offer, let offer = try? Wire.decode(PairOffer.self, from: offerBytes) else { throw SyncError.untrusted("offer") }
         if !joining.hasSentRequest {
             do { try await store.create(code.name("request"), code.protect(joining.request, as: "request")) } catch ObjectStoreError.alreadyExists {}
+            _ = try stillJoining(joining)
             self.joining?.hasSentRequest = true
         }
         guard self.joining?.isConfirmed == true else { return .confirm(confirmationNumber(offer: offerBytes, request: joining.request)) }
         guard let replyBytes = try await read(code, "reply") else { return .waitingForApproval }
-        guard let reply = try? Wire.decode(PairReply.self, from: replyBytes), reply.requester == joining.keys.publicKeys else {
+        guard let reply = try? Wire.decode(PairReply.self, from: replyBytes), reply.requester == joining.keys.publicKeys, reply.isSound else {
             throw SyncError.untrusted("reply")
         }
         // The reply's version must be in the offer's vault and descend from
@@ -139,10 +148,21 @@ extension SyncEngine {
         guard history.contains(where: { $0.id == offer.keyring }), let first = history.last else { throw SyncError.untrusted("reply") }
         let versions = try await versions(from: first, in: vault)
         let ring = try Keyring.open(top, reader: joining.id, keys: joining.keys)
-        try await exclusively { try join(joining, ring, versions: versions, catchUp: reply.applied) }
-        self.joining = nil
+        try await exclusively {
+            // Another call may have joined, or the person cancelled it.
+            if joinedWith == code { return }
+            try join(stillJoining(joining), ring, versions: versions, catchUp: reply.applied)
+            self.joining = nil
+            joinedWith = code
+        }
         try? await store.delete(code.name("reply"))
         return .joined
+    }
+
+    /// The state of joining now, after waiting for the store.
+    private func stillJoining(_ joining: Joining) throws -> Joining {
+        guard let current = self.joining, current.id == joining.id else { throw SyncError.notSetUp }
+        return current
     }
 
     /// Call once the person says that the other device shows the same number.
@@ -180,6 +200,7 @@ extension SyncEngine {
             state = SyncState(device: joining.id)
             state.vault = ring.vault
             state.keyring = ring.object
+            state.keyringSince = now
             state.first = versions.first?.object
             try remember(versions, &state)
             state.recoverySavedAt = KeyringTree(versions, acks: [:]).recoverySince(ring.id)
@@ -197,13 +218,17 @@ extension SyncEngine {
                 }
                 state.rebuild = .init(former: former)
             } else {
+                for id in try main.livingIDs(kind: nil) { try main.noteChange(id) }
                 try main.removeAllEntities()
                 try main.removeAllUploads()
             }
         }
+        // What this device wrote before may not be here any more, but
+        // elsewhere.
+        actor = ActorId()
         if joining.keepingEdits { keys = try secrets.read(Self.keyName(device)).map { try PrivateKeys(serialized: $0) } } else {
             keys = joining.keys
-            try Self.sweepBlobs(folder: folder, main)
+            try Self.sweepBlobs(folder: folder, main, besides: attaching)
         }
         keyring = ring
     }
@@ -246,7 +271,7 @@ extension SyncEngine {
         }
         guard let requestBytes = try await read(code, "request") else { return nil }
         guard Data(SHA256.hash(data: requestBytes)) == commit.hash, let request = try? Wire.decode(PairRequest.self, from: requestBytes),
-              Keyring.isDeviceID(request.device.id), !keyring.isCurrent(request.device.id),
+              Keyring.isDeviceID(request.device.id), !keyring.isCurrent(request.device.id) || offering.approved == request.device.id,
               !keyring.removed.contains(where: { $0.id == request.device.id }) else {
             try? await cancelOffer(code)
             throw SyncError.untrusted("request")
@@ -275,10 +300,12 @@ extension SyncEngine {
             guard KeyringTree(versions, acks: [:]).lineage(of: followed.id).contains(offering.keyring) else { throw SyncError.codeExpired }
             var added = request.device
             added.addedAt = now
-            try await writeKeyring(.add(added, .init(name: request.name, kind: request.kind)))
+            offers[code.place]?.approved = added.id
+            // It's there already when only the reply failed.
+            if keyring?.isCurrent(added.id) != true { try await writeKeyring(.add(added, .init(name: request.name, kind: request.kind))) }
             guard let keyring, keyring.isCurrent(added.id) else { throw SyncError.notSetUp }
             let reply = PairReply(version: keyring.version, id: keyring.id, requester: added.keys, applied: state.applied)
-            try await store.create(code.name("reply"), code.protect(Wire.encode(reply), as: "reply"))
+            do { try await store.create(code.name("reply"), code.protect(Wire.encode(reply), as: "reply")) } catch ObjectStoreError.alreadyExists {}
         }
         for purpose in ["commit", "offer", "request"] { try? await store.delete(code.name(purpose)) }
         offers[code.place] = nil
@@ -308,38 +335,70 @@ extension SyncEngine {
     ///
     /// The device keeps what it had, and while it can still reach the store,
     /// it can open the blobs that went up before.
+    ///
+    /// When it throws, the device may have been removed all the same: sync and
+    /// look at ``devices()``.
     @discardableResult
     public func remove(_ id: String) async throws -> SyncReport {
         try await exclusively {
             guard id != device else { throw SyncError.notSetUp }
             // Read as much as possible of what it wrote before drawing the line.
-            var report = try await run()
-            guard phase == .on, !report.isWaitingForKeyring else { throw SyncError.notSetUp }
+            let before = try await run()
+            // A device that names keyring versions nobody has holds up
+            // everyone. That must not keep it from being removed.
+            guard phase == .on, !before.isWaiting, before.waitingFor.isSubset(of: [id]) else { throw SyncError.notSetUp }
+            if var session {
+                session.removing = id
+                var ignored = SyncReport()
+                try await readLogs(session, into: main, &ignored)
+            }
+            try await coverLogs(of: id)
             try await writeKeyring(.remove([id: state.applied[id] ?? 0]))
-            let after = try await run()
-            report.changed.formUnion(after.changed)
-            report.revived.formUnion(after.revived)
-            report.rejected.formUnion(after.rejected)
+            var report = try await run()
+            report.rejected.formUnion(before.rejected)
             return report
         }
+    }
+
+    /// Makes sure that what a device wrote, and the logs its snapshots cover,
+    /// are in the snapshot of another one before it's removed. Its own don't
+    /// count afterwards.
+    private func coverLogs(of id: String) async throws {
+        let lastLog = state.applied[id] ?? 0, own = state.snapshots.filter { $0.device == id }
+        let isCovered = state.snapshots.contains { other in
+            other.device != id && other.covers[id] ?? 0 >= lastLog && !own.contains { $0.addsTo(other.covers, except: "") }
+        }
+        guard !isCovered, let session, try main.unsentIDs().isEmpty, try await writeSnapshot() else { return }
+        var ignored = SyncReport()
+        try await upload(&ignored)
+        try await finishSnapshot(session, &ignored)
     }
 
     // MARK: Recovery
 
     /// Changes the recovery code, which needs the current one. The old code
     /// then opens only what was written before.
+    ///
+    /// When it throws, the new code may count all the same. Keep both until
+    /// it returns: calling it again with the same codes settles it.
     public func changeRecoveryCode(from current: RecoveryCode, to new: RecoveryCode) async throws {
         try await exclusively {
             _ = try await run()
             guard phase == .on, let keyring else { throw SyncError.notSetUp }
-            guard try keyring.payload.recovery == current.keys(app: app.id).publicKeys else { throw SyncError.wrongCode }
-            guard current != new else { return }
-            let id = UUID().uuidString.lowercased()
-            try secrets.write("recovery/\(id)/current", Data(current.text.utf8))
-            try secrets.write("recovery/\(id)/new", Data(new.text.utf8))
-            try await writeKeyring(.recovery(id))
+            let old = try current.keys(app: app.id), proof = try new.keys(app: app.id)
+            // An earlier call got through.
+            if keyring.payload.recovery == proof.publicKeys { return try main.change { $0.isCodeChanged = false } }
+            guard keyring.payload.recovery == old.publicKeys else { throw SyncError.wrongCode }
+            // Not written again if it loses, because only another use of the
+            // code wins over it, and the codes are never stored.
+            let next = try keyring.child(signer: Keyring.recoveryID, keys: old, now: now, newKey: SymmetricKey(size: .bits256), proof: proof) { payload, _ in
+                payload.recovery = proof.publicKeys
+            }
+            try await VaultStore(base: store, vault: keyring.vault).create(next.name, next.object)
+            try follow(next, after: keyring)
             try main.change { $0.recoverySavedAt = now }
-            _ = try await run()
+            // The code is changed, whether or not the others can be told now.
+            _ = try? await run()
         }
     }
 
@@ -352,7 +411,10 @@ extension SyncEngine {
     }
 
     /// The vault this code opens.
-    private func findVault(_ recovery: PrivateKeys) async throws -> Recovered {
+    ///
+    /// - Parameter acceptingLosses: whether to choose where the devices
+    ///   disagree, and to go back to the last version this app knows.
+    private func findVault(_ recovery: PrivateKeys, acceptingLosses: Bool) async throws -> Recovered {
         var best: (vault: VaultStore, anchor: Keyring.Checked)?
         for vault in try await vaults().keys.sorted() {
             let scoped = VaultStore(base: store, vault: vault)
@@ -379,20 +441,31 @@ extension SyncEngine {
         var ignored = SyncReport()
         let acks = try await readAcks(versions, best.vault, open(anchor).adding(readKeys: readKeys), known: [:], &ignored)
         let tree = KeyringTree(versions, acks: acks), last: Keyring.Checked
-        switch tree.outcome() {
-        case .follow(let version): last = version
-        case .stalemate(let version): last = version
+        // A device that is in the vault settles it for its own side.
+        switch tree.outcome(following: state.vault == best.vault.vault ? keyring?.id : nil) {
+        case .follow(let version, _): last = version
+        case .stalemate(let version):
+            guard acceptingLosses else { throw SyncError.keyringStalemate }
+            last = version
         case nil: throw SyncError.wrongCode
         }
         // The code was changed since, or its version lost.
         guard last.payload.recovery == recovery.publicKeys, tree.lineage(of: last.id).contains(anchor.id) else { throw SyncError.wrongCode }
-        guard last.payload.format <= SyncFormat.version else { throw SyncError.needsNewerApp }
-        return Recovered(vault: best.vault, tree: tree, ring: try open(last).adding(readKeys: readKeys))
+        guard acceptingLosses || last.payload.format <= SyncFormat.version else { throw SyncError.needsNewerApp }
+        // A stolen device may have written versions that the recovery key
+        // can't open. Whoever has the code goes on from before them.
+        let lineage = tree.lineage(of: last.id)
+        for version in tree.versions.reversed() where lineage.contains(version.id) && version.payload.recovery == recovery.publicKeys
+            && version.payload.format <= SyncFormat.version {
+            if let ring = try? open(version) { return Recovered(vault: best.vault, tree: tree, ring: ring.adding(readKeys: readKeys)) }
+        }
+        throw SyncError.wrongCode
     }
 
     /// Opens the vault with the recovery code, without another device, and
     /// adds this one. Removes the others, which recovering means are lost,
-    /// except those in `keeping`. Also settles a keyring stalemate.
+    /// except those in `keeping`. Also settles a keyring stalemate or dispute,
+    /// for the side that this device is on.
     ///
     /// What's on this device is replaced by the vault's. When this device was
     /// in the vault, its edits that hadn't gone out stay.
@@ -403,22 +476,26 @@ extension SyncEngine {
     ///   - acceptingLosses: go on even if the store misses some of what the
     ///     devices wrote. Without it that throws ``SyncError/incomplete``: a
     ///     store that syncs slowly may still show it later, and what a
-    ///     removed device wrote can't be read afterwards.
+    ///     removed device wrote can't be read afterwards. Also go on, on a
+    ///     device from outside the vault, when its devices removed each other
+    ///     (``SyncError/keyringStalemate``) or one says that the vault needs a
+    ///     newer app.
     @discardableResult
-    public func recover(with code: RecoveryCode, keeping: Set<String> = [], keepingEdits: Bool = false,
+    public func recover(with code: RecoveryCode, keeping: Set<String> = [], keepingEdits: Bool,
                         acceptingLosses: Bool = false) async throws -> SyncReport {
         try await exclusively {
             let recovery = try code.keys(app: app.id)
-            let found = try await findVault(recovery), opened = found.ring
+            let found = try await findVault(recovery, acceptingLosses: acceptingLosses), opened = found.ring
             // Read everything with the recovery key first.
             let id = UUID().uuidString.lowercased()
             let fresh = try freshReplica(id)
             defer { discard(fresh) }
             var report = SyncReport()
-            let session = Session(ring: opened, objects: found.vault, versions: Set(found.tree.versions.map(\.id.hex)))
+            var session = Session(ring: opened, objects: found.vault, versions: Set(found.tree.versions.map(\.id.hex)))
+            session.isLastReader = acceptingLosses && keeping.isEmpty
             try await readLogs(session, into: fresh, &report)
             let expected = try await markers(session, after: [:], &report).values.map(\.body.applied)
-            guard acceptingLosses || (!report.isWaitingForKeyring && expected.allSatisfy { session.reaches(fresh.state.applied, $0) }) else {
+            guard acceptingLosses || (!report.isWaitingForKeyring && (expected + [session.lastLogs]).allSatisfy { session.reaches(fresh.state.applied, $0) }) else {
                 throw SyncError.incomplete
             }
 
@@ -433,26 +510,26 @@ extension SyncEngine {
             try secrets.write(Self.keyName(id), keys.serialize())
             // What the removed devices wrote counts only through a snapshot
             // from now on, so that goes up first.
-            var objects: [(name: String, body: Data)] = []
-            _ = try makeSnapshot(of: fresh, by: id) { objects.append(($0, $1)) }
-            for (name, body) in objects { try await found.vault.create(name, Self.seal(body, name: name, as: id, keys, joined)) }
+            _ = try await makeSnapshot(of: fresh, by: id) { name, body in
+                try await found.vault.create(name, Self.seal(body, name: name, as: id, keys, joined))
+            }
             try await found.vault.create(joined.name, joined.object)
             let wasHere = state.vault == joined.vault
             let kept: Kept = wasHere ? .unsent(after: fresh.state.applied[state.former ?? device] ?? 0) : keepingEdits ? .everything : .nothing
-            try install(fresh, keeping: kept, &report) { state in
+            try install(fresh, keeping: kept) { state in
                 let setUp = state.recoverySavedAt
                 state = SyncState(device: id)
                 state.vault = joined.vault
                 state.keyring = joined.object
+                state.keyringSince = now
                 state.first = found.tree.versions.first?.object
                 try remember(found.tree.versions + [joined.checked], &state)
                 state.recoverySavedAt = wasHere ? setUp : found.tree.recoverySince(opened.id)
             }
             self.keys = keys
             keyring = joined
-            let after = try await run()
-            report.changed.formUnion(after.changed)
-            return report
+            joinedWith = nil
+            return try await run()
         }
     }
 }

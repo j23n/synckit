@@ -45,7 +45,9 @@ public struct SyncReport: Sendable, Equatable {
     public var uploaded = 0
     public var appliedLogs = 0
     /// Entities that other devices changed or deleted: work the app's own
-    /// files or tables out again from them.
+    /// files or tables out again from them, then call
+    /// ``SyncEngine/handled(_:)``. Until then every report has them again, so
+    /// none are missed when a sync fails halfway or the app stops.
     public var changed: Set<EntityID> = []
     /// Entities that came back, because they were deleted on one device and
     /// edited on another that didn't know. Also in `changed`.
@@ -58,12 +60,26 @@ public struct SyncReport: Sendable, Equatable {
     /// The store holds objects written under a keyring version it doesn't
     /// show. This device sends nothing until it does. Normal for a moment
     /// after another device was added or removed.
-    public var isWaitingForKeyring = false
+    public var isWaitingForKeyring: Bool { isWaiting || !waitingFor.isEmpty }
+    /// The devices that wrote those objects. If it's always the same one,
+    /// something may be wrong with it: removing it ends the wait.
+    public internal(set) var waitingFor: Set<String> = []
+    var isWaiting = false
+    /// The last of the changes in this report.
+    var lastChange = 0
     /// The keyring doesn't have this device: another change made at the same
     /// moment as the one that added it won. The device that added it adds it
     /// again when it syncs. If that one was removed or lost, only adding this
     /// device again helps.
     public var isLeftOut = false
+    /// Someone this device saw removed wrote another keyring that could win,
+    /// or two devices removed each other. This device stays with the one it
+    /// follows and goes on, but others may follow the other one. Show the list
+    /// of devices. ``SyncEngine/recover(with:keeping:keepingEdits:acceptingLosses:)``
+    /// on this device settles it.
+    public var isKeyringDisputed = false
+    /// Another device changed the recovery code: one saved here is void.
+    public var recoveryCodeChanged = false
     /// Devices whose newest read marker is more than 14 days old. They hold
     /// up erasing: after 90 days, offer to remove them.
     public var quietDevices: Set<String> = []

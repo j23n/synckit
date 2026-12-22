@@ -26,10 +26,18 @@ final class Database: @unchecked Sendable {
     private var handle: OpaquePointer?
     private var statements: [String: OpaquePointer] = [:]
     private var depth = 0
+    /// Keeps a second engine from opening the file: each would undo the
+    /// other's changes.
+    private var lock: Int32 = -1
     /// The destructor that makes SQLite copy what it's given.
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
     init(url: URL) throws {
+        lock = open(url.path + "-lock", O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
+        guard lock >= 0, flock(lock, LOCK_EX | LOCK_NB) == 0 else {
+            if lock >= 0 { Foundation.close(lock) }
+            throw SyncError.inUse
+        }
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
         let status = sqlite3_open_v2(url.path, &handle, flags, nil)
         guard status == SQLITE_OK else {
@@ -52,6 +60,8 @@ final class Database: @unchecked Sendable {
         statements = [:]
         sqlite3_close_v2(handle)
         handle = nil
+        if lock >= 0 { Foundation.close(lock) }
+        lock = -1
     }
 
     @discardableResult

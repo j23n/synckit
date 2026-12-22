@@ -15,7 +15,8 @@ extension SyncEngine {
     }
 
     /// Changes an entity, and creates it when there is none. All of `change`
-    /// is saved, or nothing when it throws.
+    /// is saved, or nothing when it throws. A new entity that `change` leaves
+    /// empty isn't created.
     ///
     /// Throws ``SyncError/deleted(_:)`` for a deleted entity with a random
     /// name. One with a natural key comes back with what it held, so set
@@ -23,7 +24,61 @@ extension SyncEngine {
     @discardableResult
     public func edit<T: Sendable>(_ id: EntityID, _ change: @Sendable (Document) throws -> T) throws -> T {
         try requireEditing()
-        return try main.change { state in try edit(id, &state, change) }
+        let result = try main.change { state in try edit(id, &state, change) }
+        try noteEdit()
+        return result
+    }
+
+    /// Changes several entities and deletes others: all of it, or nothing when
+    /// something throws.
+    public func edit(_ changes: [(id: EntityID, change: @Sendable (Document) throws -> Void)], deleting deleted: [EntityID] = []) throws {
+        try requireEditing()
+        try main.change { state in
+            for (id, change) in changes { try edit(id, &state, change) }
+            for id in deleted { try delete(id, &state) }
+        }
+        try noteEdit()
+    }
+
+    /// Whether something edited here hasn't gone up.
+    public func hasUnsentEdits() throws -> Bool { try !main.unsentIDs().isEmpty || main.isOutgoing(prefix: "log/") }
+
+    /// What other devices changed that the app hasn't handled yet, such as
+    /// after it was stopped. Works without a connection.
+    public func unhandledChanges() throws -> SyncReport {
+        var report = SyncReport()
+        try fill(&report)
+        return report
+    }
+
+    /// Call once the app has worked its files or tables out again from what a
+    /// report says changed.
+    public func handled(_ report: SyncReport) throws {
+        try main.change { state in
+            try main.handledChanges(through: report.lastChange)
+            if report.recoveryCodeChanged { state.isCodeChanged = false }
+        }
+    }
+
+    func fill(_ report: inout SyncReport) throws {
+        let changes = try main.changes()
+        report.changed = Set(changes.map(\.id))
+        report.revived = Set(changes.filter(\.isRevived).map(\.id))
+        report.lastChange = changes.last?.number ?? 0
+        report.recoveryCodeChanged = state.isCodeChanged
+    }
+
+    /// Call after an edit.
+    func noteEdit() throws {
+        edits += 1
+        // Without a vault nobody else has to know what is gone.
+        guard state.vault == nil else { return }
+        let dead = try main.deadIDs().filter(\.isRandom)
+        if !dead.isEmpty { try main.change { _ in for id in dead { try main.erase(id) } } }
+        let dropped = try main.droppedBlobs().map(\.blob)
+        guard !dropped.isEmpty else { return }
+        try main.change { _ in for blob in dropped { try main.forgetDropped(blob) } }
+        for blob in dropped { if let reference = BlobReference(blob) { removeFile(of: reference) } }
     }
 
     func requireEditing() throws { guard state.catchUp == nil else { throw SyncError.notSetUp } }
@@ -46,17 +101,20 @@ extension SyncEngine {
     /// The document of one with a natural key stays, without its blobs.
     public func delete(_ id: EntityID) throws {
         try requireEditing()
+        try main.change { state in try delete(id, &state) }
+        try noteEdit()
+    }
+
+    private func delete(_ id: EntityID, _ state: inout SyncState) throws {
         guard let existing = try main.entity(id), !existing.isDead else { return }
-        try main.change { state in
-            if !id.isRandom {
-                try edit(id, &state) { document in
-                    for key in document.keys(obj: .ROOT) where key.hasPrefix(BlobReference.fieldPrefix) { try document.delete(obj: .ROOT, key: key) }
-                }
+        if !id.isRandom {
+            try edit(id, &state) { document in
+                for key in document.keys(obj: .ROOT) where key.hasPrefix(BlobReference.fieldPrefix) { try document.delete(obj: .ROOT, key: key) }
             }
-            guard var entity = try main.entity(id) else { return }
-            entity.add([Tombstone(heads: entity.heads.raw(), at: now, device: state.device)], sent: false)
-            try main.save(entity)
         }
+        guard var entity = try main.entity(id) else { return }
+        entity.add([Tombstone(heads: entity.heads.raw(), at: now, device: state.device)], sent: false)
+        try main.save(entity)
     }
 
     func newEntity(_ id: EntityID) throws -> StoredEntity { StoredEntity(id: id, document: try app.genesis(id)?.document() ?? Document()) }
@@ -69,7 +127,7 @@ extension SyncEngine {
     ///
     /// - Parameter isSent: whether the other devices get it without this one.
     func receive(_ name: String, changes: Data? = nil, heads expected: Data? = nil, document: Data? = nil, tombstones: [Tombstone],
-                 isSent: Bool = true, into replica: Replica, _ report: inout SyncReport) throws {
+                 isSent: Bool = true, into replica: Replica) throws {
         // An ID this version can't read belongs to a newer one.
         guard let id = EntityID(name), try !replica.isErased(id) else { return }
         let known = try replica.entity(id)
@@ -90,7 +148,6 @@ extension SyncEngine {
         if wasSent, isSent { entity.published = heads.raw() }
         try replica.save(entity)
         let isDead = entity.isDead
-        if !(isDead && (wasDead || known == nil)) { report.changed.insert(id) }
-        if wasDead, !isDead { report.revived.insert(id) }
+        if !(isDead && (wasDead || known == nil)) { try replica.noteChange(id, isRevived: wasDead && !isDead) }
     }
 }

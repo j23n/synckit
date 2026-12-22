@@ -13,6 +13,9 @@ struct SyncState: Codable, Sendable, Equatable {
     /// The ID this copy had in the vault, when it came to a device without
     /// that ID's keys. Its edits since are another ID's.
     var former: String?
+    /// The IDs this device had in the same vault before it joined again or
+    /// recovered it. Their keys may open versions that nobody else can.
+    var oldIDs: [String] = []
     /// The keyring version this device follows.
     var keyring: Data?
     /// When this device began to follow it.

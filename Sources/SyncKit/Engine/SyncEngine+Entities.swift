@@ -81,7 +81,7 @@ extension SyncEngine {
         for blob in dropped { if let reference = BlobReference(blob) { removeFile(of: reference) } }
     }
 
-    func requireEditing() throws { guard state.catchUp == nil else { throw SyncError.notSetUp } }
+    func requireEditing() throws { guard state.catchUp == nil else { throw SyncError.notReady } }
 
     func edit<T>(_ id: EntityID, _ state: inout SyncState, _ change: (Document) throws -> T) throws -> T {
         let entity = try main.entity(id) ?? newEntity(id)

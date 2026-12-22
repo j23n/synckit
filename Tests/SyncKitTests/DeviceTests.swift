@@ -64,7 +64,7 @@ import Testing
         vault.store.hide { $0.hasPrefix("log/") || $0.hasPrefix("snap/") }
         try await vault.pair(phone, via: mac)
         #expect(await phone.engine.phase == .catchingUp)
-        await #expect(throws: SyncError.notSetUp) { try await phone.set("person:ada", "name", "Too early") }
+        await #expect(throws: SyncError.notReady) { try await phone.set("person:ada", "name", "Too early") }
         vault.store.hide()
         try await phone.sync()
         #expect(await phone.engine.phase == .on)

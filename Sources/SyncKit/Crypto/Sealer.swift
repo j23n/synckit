@@ -11,7 +11,14 @@ public enum SyncError: Error, Equatable, Sendable {
     case unknownKeyring(String)
     /// The store already has a vault for this app: join it instead.
     case alreadySetUp
+    /// This device isn't in a vault, or not joining with that code.
     case notSetUp
+    /// This device can't do that yet: it's still reading what the vault has,
+    /// or waits for something that the store doesn't show. Sync, then try
+    /// again.
+    case notReady
+    /// A device can't remove itself.
+    case thisDevice
     /// This device was removed on another one.
     case removed
     case wrongCode

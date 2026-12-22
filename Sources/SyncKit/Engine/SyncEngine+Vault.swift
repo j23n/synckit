@@ -159,6 +159,14 @@ extension SyncEngine {
         return .joined
     }
 
+    /// The keyring, once this device has read what the vault had when it came.
+    private func readyKeyring() throws -> Keyring {
+        guard let keyring, phase != .off else { throw SyncError.notSetUp }
+        guard phase != .removed else { throw SyncError.removed }
+        guard phase == .on else { throw SyncError.notReady }
+        return keyring
+    }
+
     /// The state of joining now, after waiting for the store.
     private func stillJoining(_ joining: Joining) throws -> Joining {
         guard let current = self.joining, current.id == joining.id else { throw SyncError.notSetUp }
@@ -198,6 +206,7 @@ extension SyncEngine {
         try main.change { state in
             let old = state
             state = SyncState(device: joining.id)
+            if old.vault == ring.vault { state.oldIDs = old.oldIDs + [old.device] }
             state.vault = ring.vault
             state.keyring = ring.object
             state.keyringSince = now
@@ -230,7 +239,7 @@ extension SyncEngine {
             keys = joining.keys
             try Self.sweepBlobs(folder: folder, main, besides: attaching)
         }
-        keyring = ring
+        keyring = try ring.adding(readKeys: Self.readKeys(main, secrets))
     }
 
     /// A pairing message, opened with the code; nil while it isn't there.
@@ -251,7 +260,7 @@ extension SyncEngine {
             try? await cancelOffer(code)
             throw SyncError.codeExpired
         }
-        guard phase == .on, let keyring else { throw SyncError.notSetUp }
+        let keyring = try readyKeyring()
         guard let commitBytes = try await read(code, "commit") else { return nil }
         guard let commit = try? Wire.decode(PairCommit.self, from: commitBytes) else { throw SyncError.untrusted("commit") }
         guard let offering = offers[code.place] else {
@@ -303,7 +312,7 @@ extension SyncEngine {
             offers[code.place]?.approved = added.id
             // It's there already when only the reply failed.
             if keyring?.isCurrent(added.id) != true { try await writeKeyring(.add(added, .init(name: request.name, kind: request.kind))) }
-            guard let keyring, keyring.isCurrent(added.id) else { throw SyncError.notSetUp }
+            guard let keyring, keyring.isCurrent(added.id) else { throw SyncError.notReady }
             let reply = PairReply(version: keyring.version, id: keyring.id, requester: added.keys, applied: state.applied)
             do { try await store.create(code.name("reply"), code.protect(Wire.encode(reply), as: "reply")) } catch ObjectStoreError.alreadyExists {}
         }
@@ -341,12 +350,12 @@ extension SyncEngine {
     @discardableResult
     public func remove(_ id: String) async throws -> SyncReport {
         try await exclusively {
-            guard id != device else { throw SyncError.notSetUp }
+            guard id != device else { throw SyncError.thisDevice }
             // Read as much as possible of what it wrote before drawing the line.
             let before = try await run()
             // A device that names keyring versions nobody has holds up
             // everyone. That must not keep it from being removed.
-            guard phase == .on, !before.isWaiting, before.waitingFor.isSubset(of: [id]) else { throw SyncError.notSetUp }
+            guard phase == .on, !before.isWaiting, before.waitingFor.isSubset(of: [id]) else { throw SyncError.notReady }
             if var session {
                 session.removing = id
                 var ignored = SyncReport()
@@ -384,7 +393,7 @@ extension SyncEngine {
     public func changeRecoveryCode(from current: RecoveryCode, to new: RecoveryCode) async throws {
         try await exclusively {
             _ = try await run()
-            guard phase == .on, let keyring else { throw SyncError.notSetUp }
+            let keyring = try readyKeyring()
             let old = try current.keys(app: app.id), proof = try new.keys(app: app.id)
             // An earlier call got through.
             if keyring.payload.recovery == proof.publicKeys { return try main.change { $0.isCodeChanged = false } }
@@ -511,7 +520,9 @@ extension SyncEngine {
             guard let last = candidates.first else { throw side == nil ? SyncError.wrongCode : SyncError.keyringStalemate }
             guard candidates.count == 1 else { throw SyncError.keyringStalemate }
             guard acceptingLosses || last.payload.format <= SyncFormat.version else { throw SyncError.needsNewerApp }
-            let opened = try goingOn(from: last, found, recovery)
+            let wasHere = state.vault == found.vault.vault
+            var opened = try goingOn(from: last, found, recovery)
+            if wasHere, let keyring { opened = opened.adding(readKeys: keyring.sealer.keys) }
             // Read everything with the recovery key first.
             let id = UUID().uuidString.lowercased()
             let fresh = try freshReplica(id)
@@ -537,16 +548,16 @@ extension SyncEngine {
                 try await found.vault.create(name, Self.seal(body, name: name, as: id, keys, joined))
             }
             try await found.vault.create(joined.name, joined.object)
-            let wasHere = state.vault == joined.vault
             try install(fresh, keeping: wasHere || keepingEdits ? isFromOutside(joined.vault) ? .withAllBlobs : .withNewBlobs : .nothing) { state in
-                let setUp = state.recoverySavedAt
+                let old = state
                 state = SyncState(device: id)
+                if wasHere { state.oldIDs = old.oldIDs + [old.device] }
                 state.vault = joined.vault
                 state.keyring = joined.object
                 state.keyringSince = now
                 state.first = found.tree.versions.first?.object
                 try remember(found.tree.versions + [joined.checked], &state)
-                state.recoverySavedAt = wasHere ? setUp : found.tree.recoverySince(opened.id)
+                state.recoverySavedAt = wasHere ? old.recoverySavedAt : found.tree.recoverySince(opened.id)
             }
             self.keys = keys
             keyring = joined

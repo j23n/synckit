@@ -24,8 +24,12 @@ extension SyncEngine {
     static func readKeys(_ replica: Replica, _ secrets: any SecretStore) throws -> [Data: SymmetricKey] {
         guard let vault = replica.state.vault else { return [:] }
         return try replica.keyrings(vault).values.reduce(into: [:]) { result, object in
-            guard let checked = try? Keyring.decode(object), let opened = try? open(checked, for: replica.state, secrets) else { return }
-            result.merge(opened.sealer.keys) { first, _ in first }
+            guard let checked = try? Keyring.decode(object) else { return }
+            if let opened = try? open(checked, for: replica.state, secrets) { result.merge(opened.sealer.keys) { first, _ in first } }
+            for id in replica.state.oldIDs {
+                guard let stored = try secrets.read(keyName(id)) else { continue }
+                if let opened = try? Keyring.open(checked, reader: id, keys: PrivateKeys(serialized: stored)) { result.merge(opened.sealer.keys) { first, _ in first } }
+            }
         }
     }
 
@@ -221,7 +225,7 @@ extension SyncEngine {
         guard let keyring, let keys, keyring.isCurrent(device) else { return }
         let missing = tree.versions.contains { version in
             guard !keyring.holds(version.payload.keyID), keyring.sealer.keys[version.payload.keyID] != nil else { return false }
-            return version.payload.signer == device || (state.acks[device]?.contains(version.id.hex) == true && isLate(version.payload.createdAt))
+            return version.payload.signer == device || state.oldIDs.contains(version.payload.signer) || isLate(version.payload.createdAt)
         }
         if missing { try await write(keyring.child(signer: device, keys: keys, now: now) { _, _ in }, for: nil) }
     }

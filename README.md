@@ -2,19 +2,59 @@
 
 End-to-end encrypted sync between one person's devices, for j23n's apps. It is a Swift package: each entity is an [Automerge](https://automerge.org) document, large files are blobs, and everything goes through a store that can't read any of it.
 
-> **Unfinished.** Don't use it in an app yet. The storage format can still change, the written specification is missing, and nobody but its author has reviewed it. How devices settle two changes to the device list made at the same moment was recently rewritten, because the first design could split the devices for good. The new rules still need more testing and a review.
+> **Unfinished.** Don't use it in an app yet. The storage format can still change, and the design and the code haven't had an outside review. A store for CloudKit, coordinated access to iCloud Drive and a Keychain store for the keys are missing.
+
+[docs/FORMAT.md](docs/FORMAT.md) is the specification: what goes into the store, the cryptography, and the rules by which devices agree.
 
 ## What it does
 
 - **Entities:** the app reads and edits Automerge documents by ID, with or without a connection. Edits from several devices merge.
-- **Blobs:** photos and other files are encrypted in chunks. Uploads and downloads go on where they stopped.
+- **Blobs:** photos and other files are encrypted in chunks. Uploads and downloads go on where they stopped. A device can drop its copy and fetch it again.
 - **Devices:** a person adds a device with a code and compares a number on both screens, removes one, or gets back in with a recovery code.
 - **Deleting:** a deleted entity and its blobs are erased once every device knows.
+- **Trouble:** a device can go offline for months, stop at any moment, or go back to a backup, without losing edits.
 
-There is a store for a folder and one in memory for the tests. Stores for iCloud, and secrets in the Keychain, are still to come.
+## Using it
+
+```swift
+let engine = try SyncEngine(
+    app: SyncApp(id: "com.example.people"),
+    folder: applicationSupport.appending(path: "Sync"),   // this device's own copy
+    store: FolderObjectStore(folder: container),           // where the sealed objects go
+    secrets: keychain,                                     // your SecretStore
+    deviceName: "Ada's Mac", deviceKind: "mac")
+
+// Works with no connection and before sync is set up.
+guard let id = EntityID.random(kind: "person") else { return }
+try await engine.edit(id) { try $0.put(obj: .ROOT, key: "name", value: .String("Ada")) }
+try await engine.attach(photoFile, to: id, as: "avatar")
+
+// The first device. Show the code first, and go on once the person saved it.
+let code = RecoveryCode()
+try await engine.start(savedCode: code)
+
+// From then on: after an edit, when the store changes, and now and then.
+let report = try await engine.sync()
+for id in report.changed { /* work your own tables out again */ }
+try await engine.uploadBlobs()
+```
+
+**Adding a device.** The device in the vault shows a `PairingCode` and calls `joinRequest(for:offeredAt:)` every few seconds. The new one calls `requestToJoin(with:)`, then `continueJoining(with:)` every few seconds. Both show a number. When the person says they match, the new device calls `confirmJoining(with:)` and the other one `approve(_:for:offeredAt:)`.
+
+**What the app must show:** devices from `devices()` with a way to remove one, `quietDevices`, objects that stay in `rejected`, `isLeftOut`, `otherVault`, and the errors `keyringStalemate`, `removed`, `needsNewerApp` and `wentBackwards`. Each is documented where it's declared.
+
+## Three kinds of app
+
+| | Entities | Blobs |
+| --- | --- | --- |
+| A library of files, such as Last Monday | One per file, named by its path (`file:history/2026-12`), so two devices that make the same file edit one document. Records in it are a map by their key, made by a `Genesis`. | None |
+| Many small records, such as a personal CRM | One per person, note and reminder, with random names, so each merges and is erased on its own. A link is an entity too. | Avatars and attachments |
+| A photo library | One per photo for its metadata, and one per album. An album holds its photos as a map by photo ID, so that adding two at once keeps both. | `original` and `thumbnail` per photo. A phone fetches originals when they're opened and can `evict` them. |
+
+All entities are on every device, so a library's metadata has to fit. Every edit to an entity stays in its document's history.
 
 ## Build and test
 
 On a Mac, run `swift test`. On Linux, install `zlib1g-dev`, `libsqlite3-dev` and Rust, run `tools/automerge-linux/setup.sh` once, then `swift test`.
 
-`SYNCKIT_CHAOS=100 swift test --filter Chaos` runs 100 random histories, with devices that go offline, go back to a backup and stop at any moment.
+`SYNCKIT_CHAOS=100 swift test --filter Chaos` runs 100 random histories, with devices that go offline, go back to a backup and stop at any moment, over a store that shows things late.

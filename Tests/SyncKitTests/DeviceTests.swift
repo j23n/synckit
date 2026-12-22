@@ -1,4 +1,5 @@
 import Automerge
+import Crypto
 import Foundation
 import Testing
 @testable import SyncKit
@@ -118,6 +119,38 @@ import Testing
         try await vault.settle(all)
         try await expectSame(all)
         #expect(try await phone.value("person:ada", "note") == "From the Air")
+    }
+
+    /// The iPhone's addition of the iPad loses. Before the iPhone makes it
+    /// again, the Mac reads an edit of the iPhone's that builds on one of the
+    /// iPad's. That edit isn't lost.
+    @Test func whatBuildsOnADeviceAddedAgainWaitsForIt() async throws {
+        let vault = TestVault()
+        let devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1]
+        let known = Set(vault.store.all.keys)
+        let pad = try vault.device("iPad")
+        try await vault.pair(pad, via: phone)
+        try await pad.set("person:ada", "note", "From the iPad")
+        try await pad.sync()
+        try await phone.sync()
+        try await phone.set("person:ada", "note", "From the iPhone")
+        try await phone.sync()
+        // A version signed with the code wins against the iPad's.
+        let unseen = Set(vault.store.all.keys).subtracting(known), new = try vault.device("New")
+        vault.store.hide { unseen.contains($0) }
+        try await new.engine.recover(with: vault.code, keeping: [await mac.id, await phone.id], keepingEdits: false, acceptingLosses: true)
+        vault.store.hide()
+        for _ in 0..<2 {
+            try await mac.sync()
+            vault.clock.advance(days: 31)
+        }
+        #expect(try await mac.value("person:ada", "note") == nil)
+        let all = [phone, mac, new, pad]
+        try await vault.settle(all, rounds: 5)
+        #expect(await mac.engine.devices().count == 4)
+        try await expectSame(all)
+        #expect(try await mac.value("person:ada", "note") == "From the iPhone")
+        #expect(try await mac.sync().rejected.isEmpty)
     }
 }
 
@@ -471,6 +504,48 @@ import Testing
         #expect(await fresh.engine.devices().count == 2)
     }
 
+    enum Forgery: CaseIterable { case addsADevice, removesTheOthersToo, changesTheCodeToo }
+
+    /// The code leaked, so the person changed it. Whoever has the old one, and
+    /// can write to the store, puts a version next to the change.
+    @Test(arguments: Forgery.allCases) func aReplacedCodeOpensNothingNew(_ forgery: Forgery) async throws {
+        let vault = TestVault()
+        let devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1]
+        let macID = await mac.id, before = try #require(await mac.engine.keyring)
+        try await mac.engine.changeRecoveryCode(from: vault.code, to: RecoveryCode())
+        try await vault.settle(devices)
+        let change = try #require(await mac.engine.keyring)
+
+        let leaked = try vault.code.keys(app: testApp.id), attacker = try PrivateKeys.generate(enclave: false), id = UUID().uuidString.lowercased()
+        let opened = try Keyring.open(before.checked, reader: Keyring.recoveryID, keys: leaked)
+        var forged: [Keyring]
+        // The lowest ID wins between versions that don't compete otherwise.
+        repeat {
+            forged = [try opened.child(signer: Keyring.recoveryID, keys: leaked, now: vault.clock.now, newKey: SymmetricKey(size: .bits256)) { payload, details in
+                if forgery == .removesTheOthersToo { SyncEngine.remove(macID, 0, &payload, &details) }
+                payload.devices.append(.init(id: id, keys: attacker.publicKeys, addedAt: vault.clock.now))
+                details[id] = .init(name: "Mac mini", kind: "mac")
+            }]
+        } while forged[0].id.hex > change.id.hex
+        if forgery == .changesTheCodeToo {
+            let own = try RecoveryCode().keys(app: testApp.id)
+            forged.append(try forged[0].child(signer: Keyring.recoveryID, keys: leaked, now: vault.clock.now, newKey: SymmetricKey(size: .bits256),
+                                              proof: own) { payload, details in
+                payload.recovery = own.publicKeys
+                SyncEngine.remove(macID, 0, &payload, &details)
+            })
+        }
+        for version in forged { vault.store.all["keys/\(version.vault)/\(version.version)/\(version.id.hex)"] = version.object }
+        try await vault.settle(devices)
+        try await phone.set("person:ada", "note", "Written after the change")
+        try await vault.settle(devices)
+        try await expectSame(devices)
+        for device in devices {
+            #expect(await device.engine.keyring?.id == change.id)
+            #expect(await device.engine.devices().count == 2)
+        }
+    }
+
     /// Two devices remove each other: only the code settles it.
     @Test func devicesThatRemovedEachOtherNeedTheCode() async throws {
         let vault = TestVault()
@@ -616,6 +691,24 @@ import Testing
         try await devices[1].restart()
         #expect(try await devices[0].engine.uploadBlobs() == 1)
         #expect(try Data(contentsOf: await devices[1].engine.download(reference)) == content(size, seed: 1))
+    }
+
+    /// A power cut can leave a partial file of the right length whose bytes
+    /// never reached the disk. What's good of it isn't fetched again.
+    @Test(arguments: [0, 1, 2, 3]) func aDamagedPartialDownloadIsNoticed(good: Int) async throws {
+        let vault = TestVault(), size = 2 * BlobReference.chunkSize + 100, whole = content(size, seed: 1)
+        let devices = try await vault.devices("Mac", "iPhone"), phone = devices[1]
+        let reference = try await devices[0].engine.attach(devices[0].file(size), to: photo, as: "original")
+        try await devices[0].sync()
+        try await devices[0].engine.uploadBlobs()
+        try await phone.sync()
+        var part = Data(count: size)
+        let intact = min(good * BlobReference.chunkSize, size)
+        part.replaceSubrange(0..<intact, with: whole[0..<intact])
+        try part.write(to: SyncEngine.blobFile(phone.folder, reference.fileName + ".part"))
+        let fetched = Set((0..<good).map { reference.objectName($0 + 1).replacingOccurrences(of: "blob/", with: "") })
+        vault.store.hide { name in fetched.contains { name.hasSuffix($0) } }
+        #expect(try Data(contentsOf: await phone.engine.download(reference)) == whole)
     }
 
     /// Whoever holds an old vault key can seal an object, but not make it

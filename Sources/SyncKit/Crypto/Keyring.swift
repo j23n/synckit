@@ -47,8 +47,12 @@ struct Keyring: Sendable {
         var vaultKeys: [SealedVaultKey]
         /// Older vault keys, sealed with the current one.
         var earlier: [EarlierKey]
-        /// Device names, sealed because the store has no need for them.
+        /// Names of devices, also of those removed, sealed because the store
+        /// has no need for them.
         var details: Data
+        /// Versions on another side where the recovery code was changed, which
+        /// the person gave up when they made this change ("Forks").
+        var settles: [Data]?
     }
 
     struct Signed: Codable, Sendable {
@@ -89,10 +93,12 @@ struct Keyring: Sendable {
     static func id(_ payload: Data) -> Data { Data(SHA256.hash(data: payload)) }
     private static let hpkeInfo = SyncFormat.label("vault-key")
     static func message(_ payload: Data) -> Data { SyncFormat.label("keyring\0") + payload }
+    /// What a recovery key signs to prove a version, so that nobody can make
+    /// a proof out of an ordinary signature by the same key.
+    static func proofMessage(_ payload: Data) -> Data { SyncFormat.label("recovery-proof\0") + payload }
     private static func context(_ vault: String, _ recipient: String, _ keyID: Data) -> Data {
         Data("\(vault)|\(recipient)|\(keyID.hex)".utf8)
     }
-
 
     /// `keys/<version>/<ID>` read back as its parts; `nil` for other names.
     static func parse(_ name: String) -> (version: Int, id: String)? {
@@ -136,6 +142,7 @@ struct Keyring: Sendable {
         payload.parent = id
         payload.signer = signer
         payload.createdAt = now
+        payload.settles = nil
         change(&payload, &details)
         if let newKey {
             sealer.add(newKey)
@@ -155,8 +162,14 @@ struct Keyring: Sendable {
         // keys drops its entry, and a new vault key drops them all.
         let kept = payload.vaultKeys.filter { entry in recipients.contains { $0.0 == entry.recipient } }
         payload.vaultKeys = try kept + recipients.filter { recipient in !kept.contains { $0.recipient == recipient.0 } }.map { id, publicKeys in
-            SealedVaultKey(recipient: id, key: try SealedKey.seal(
-                vaultKey, to: publicKeys, info: hpkeInfo, authenticating: context(payload.vault, id, payload.keyID)))
+            let context = context(payload.vault, id, payload.keyID)
+            do {
+                return SealedVaultKey(recipient: id, key: try SealedKey.seal(vaultKey, to: publicKeys, info: hpkeInfo, authenticating: context))
+            } catch where id != recoveryID {
+                // A device in the vault may add one with a key that nobody
+                // can seal to. That must not stop every later change.
+                return SealedVaultKey(recipient: id, key: SealedKey(encapsulated: Data(), ciphertext: Data()))
+            }
         }
         payload.earlier = try sealer.keys.filter { $0.key != sealer.current }.sorted { $0.key.hex < $1.key.hex }.map {
             EarlierKey(keyID: $0.key, key: try sealer.seal($0.value.withUnsafeBytes { Data($0) }, name: "earlier/\($0.key.hex)", padded: false))
@@ -164,7 +177,7 @@ struct Keyring: Sendable {
         payload.details = try sealer.seal(Wire.encode(details), name: "details/\(payload.version)")
         let bytes = try Wire.encode(payload)
         let signed = Signed(payload: bytes, signatures: try keys.sign(message(bytes)),
-                            recoveryProof: try proof?.sign(message(bytes)))
+                            recoveryProof: try proof?.sign(proofMessage(bytes)))
         let object = try Wire.encode(signed)
         return Keyring(checked: Checked(payload: payload, signed: signed, object: object), sealer: sealer, details: details)
     }
@@ -189,7 +202,7 @@ struct Keyring: Sendable {
               payload.devices.count == 1, let device = payload.devices.first, device.id == payload.signer,
               isDeviceID(device.id), isSealedToAll(payload), let proof = child.signed.recoveryProof else { return false }
         let message = message(child.signed.payload)
-        return device.keys.verify(child.signed.signatures, over: message) && payload.recovery.verify(proof, over: message)
+        return device.keys.verify(child.signed.signatures, over: message) && payload.recovery.verify(proof, over: proofMessage(child.signed.payload))
     }
 
     /// Whether `child` is a valid child of `parent` (docs/FORMAT.md, "Checking
@@ -214,7 +227,7 @@ struct Keyring: Sendable {
         let changesRecovery = c.recovery != p.recovery
         if !newlyRemoved.isEmpty || changesRecovery, c.keyID == p.keyID { return false }
         if changesRecovery {
-            guard c.signer == recoveryID, let proof = child.signed.recoveryProof, c.recovery.verify(proof, over: message(child.signed.payload)) else { return false }
+            guard c.signer == recoveryID, let proof = child.signed.recoveryProof, c.recovery.verify(proof, over: proofMessage(child.signed.payload)) else { return false }
         }
         return true
     }

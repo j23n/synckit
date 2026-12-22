@@ -41,6 +41,10 @@ public actor SyncEngine {
     /// How long the store may take to show something before this device stops
     /// waiting for it.
     static let patience: TimeInterval = 86400
+    /// How long the store may not show a keyring version before this device
+    /// puts it back, and how often it reads them all to see if they're whole.
+    static let putBackAfter: TimeInterval = 3600
+    static let keyringCheckedEvery: TimeInterval = 7 * 86400
     /// After this long without a read marker, a device shows as quiet.
     static let quietAfter: TimeInterval = 14 * 86400
 
@@ -57,10 +61,13 @@ public actor SyncEngine {
     /// The actor of the edits made since the app started. Never one from
     /// before, because the database may be a backup's: a change's actor and
     /// number name it, so no two different changes may share them.
-    var actor = ActorId()
+    var actor: ActorId
     /// This device's keys, or those of the ID it's joining with.
     var keys: PrivateKeys?
     var keyring: Keyring?
+    /// The versions that changed the recovery code on other sides, while that
+    /// isn't settled.
+    var rivals: [Data] = []
     /// Keyring versions already decoded, by stored name. A version's name is
     /// the hash of its payload, so it never changes.
     var keyringCache: [String: Keyring.Checked] = [:]
@@ -124,6 +131,24 @@ public actor SyncEngine {
         var approved: String?
     }
 
+    /// A new Automerge actor, whose first 16 bytes are the device's ID, so
+    /// that every change says which device made it (``writer(of:)``). The rest
+    /// is random, because two different changes may never have the same actor
+    /// and number.
+    static func newActor(_ device: String) -> ActorId {
+        guard let uuid = UUID(uuidString: device) else { return ActorId() }
+        let random = UUID()
+        return withUnsafeBytes(of: uuid.uuid) { id in withUnsafeBytes(of: random.uuid) { ActorId(data: Data(id) + Data($0)) ?? ActorId() } }
+    }
+
+    /// The ID of the device that made a change, from the change's actor.
+    /// ``device(_:)`` has its name. `nil` for the changes that every device
+    /// makes the same (``SyncApp``).
+    public static func writer(of actor: ActorId) -> String? {
+        guard let bytes = Data(hex: actor.description), bytes.count == 32 else { return nil }
+        return bytes.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)).uuidString.lowercased() }
+    }
+
     var state: SyncState { main.state }
     var device: String { main.state.device }
     var now: Date { clock() }
@@ -154,6 +179,7 @@ public actor SyncEngine {
         main = try Replica(url: folder.appendingPathComponent("sync.sqlite")) { try LocalKey.load(from: secrets, isNew: $0) }
         // Left by a stop while everything was read again.
         Replica.remove(at: Self.rebuildFile(folder))
+        actor = Self.newActor(main.state.device)
         if let object = main.state.keyring {
             keys = try secrets.read(Self.keyName(main.state.device)).map { try PrivateKeys(serialized: $0) }
             keyring = try Self.open(Keyring.decode(object), for: main.state, secrets)?.adding(readKeys: Self.readKeys(main, secrets))
@@ -295,10 +321,9 @@ public actor SyncEngine {
         }
         guard !report.isWaitingForKeyring, state.catchUp == nil else { return report }
         try acknowledge()
-        try await writeLogs()
+        if state.heldFor.isEmpty { try await writeLogs() }
         try writeMarker()
         try await upload(&report)
-        guard !report.isWaitingForKeyring else { return report }
         try await cleanUp(&report)
         try await lookForOtherVaults(&report)
         try main.change { $0.lastSynced = now }
@@ -366,24 +391,25 @@ public actor SyncEngine {
 
     func seal(_ body: Data, name: String) throws -> Data {
         guard let keyring, let keys else { throw SyncError.notSetUp }
-        return try Self.seal(body, name: name, as: device, keys, keyring)
+        return try Self.seal(body, name: name, keys, keyring)
     }
 
-    static func seal(_ body: Data, name: String, as device: String, _ keys: PrivateKeys, _ ring: Keyring) throws -> Data {
-        let signatures = try keys.sign(Envelope.message(name: name, keyring: ring.id, body: body))
-        return try ring.sealer.seal(Wire.encode(Envelope(signer: device, keyring: ring.id, signatures: signatures, body: body)), name: name)
+    static func seal(_ body: Data, name: String, _ keys: PrivateKeys, _ ring: Keyring) throws -> Data {
+        try SignedObject.sign(ring.sealer.seal(Wire.encode(Envelope(keyring: ring.id, body: body)), name: name), name: name, vault: ring.vault, keys: keys)
     }
 
-    /// Opens an object's envelope and checks that `writer`, a device that
-    /// counts, signed it.
+    /// Checks that `writer`, a device that counts, signed an object, and
+    /// returns what it signed.
+    func openSignature(_ name: String, by writer: String, _ session: Session) async throws -> Data {
+        guard let signer = session.keys(of: writer) else { throw SyncError.untrusted(name) }
+        return try await SignedObject.open(session.objects.get(name), name: name, vault: session.ring.vault, signer: signer)
+    }
+
+    /// Opens an object's envelope, once its signatures hold. So whoever isn't
+    /// in the vault can't make a device wait for a key that doesn't exist.
     func openEnvelope(_ name: String, by writer: String, _ session: Session) async throws -> Envelope {
-        let object = try await session.objects.get(name)
-        let plain = try session.ring.sealer.open(object, name: name)
+        let plain = try await session.ring.sealer.open(openSignature(name, by: writer, session), name: name)
         guard let envelope = try? Wire.decode(Envelope.self, from: plain) else { throw SyncError.damaged(name) }
-        guard envelope.signer == writer, let signer = session.keys(of: writer),
-              signer.verify(envelope.signatures, over: Envelope.message(name: name, keyring: envelope.keyring, body: envelope.body)) else {
-            throw SyncError.untrusted(name)
-        }
         guard session.versions.contains(envelope.keyring.hex) else { throw SyncError.unknownKeyring(name) }
         return envelope
     }
@@ -410,11 +436,10 @@ public actor SyncEngine {
     }
 
     /// Sends the outbox in order. Each body is signed and sealed only now,
-    /// with the keyring version this device follows now. Stops at a name under
-    /// which the store holds something that can't be checked yet.
+    /// with the keyring version this device follows now.
     func upload(_ report: inout SyncReport) async throws {
         var cleared: Set<String> = []
-        while let (name, body) = try main.nextOutgoing() {
+        while let (name, body) = try main.nextOutgoing(besides: state.heldFor.isEmpty ? [] : ["log/", "snap/"]) {
             try Task.checkCancellation()
             guard let session else { throw SyncError.notSetUp }
             do { try await session.objects.create(name, seal(body, name: name)) } catch ObjectStoreError.alreadyExists {
@@ -428,10 +453,7 @@ public actor SyncEngine {
                     guard cleared.insert(name).inserted else { throw SyncError.damaged(name) }
                     try await session.objects.delete(name)
                     continue
-                } catch SyncError.unknownKeyring {
-                    _ = note(SyncError.unknownKeyring(name), name, &report)
-                    return
-                }
+                } catch SyncError.unknownKeyring { throw SyncError.replaced(name) }
             }
             try main.change { _ in try main.sent(name) }
             report.uploaded += 1

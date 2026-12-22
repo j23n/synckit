@@ -23,10 +23,15 @@ public enum SyncError: Error, Equatable, Sendable {
     case removed
     case wrongCode
     case codeExpired
-    /// The store offers older data than this device has already seen.
-    case wentBackwards(String)
     /// The store doesn't show everything that the vault's devices wrote.
     case incomplete
+    /// The store has versions of the list of devices that build on one it
+    /// lacks. A device of the vault puts it back when it syncs. To go on
+    /// without what they say, pick a side (``SyncEngine/keyringSides(with:)``).
+    case keyringIncomplete
+    /// The sides of the vault don't agree that this device is in it, so it
+    /// can't be kept. Add it again afterwards.
+    case notOnEverySide(String)
     /// The vault uses a newer format than this app knows.
     case needsNewerApp
     /// Two keyring versions removed each other's signers: only the recovery

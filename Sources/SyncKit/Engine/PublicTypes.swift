@@ -11,6 +11,11 @@ public struct SyncDevice: Identifiable, Sendable, Equatable {
     /// When it last said how far it had read; for this device, when it last
     /// synced.
     public let lastSynced: Date?
+
+    init(_ entry: Keyring.Device, _ details: Keyring.Details?, isThisDevice: Bool, lastSynced: Date? = nil) {
+        (id, name, kind, addedAt) = (entry.id, details?.name ?? "", details?.kind ?? "", entry.addedAt)
+        (self.isThisDevice, self.lastSynced) = (isThisDevice, lastSynced)
+    }
 }
 
 /// A new device's request, already proven to come from whoever has the code.
@@ -84,8 +89,16 @@ public struct SyncReport: Sendable, Equatable {
     /// Show the list. ``SyncEngine/recover(with:keeping:keepingEdits:side:acceptingLosses:)``
     /// on a device that the person still has settles it. Also when the recovery
     /// code was changed on two devices at once: then add the devices with the
-    /// one code again from a device with the other, and remove their old IDs.
+    /// one code again from a device with the other, remove their old IDs, and
+    /// call ``SyncEngine/giveUpOtherSides()``. Until it's settled, nothing is
+    /// deleted from the store.
     public var isKeyringDisputed = false
+    /// Devices that someone removed and that are in the vault all the same:
+    /// the one that removed them was itself removed, or devices removed each
+    /// other. This device sends no edits meanwhile, because they could read
+    /// them. Ask the person about each, then call ``SyncEngine/remove(_:)`` or
+    /// ``SyncEngine/trust(_:)``.
+    public var heldFor: Set<String> = []
     /// Another device changed the recovery code: one saved here is void.
     public var recoveryCodeChanged = false
     /// Devices whose newest read marker is more than 14 days old. They hold
@@ -104,6 +117,10 @@ public struct KeyringSide: Identifiable, Sendable, Equatable {
     /// When its list of devices last changed.
     public let changedAt: Date
     public let devices: [SyncDevice]
+    /// The devices that every side has. Only these can be kept when there are
+    /// several sides: a stolen device may have added others to its own, with
+    /// any name.
+    public let onEverySide: Set<String>
 }
 
 /// Another vault for the same app, found soon after this device set one up.

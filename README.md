@@ -51,11 +51,15 @@ try await engine.uploadBlobs()
 
 **Adding a device.** The device in the vault shows a `PairingCode` and calls `joinRequest(for:offeredAt:)` every few seconds. The new one calls `requestToJoin(with:keepingEdits:)`, which asks whether what's on it goes into the vault, then `continueJoining(with:)` every few seconds. Both show a number. When the person says they match, the new device calls `confirmJoining(with:)` and the other one `approve(_:for:offeredAt:)`.
 
+**Who wrote what.** Every Automerge change carries the ID of the device that made it. `SyncEngine.writer(of:)` reads it from a change's actor, and `writer(_:)` gives that device's name, also when it was removed since.
+
 **When a sync throws,** some of it may have been done. Call `unhandledChanges()` then, and when the app starts, for the entities it changed.
 
-**What the app must show:** devices from `devices()` with a way to remove one, `quietDevices`, objects that stay in `rejected` and devices that stay in `behind`, `isLeftOut`, `isKeyringDisputed`, `recoveryCodeChanged`, `otherVault`, and the errors `keyringStalemate`, `removed`, `needsNewerApp`, `wentBackwards`, `contentLost` and `unreadableCopy`. Each is documented where it's declared.
+**What the app must show:** devices from `devices()` with a way to remove one, `quietDevices`, objects that stay in `rejected` and devices that stay in `behind`, `isLeftOut`, `isKeyringDisputed`, `heldFor`, `recoveryCodeChanged`, `otherVault`, and the errors `keyringStalemate`, `keyringIncomplete`, `notOnEverySide`, `removed`, `needsNewerApp`, `contentLost` and `unreadableCopy`. Each is documented where it's declared.
 
-**When devices disagree.** If two devices removed each other, the person enters the recovery code on one they still have (`recover(with:keeping:keepingEdits:side:acceptingLosses:)`), which keeps everything it has. A new device asks `keyringSides(with:)` first and shows the lists of devices to pick from.
+**When devices disagree.** If two devices removed each other, the person enters the recovery code on one they still have (`recover(with:keeping:keepingEdits:side:acceptingLosses:)`), which keeps everything it has. A new device asks `keyringSides(with:)` first and shows the lists of devices to pick from. If the recovery code was changed on two devices at once, the person adds the other side's devices again, and the app calls `giveUpOtherSides()`.
+
+**When a removed device is back.** The device that removed it may have been removed itself at the same moment. Then nobody can tell whether it's stolen. `heldFor` names it, and this device sends no edits until the person decides: `remove(_:)` it, or `trust(_:)` it.
 
 **Stores.** `FolderObjectStore` uses the local file system. For a folder in iCloud Drive, pass a `FolderAccess` that coordinates access and downloads files first.
 

@@ -189,7 +189,7 @@ extension SyncEngine {
 
     /// The vault to upload to, while this device may.
     private var uploadSession: Session? {
-        guard phase == .on, !state.isLeftOut, state.rebuild == nil, state.replacing == nil, let session, session.ring.isCurrent(device) else { return nil }
+        guard phase == .on, !state.isLeftOut, state.heldFor.isEmpty, state.rebuild == nil, state.replacing == nil, let session, session.ring.isCurrent(device) else { return nil }
         return session
     }
 

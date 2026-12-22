@@ -142,21 +142,6 @@ import Testing
         first.close()
         try open("d.sqlite").close()
     }
-
-    /// The store loses sight of the version this device follows.
-    @Test func aVersionThatShowsLateIsNoLoss() async throws {
-        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone"), mac = devices[0]
-        vault.clock.advance(days: 3)
-        let id = try #require(await mac.engine.keyring).id.hex
-        vault.store.hide { $0.hasSuffix(id) }
-        try await mac.sync()
-        vault.clock.advance(days: 1.1)
-        await #expect(throws: SyncError.wentBackwards("keys")) { try await mac.sync() }
-        vault.store.hide()
-        try await mac.sync()
-        vault.store.hide { $0.hasSuffix(id) }
-        try await mac.sync()
-    }
 }
 
 @Suite struct FolderStoreTests {

@@ -17,6 +17,8 @@ public protocol SecretStore: Sendable {
 /// Two signatures over the same bytes. Both must hold, so a forger would have
 /// to break ML-DSA and P-256.
 struct Signatures: Codable, Sendable, Equatable {
+    static let mldsaSize = 3309, p256Size = 64
+
     var mldsa: Data
     var p256: Data
 }

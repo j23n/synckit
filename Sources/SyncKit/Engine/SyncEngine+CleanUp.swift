@@ -22,7 +22,7 @@ extension SyncEngine {
         if !state.isDisputed { try await collectBlobs(session) }
 
         let logs = try await session.objects.list("log/").compactMap(Self.parseLog)
-        if try main.unsentIDs().isEmpty, try needsSnapshot(logs, session) {
+        if state.heldFor.isEmpty, try main.unsentIDs().isEmpty, try needsSnapshot(logs, session) {
             if try await writeSnapshot() {
                 try await upload(&report)
                 try await finishSnapshot(session, &report)

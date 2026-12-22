@@ -40,7 +40,7 @@ extension SyncEngine {
         try await exclusively {
             guard phase == .off || phase == .removed else { throw SyncError.alreadySetUp }
             if !besidesOthers { guard try await vaults().isEmpty else { throw SyncError.alreadySetUp } }
-            let id = UUID().uuidString.lowercased(), keys = try PrivateKeys.generate(enclave: usesEnclave)
+            let id = newID, keys = try PrivateKeys.generate(enclave: usesEnclave)
             let created = try Keyring.create(app: app.id, device: id, keys: keys, details: details, recovery: code.keys(app: app.id), now: now)
             try secrets.write(Self.keyName(id), keys.serialize())
             try main.change { state in
@@ -56,11 +56,14 @@ extension SyncEngine {
                 try remember([created.checked], &state)
                 state.setUpAt = now
                 state.recoverySavedAt = now
+                // What was erased in another vault says nothing about this one.
+                try main.forgetErased()
                 try main.sendEverythingAgain()
                 try upload { _ in true }
             }
             self.keys = keys
             keyring = created
+            actor = Self.newActor(id)
             _ = try await run()
         }
     }
@@ -84,6 +87,11 @@ extension SyncEngine {
         report.otherVault = OtherVault(vault: other.vault, wins: other.id < mine)
     }
 
+    /// The ID this device takes in a vault: the one its edits have had since
+    /// before it was in any, so that they still say who made them. Another once
+    /// it was used.
+    private var newID: String { state.vault == nil && state.former == nil && !state.hasOfferedID ? state.device : UUID().uuidString.lowercased() }
+
     static func nonce() -> Data { SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) } }
 
     // MARK: Adding a device: the new device
@@ -106,7 +114,8 @@ extension SyncEngine {
             self.joining = joining
             return joining.hasSentCommit ? () : try await sendCommit(joining)
         }
-        let id = UUID().uuidString.lowercased(), keys = try PrivateKeys.generate(enclave: usesEnclave)
+        let id = newID, keys = try PrivateKeys.generate(enclave: usesEnclave)
+        try main.change { $0.hasOfferedID = true }
         let request = try Wire.encode(PairRequest(device: .init(id: id, keys: keys.publicKeys, addedAt: now), details: details, nonce: Self.nonce()))
         let commit = try Wire.encode(PairCommit(hash: Data(SHA256.hash(data: request))))
         let joining = Joining(code: code, keepingEdits: keepingEdits, startedAt: now, id: id, keys: keys, request: request, commit: commit)
@@ -214,7 +223,7 @@ extension SyncEngine {
     private func history(of version: Keyring.Checked, in vault: VaultStore) async throws -> [Keyring.Checked] {
         var result = [version], child = version
         while child.version > 1 {
-            let parent = try Keyring.decode(await vault.get(Keyring.name(child.version - 1, child.payload.parent)))
+            let parent = try Keyring.decode(await versionObject(Keyring.name(child.version - 1, child.payload.parent), in: vault))
             guard parent.id == child.payload.parent, Keyring.isValidChild(child, of: parent) else { throw SyncError.untrusted("keys") }
             result.append(parent)
             child = parent
@@ -236,6 +245,8 @@ extension SyncEngine {
             try remember(versions, &state)
             state.recoverySavedAt = KeyringTree(versions, acks: [:]).recoverySince(ring.id)
             state.catchUp = catchUp
+            // What was erased in another vault says nothing about this one.
+            if old.vault != ring.vault { try main.forgetErased() }
             if joining.keepingEdits {
                 // What's here stays under the old ID until the vault's
                 // entities are read (``rebuild(_:)``).
@@ -256,7 +267,7 @@ extension SyncEngine {
         }
         // What this device wrote before may not be here any more, but
         // elsewhere.
-        actor = ActorId()
+        actor = Self.newActor(joining.id)
         keyring = ring.adding(readKeys: readKeys ?? [:])
         // Until then it keeps the old ID, and its keys.
         if !joining.keepingEdits {
@@ -337,6 +348,8 @@ extension SyncEngine {
             guard let vault = state.vault, let followed = keyring?.checked else { throw SyncError.notSetUp }
             let versions = try main.keyrings(vault).values.map(Keyring.decode).sorted { $0.version < $1.version }
             guard KeyringTree(versions, acks: [:]).lineage(of: followed.id).contains(offering.keyring) else { throw SyncError.codeExpired }
+            // It checks every version since the first.
+            if let session { try await putBack(versions, in: VaultStore(base: store, vault: session.ring.vault), atOnce: true) }
             var added = request.device
             added.addedAt = now
             offers[code.place]?.approved = added.id
@@ -363,11 +376,47 @@ extension SyncEngine {
     public func devices() -> [SyncDevice] {
         guard let keyring else { return [] }
         return keyring.devices.map { entry in
-            let details = keyring.details[entry.id]
-            return SyncDevice(
-                id: entry.id, name: details?.name ?? "", kind: details?.kind ?? "", isThisDevice: entry.id == device, addedAt: entry.addedAt,
-                lastSynced: entry.id == device ? state.lastSynced : state.seen[entry.id]?.body.at)
+            SyncDevice(entry, keyring.details[entry.id], isThisDevice: entry.id == device,
+                       lastSynced: entry.id == device ? state.lastSynced : state.seen[entry.id]?.body.at)
         }.sorted { ($0.isThisDevice ? 0 : 1, $0.addedAt, $0.id) < ($1.isThisDevice ? 0 : 1, $1.addedAt, $1.id) }
+    }
+
+    /// The name and kind of a device that made a change (``writer(of:)``), also
+    /// of one that was removed or has taken a new ID since. `nil` for one that
+    /// the vault never had.
+    ///
+    /// Any device in the vault can put another's ID in its changes, so this is
+    /// for showing, not for deciding what to trust.
+    public func writer(_ id: String) -> (name: String, kind: String, isThisDevice: Bool)? {
+        let isThisDevice = id == device || id == state.former || state.oldIDs.contains(id)
+        if let details = keyring?.details[id] { return (details.name, details.kind, isThisDevice) }
+        return isThisDevice ? (details.name, details.kind, true) : nil
+    }
+
+    /// Says that a device may stay which others removed
+    /// (``SyncReport/heldFor``). This device then sends its edits again.
+    public func trust(_ id: String) throws {
+        try main.change { state in
+            state.trusted.insert(id)
+            state.heldFor.remove(id)
+            state.returned.remove(id)
+        }
+    }
+
+    /// Ends the dispute after the recovery code was changed on several devices
+    /// at once, for the side this device is on. Call it once the devices of the
+    /// other sides that the person still has were added here again: what only
+    /// the others have is lost then. Throws ``SyncError/notReady`` while there
+    /// is another reason for the dispute.
+    public func giveUpOtherSides() async throws {
+        try await exclusively {
+            guard try await run().isKeyringDisputed else { return }
+            let ring = try readyKeyring()
+            guard !rivals.isEmpty, let keys, ring.isCurrent(device) else { throw SyncError.notReady }
+            let settled = rivals
+            try await write(ring.child(signer: device, keys: keys, now: now) { payload, _ in payload.settles = settled }, for: nil)
+            guard try await !run().isKeyringDisputed else { throw SyncError.notReady }
+        }
     }
 
     /// Removes a device: it reads nothing written afterwards, and nothing it
@@ -394,7 +443,7 @@ extension SyncEngine {
                 try await readLogs(session, into: main, &ignored)
             }
             try await coverLogs(of: id)
-            try await writeKeyring(.remove([id: state.applied[id] ?? 0]))
+            try await writeKeyring(.remove([id: state.applied[id] ?? 0]), settling: rivals)
             var report = try await run()
             report.rejected.formUnion(before.rejected)
             return report
@@ -409,10 +458,18 @@ extension SyncEngine {
         let isCovered = state.snapshots.contains { other in
             other.device != id && other.covers[id] ?? 0 >= lastLog && !own.contains { $0.addsTo(other.covers, except: "") }
         }
-        guard !isCovered, let session, try main.unsentIDs().isEmpty, try await writeSnapshot() else { return }
+        // While edits are held back, a snapshot would give them away. The one
+        // after the removal has the logs then.
+        guard !isCovered, state.heldFor.isEmpty, let session else { return }
         var ignored = SyncReport()
-        try await upload(&ignored)
-        try await finishSnapshot(session, &ignored)
+        // An edit made meanwhile puts the snapshot off.
+        for _ in 0..<10 {
+            try await writeLogs()
+            guard try await writeSnapshot() else { continue }
+            try await upload(&ignored)
+            return try await finishSnapshot(session, &ignored)
+        }
+        throw SyncError.notReady
     }
 
     // MARK: Recovery
@@ -451,35 +508,58 @@ extension SyncEngine {
         var anchor: Keyring.Checked
         /// Every vault key that the code can open.
         var readKeys: [Data: SymmetricKey]
+        /// Whether the store has versions that build on one that's missing.
+        var isIncomplete: Bool
+    }
+
+    /// The object of a version: this device's own copy, or the store's.
+    private func versionObject(_ name: String, in vault: VaultStore) async throws -> Data {
+        if vault.vault == state.vault, let own = try main.keyrings(vault.vault)[name] { return own }
+        return try await vault.get(name)
+    }
+
+    /// Whether the store lists versions next to `known` whose parent it lacks.
+    private func missesVersions(_ vault: VaultStore, _ known: [Keyring.Checked]) async throws -> Bool {
+        let names = try await vault.list(Keyring.prefix), have = Set(known.map(\.name))
+        for name in names where !have.contains(name) {
+            guard let parsed = Keyring.parse(name), let checked = try? Keyring.decode(await vault.get(name)), checked.id.hex == parsed.id,
+                  checked.payload.vault == vault.vault, checked.payload.app == app.id, checked.version == parsed.version else { continue }
+            let parent = Keyring.name(checked.version - 1, checked.payload.parent)
+            if !have.contains(parent), !names.contains(parent) { return true }
+        }
+        return false
     }
 
     /// The vault this code opens.
     private func findVault(_ recovery: PrivateKeys) async throws -> Found {
         var best: (vault: VaultStore, anchor: Keyring.Checked)?
-        for vault in try await vaults().keys.sorted() {
-            let scoped = VaultStore(base: store, vault: vault)
-            let names = try await scoped.list(Keyring.prefix).compactMap { name in Keyring.parse(name).map { (name, $0) } }
+        // This device has all versions of its own vault, whatever the store
+        // lost.
+        for vault in try await Set(vaults().keys).union([state.vault].compactMap { $0 }).sorted() {
+            let scoped = VaultStore(base: store, vault: vault), own = vault == state.vault ? try main.keyrings(vault) : [:]
+            let names = try await Set(scoped.list(Keyring.prefix)).union(own.keys).compactMap { name in Keyring.parse(name).map { (name, $0) } }
             // The store can't make up a version this code proves, and through
             // its parent ID it vouches for the ones before.
             for (name, parsed) in names.sorted(by: { ($1.1.version, $0.0) < ($0.1.version, $1.0) }) {
                 if let best, best.anchor.version >= parsed.version { break }
-                guard let checked = try? Keyring.decode(await scoped.get(name)), checked.id.hex == parsed.id, checked.version == parsed.version,
+                guard let checked = try? Keyring.decode(await versionObject(name, in: scoped)), checked.id.hex == parsed.id, checked.version == parsed.version,
                       checked.payload.vault == vault, checked.payload.app == app.id, checked.payload.recovery == recovery.publicKeys,
                       let proof = checked.signed.recoveryProof,
-                      recovery.publicKeys.verify(proof, over: Keyring.message(checked.signed.payload)) else { continue }
+                      recovery.publicKeys.verify(proof, over: Keyring.proofMessage(checked.signed.payload)) else { continue }
                 best = (scoped, checked)
                 break
             }
         }
         guard let best else { throw SyncError.wrongCode }
         let history: [Keyring.Checked]
-        do { history = try await self.history(of: best.anchor, in: best.vault) } catch ObjectStoreError.notFound { throw SyncError.incomplete }
+        do { history = try await self.history(of: best.anchor, in: best.vault) } catch ObjectStoreError.notFound { throw SyncError.keyringIncomplete }
         let versions = try await versions(from: history[history.count - 1], in: best.vault)
         // Something may have been written under a version that lost.
         let readKeys = versions.reduce(into: [:]) { result, version in
             result.merge((try? Keyring.open(version, reader: Keyring.recoveryID, keys: recovery))?.sealer.keys ?? [:]) { first, _ in first }
         }
-        return Found(vault: best.vault, tree: KeyringTree(versions, acks: [:]), anchor: best.anchor, readKeys: readKeys)
+        return Found(vault: best.vault, tree: KeyringTree(versions, acks: [:]), anchor: best.anchor, readKeys: readKeys,
+                     isIncomplete: try await missesVersions(best.vault, versions))
     }
 
     /// The versions that the vault's devices may follow and where this code
@@ -500,15 +580,21 @@ extension SyncEngine {
     /// to ``recover(with:keeping:keepingEdits:side:acceptingLosses:)``.
     public func keyringSides(with code: RecoveryCode) async throws -> [KeyringSide] {
         try await exclusively {
-            let recovery = try code.keys(app: app.id), found = try await findVault(recovery)
+            let recovery = try code.keys(app: app.id), found = try await findVault(recovery), common = onEverySide(found)
             return try candidates(found, recovery).map { version in
                 let details = try goingOn(from: version, found, recovery).details
                 return KeyringSide(id: version.id.hex, changedAt: version.payload.createdAt, devices: version.payload.devices.map { entry in
-                    SyncDevice(id: entry.id, name: details[entry.id]?.name ?? "", kind: details[entry.id]?.kind ?? "",
-                               isThisDevice: entry.id == device, addedAt: entry.addedAt, lastSynced: nil)
-                })
+                    SyncDevice(entry, details[entry.id], isThisDevice: entry.id == device)
+                }, onEverySide: common)
             }
         }
+    }
+
+    /// The devices that every side lists. A stolen device can add any others
+    /// to its own.
+    private func onEverySide(_ found: Found) -> Set<String> {
+        let sides = found.tree.sides().map { Set($0.payload.devices.map(\.id)) }
+        return sides.dropFirst().reduce(sides.first ?? []) { $0.intersection($1) }
     }
 
     /// The last version on the way to `version` that the recovery key opens.
@@ -534,6 +620,8 @@ extension SyncEngine {
     /// - Parameters:
     ///   - keepingEdits: whether what's on a device from outside the vault
     ///     goes into it.
+    ///   - keeping: the devices that stay. Where devices removed each other,
+    ///     only those that every side has can (``KeyringSide/onEverySide``).
     ///   - side: which devices to go on with, by ``KeyringSide/id``. Without
     ///     it, this throws ``SyncError/keyringStalemate`` on a device from
     ///     outside the vault when the vault's devices removed each other.
@@ -551,12 +639,17 @@ extension SyncEngine {
             // The code was changed since, or the version that set it lost.
             guard let last = candidates.first else { throw side == nil ? SyncError.wrongCode : SyncError.keyringStalemate }
             guard candidates.count == 1 else { throw SyncError.keyringStalemate }
+            // Going on without the versions in between would shut out every
+            // device they added and lose what it wrote.
+            guard side != nil || !found.isIncomplete else { throw SyncError.keyringIncomplete }
+            let common = onEverySide(found)
+            if let odd = keeping.first(where: { !common.contains($0) }) { throw SyncError.notOnEverySide(odd) }
             guard acceptingLosses || last.payload.format <= SyncFormat.version else { throw SyncError.needsNewerApp }
             let wasHere = state.vault == found.vault.vault
             var opened = try goingOn(from: last, found, recovery)
             if wasHere, let keyring { opened = opened.adding(readKeys: keyring.sealer.keys) }
             // Read everything with the recovery key first.
-            let id = UUID().uuidString.lowercased()
+            let id = newID
             let fresh = try freshReplica(id)
             defer { discard(fresh) }
             var report = SyncReport()
@@ -568,7 +661,7 @@ extension SyncEngine {
             let keys = try PrivateKeys.generate(enclave: usesEnclave)
             let joined = try opened.child(signer: Keyring.recoveryID, keys: recovery, now: now, newKey: SymmetricKey(size: .bits256)) { payload, details in
                 for old in payload.devices.map(\.id) where !keeping.contains(old) || old == device {
-                    Self.remove(old, fresh.state.applied[old] ?? 0, &payload, &details)
+                    Self.remove(old, fresh.state.applied[old] ?? 0, &payload)
                 }
                 payload.devices.append(.init(id: id, keys: keys.publicKeys, addedAt: now))
                 details[id] = self.details
@@ -577,12 +670,13 @@ extension SyncEngine {
             // What the removed devices wrote counts only through a snapshot
             // from now on, so that goes up first.
             _ = try await makeSnapshot(of: fresh, by: id) { name, body in
-                try await found.vault.create(name, Self.seal(body, name: name, as: id, keys, joined))
+                try await found.vault.create(name, Self.seal(body, name: name, keys, joined))
             }
             try await found.vault.create(joined.name, joined.object)
             try install(fresh, keeping: wasHere || keepingEdits ? isFromOutside(joined.vault) ? .withAllBlobs : .withNewBlobs : .nothing) { state in
                 let old = state
                 state = SyncState(device: id)
+                if !wasHere { try main.forgetErased() }
                 if wasHere { state.oldIDs = old.oldIDs + [old.device] }
                 state.vault = joined.vault
                 state.keyring = joined.object

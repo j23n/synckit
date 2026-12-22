@@ -1,3 +1,4 @@
+import Crypto
 import Foundation
 
 /// The name of an entity, `<kind>:<name>` (docs/FORMAT.md, "Entities"), such
@@ -34,11 +35,10 @@ public struct EntityID: Sendable, Hashable, Comparable, Codable, CustomStringCon
     /// it's deleted, because nobody makes it again under the same ID.
     public var isRandom: Bool { Keyring.isDeviceID(name) }
 
-    /// The 16 bytes of a random name.
-    var randomBytes: Data? {
-        guard isRandom, let uuid = UUID(uuidString: name) else { return nil }
-        return withUnsafeBytes(of: uuid.uuid) { Data($0) }
-    }
+    /// What stays of an entity with a random name once it's erased: the first
+    /// 16 bytes of the SHA-256 of its ID. The kind is part of it, because an
+    /// app may give two entities of different kinds the same UUID.
+    var erasedName: Data? { isRandom ? Data(SHA256.hash(data: Data(description.utf8)).prefix(16)) : nil }
 
     public static func < (a: EntityID, b: EntityID) -> Bool { a.description < b.description }
 

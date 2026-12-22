@@ -78,7 +78,7 @@ final class Replica: @unchecked Sendable {
             entities (id TEXT PRIMARY KEY, kind TEXT, document BLOB, published BLOB, sent INTEGER, marks BLOB,
                       dead INTEGER, unsent INTEGER, noted BLOB) WITHOUT ROWID
             """,
-            // The random names of erased entities. Kept for good, so that an old
+            // The names of erased entities, hashed. Kept for good, so that an old
             // snapshot or log can't bring one back. `snapshot`: one in the
             // store that lists the name.
             "erased (name BLOB PRIMARY KEY, snapshot TEXT) WITHOUT ROWID",
@@ -165,7 +165,7 @@ final class Replica: @unchecked Sendable {
     /// Erases an entity with a random name, for good.
     func erase(_ id: EntityID) throws {
         precondition(database.inTransaction)
-        guard let name = id.randomBytes else { return }
+        guard let name = id.erasedName else { return }
         try setReferences(id, [])
         try database.run("DELETE FROM entities WHERE id = ?", .text(id.description))
         try database.run("INSERT OR IGNORE INTO erased VALUES (?, NULL)", .blob(name))
@@ -180,9 +180,11 @@ final class Replica: @unchecked Sendable {
     }
 
     func isErased(_ id: EntityID) throws -> Bool {
-        guard let name = id.randomBytes else { return false }
+        guard let name = id.erasedName else { return false }
         return try !database.run("SELECT 1 FROM erased WHERE name = ?", .blob(name)).isEmpty
     }
+
+    func forgetErased() throws { try database.run("DELETE FROM erased") }
 
     func erasedNames() throws -> [Data] { try database.run("SELECT name FROM erased ORDER BY name").compactMap { $0[0].data } }
 
@@ -363,8 +365,11 @@ final class Replica: @unchecked Sendable {
         try database.run("INSERT OR IGNORE INTO outbox (name, body) VALUES (?, ?)", .text(name), .blob(body))
     }
 
-    func nextOutgoing() throws -> (name: String, body: Data)? {
-        guard let row = try database.run("SELECT name, body FROM outbox ORDER BY number LIMIT 1").first, let name = row[0].string,
+    /// - Parameter held: what isn't to go out now, by the beginning of its
+    ///   name.
+    func nextOutgoing(besides held: [String] = []) throws -> (name: String, body: Data)? {
+        let condition = held.isEmpty ? "" : "WHERE " + held.map { _ in "name NOT LIKE ? || '%'" }.joined(separator: " AND ")
+        guard let row = try database.run("SELECT name, body FROM outbox \(condition) ORDER BY number LIMIT 1", held.map(SQLValue.text)).first, let name = row[0].string,
               let body = row[1].data else { return nil }
         return (name, body)
     }

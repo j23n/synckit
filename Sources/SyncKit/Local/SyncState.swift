@@ -13,6 +13,8 @@ struct SyncState: Codable, Sendable, Equatable {
     /// The ID this copy had in the vault, when that ID's keys are gone. Its
     /// edits since are another ID's.
     var former: String?
+    /// Whether this device has asked to join a vault under its ID.
+    var hasOfferedID = false
     /// The IDs this device had in the same vault before it joined again or
     /// recovered it. Their keys may open versions that nobody else can.
     var oldIDs: [String] = []
@@ -20,8 +22,19 @@ struct SyncState: Codable, Sendable, Equatable {
     var keyring: Data?
     /// When this device began to follow it.
     var keyringSince: Date?
-    /// Since when the store hasn't shown it.
+    /// Since when the store hasn't shown some version of the keyring.
     var keyringMissingSince: Date?
+    /// When this device last read all versions in the store, to see whether
+    /// they're whole.
+    var keyringCheckedAt: Date?
+    /// Devices that this one saw removed and that are listed again, because
+    /// the removal lost.
+    var returned: Set<String> = []
+    /// The devices that this one sends nothing for: those above, and those that
+    /// another side removed.
+    var heldFor: Set<String> = []
+    /// Devices like that which the person said may stay.
+    var trusted: Set<String> = []
     /// Whether devices removed each other and the recovery code hasn't
     /// settled it. Nothing is deleted meanwhile, because the other side may
     /// win.

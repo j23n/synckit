@@ -10,7 +10,7 @@ extension SyncEngine {
     /// store knows of a log of its own that it doesn't, or two of its own
     /// logs share a number. Anyone who can write to the store can put
     /// something under its names, so only what it signed counts.
-    private func wentBack(_ session: Session, _ report: inout SyncReport) async throws -> Bool {
+    private func wentBack(_ session: Session) async throws -> Bool {
         if state.mustStartOver { return true }
         let known = state.applied[device] ?? 0
         let own = try await session.objects.list("log/\(device)/").compactMap(Self.parseLog)
@@ -19,47 +19,45 @@ extension SyncEngine {
         // A read marker or log of its own that it doesn't remember writing,
         // if it really is this device's.
         for number in try await session.objects.list("seen/\(device)/").compactMap({ Self.parseMarker($0)?.number }) where number > state.seenNumber {
-            if try await isMine("seen/\(device)/\(number)", session, &report) { return true }
+            if try await isMine("seen/\(device)/\(number)", session) { return true }
         }
         for log in own where log.number > known {
-            if try await isMine(log.name, session, &report) { return true }
+            if try await isMine(log.name, session) { return true }
         }
         for logs in Dictionary(grouping: own, by: \.number).values where logs.count > 1 {
-            if try await mine(logs, session, &report).count > 1 { return true }
+            var signed = 0
+            for log in logs where try await isMine(log.name, session) { signed += 1 }
+            if signed > 1 { return true }
         }
         return false
     }
 
-    /// Whether this device signed an object. When it can't be opened yet,
-    /// the report says that something is missing, so that this device writes
-    /// nothing before it can tell.
-    private func isMine(_ name: String, _ session: Session, _ report: inout SyncReport) async throws -> Bool {
+    /// Whether this device signed an object, readable or not.
+    private func isMine(_ name: String, _ session: Session) async throws -> Bool {
         do {
-            _ = try await openEnvelope(name, by: device, session)
+            _ = try await openSignature(name, by: device, session)
             return true
-        } catch SyncError.unknownKeyring(name) {
-            // Verified, but written under a version that doesn't show yet.
-            return true
-        } catch {
-            if case ObjectStoreError.unavailable = error { throw error }
-            guard note(error, name, &report) else { throw error }
-            return false
-        }
-    }
-
-    private func mine(_ logs: [LogName], _ session: Session, _ report: inout SyncReport) async throws -> [LogName] {
-        var result: [LogName] = []
-        for log in logs where try await isMine(log.name, session, &report) { result.append(log) }
-        return result
+        } catch is SyncError { return false } catch ObjectStoreError.notFound { return false }
     }
 
     /// The last of this device's logs that everyone can read: those a
     /// snapshot covers, and the ones after them, up to a number that is
     /// missing or was used twice.
-    private func lastReadableLog(_ session: Session, _ report: inout SyncReport) async throws -> Int {
+    private func lastReadableLog(_ session: Session) async throws -> Int {
         var last = state.snapshots.compactMap { $0.covers[device] }.max() ?? 0
         let own = Dictionary(grouping: try await session.objects.list("log/\(device)/").compactMap(Self.parseLog), by: \.number)
-        while let logs = own[last + 1], try await mine(logs, session, &report).count == 1 { last += 1 }
+        while let logs = own[last + 1] {
+            var readable = 0, signed = 0
+            for log in logs where try await isMine(log.name, session) {
+                signed += 1
+                do {
+                    _ = try await openEnvelope(log.name, by: device, session)
+                    readable += 1
+                } catch is SyncError {} catch ObjectStoreError.notFound {}
+            }
+            guard readable == 1, signed == 1 else { break }
+            last += 1
+        }
         return last
     }
 
@@ -68,9 +66,9 @@ extension SyncEngine {
     func startOverIfNeeded(_ report: inout SyncReport) async throws {
         guard state.rebuild == nil, let session else { return }
         if state.replacing == nil {
-            guard session.ring.isCurrent(device), try await wentBack(session, &report) else { return }
+            guard session.ring.isCurrent(device), try await wentBack(session) else { return }
             let id = UUID().uuidString.lowercased()
-            let lastLog = try await lastReadableLog(session, &report)
+            let lastLog = try await lastReadableLog(session)
             try secrets.write(Self.keyName(id), PrivateKeys.generate(enclave: usesEnclave).serialize())
             try main.change { $0.replacing = .init(id: id, lastLog: lastLog) }
         }
@@ -95,7 +93,7 @@ extension SyncEngine {
             // It names the version before, because the next may never be
             // written, and the others wait for a version that's named.
             _ = try await makeSnapshot(of: fresh, by: replacing.id) { name, body in
-                try await objects.create(name, Self.seal(body, name: name, as: replacing.id, keys, session.ring))
+                try await objects.create(name, Self.seal(body, name: name, keys, session.ring))
             }
             try await writeKeyring(.replace(old: device, lastLog: replacing.lastLog, new: new))
         }
@@ -176,7 +174,9 @@ extension SyncEngine {
             for (number, same) in logs.sorted(by: { $0.key < $1.key }) where number > former.lastLog || same.count > 1 {
                 for log in same.sorted(by: { $0.name < $1.name }) where !former.done.contains(log.name) {
                     let body: LogBody
-                    do { body = try await open(LogBody.self, log.name, by: former.id, session) } catch {
+                    // One under a keyring version that this device doesn't know
+                    // any more holds up nothing. It may show later.
+                    do { body = try await open(LogBody.self, log.name, by: former.id, session) } catch SyncError.unknownKeyring { continue } catch {
                         guard note(error, log.name, &report) else { throw error }
                         continue
                     }
@@ -248,7 +248,7 @@ extension SyncEngine {
             }
             for id in before.keys { try main.noteChange(id) }
         }
-        actor = ActorId()
+        actor = Self.newActor(device)
         Self.sweepBlobs(folder: folder, main, besides: attaching)
     }
 }

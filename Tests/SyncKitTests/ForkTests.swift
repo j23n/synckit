@@ -148,7 +148,7 @@ import Testing
 
     /// Whoever saw the stolen device removed never follows a version that has
     /// it, whatever it and the devices it adds write, or removes it there at
-    /// once.
+    /// once, or sends nothing until the person has decided.
     @Test func aStolenDeviceNeverComesBack() throws {
         var removals = 0
         for seed in Self.seeds {
@@ -160,7 +160,8 @@ import Testing
                 // It may have to wait for the code, but goes nowhere else.
                 guard case .follow(let choice)? = world.tree(nil).outcome(following: before.id) else { continue }
                 // Unless the person removed, on another device, the one that
-                // removed it, or the one that added that one.
+                // removed it, or the one that added that one. Then the engine
+                // sends nothing either (`SyncState.returned`).
                 let ids = world.tree(nil).lineage(of: before.id), lineage = world.versions.filter { ids.contains($0.id) }.sorted { $0.version < $1.version }
                 let removal = lineage.first { version in version.payload.removed.contains { $0.id == thief } }
                 let isUndone = !lineage.contains { version in
@@ -171,8 +172,8 @@ import Testing
                 }
                 guard !isUndone else { continue }
                 removals += 1
-                let isRemovedAgain = choice.lostRemovals.contains { $0.device.id == thief && $0.wasFollowed }
-                #expect(isRemovedAgain || !choice.version.payload.devices.contains { $0.id == thief }, "seed \(seed)")
+                let isRemovedAgain = choice.lostRemovals.contains { $0.device.id == thief && ($0.wasFollowed || $0.counts) }
+                #expect(isRemovedAgain || choice.doubted.contains(thief) || !choice.version.payload.devices.contains { $0.id == thief }, "seed \(seed)")
             }
         }
         #expect(removals > Self.seeds.count / 6)

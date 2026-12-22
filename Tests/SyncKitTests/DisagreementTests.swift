@@ -21,7 +21,7 @@ import Testing
         }
         /// What may go wrong while devices disagree.
         func attempt(_ body: () async throws -> Void) async throws {
-            do { try await body() } catch SyncError.wentBackwards, SyncError.removed, SyncError.notSetUp, SyncError.notReady, SyncError.keyringStalemate, SyncError.codeExpired,
+            do { try await body() } catch SyncError.removed, SyncError.notSetUp, SyncError.notReady, SyncError.keyringStalemate, SyncError.codeExpired,
                 SyncError.wrongCode, SyncError.notUploadedYet, ObjectStoreError.notFound {}
         }
         func join(_ new: TestDevice, via existing: TestDevice) async throws {
@@ -82,11 +82,7 @@ import Testing
             if await device.engine.phase == .on { chosen = device }
         }
         let main = chosen ?? first
-        var needsCode = chosen == nil
-        for _ in 0..<2 where !needsCode {
-            do { needsCode = try await main.sync().isKeyringDisputed } catch SyncError.keyringStalemate, SyncError.removed { needsCode = true }
-        }
-        if needsCode {
+        func useCode() async throws {
             var isRecovered = false
             for code in codes.reversed() where !isRecovered {
                 do {
@@ -96,16 +92,34 @@ import Testing
             }
             #expect(isRecovered, "seed \(seed)")
         }
-        for round in 0..<8 {
-            for device in devices {
+        /// Everyone may stay, also those that someone removed.
+        func sync(_ device: TestDevice) async throws -> SyncReport {
+            let report = try await device.sync()
+            for id in report.heldFor { try await device.engine.trust(id) }
+            return report.heldFor.isEmpty ? report : try await device.sync()
+        }
+        /// Someone's removal of this device may come late. The code brings it
+        /// back for good.
+        func settleMain(isDone: Bool) async throws {
+            do {
+                if try await !sync(main).isKeyringDisputed || isDone { return }
+            } catch SyncError.keyringStalemate, SyncError.removed {}
+            try await useCode()
+        }
+        if chosen == nil { try await useCode() }
+        for _ in 0..<2 { try await settleMain(isDone: false) }
+        for round in 0..<12 {
+            try await settleMain(isDone: true)
+            for device in devices where device !== main {
                 var isIn = false
-                do { isIn = try await !device.sync().isLeftOut } catch SyncError.keyringStalemate, SyncError.removed {}
+                do { isIn = try await !sync(device).isLeftOut } catch SyncError.keyringStalemate, SyncError.removed {}
                 if !isIn {
-                    #expect(round < 5, "seed \(seed): \(device.name) isn't in")
-                    try await join(device, via: main)
+                    #expect(round < 8, "seed \(seed): \(device.name) isn't in")
+                    try await attempt { try await join(device, via: main) }
                 }
-                try await device.engine.uploadBlobs()
+                try await attempt { try await device.engine.uploadBlobs() }
             }
+            try await main.engine.uploadBlobs()
             vault.clock.advance(days: 1.2)
         }
         try await expectSame(devices, "seed \(seed)")

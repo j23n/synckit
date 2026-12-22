@@ -524,7 +524,7 @@ import Testing
         // The lowest ID wins between versions that don't compete otherwise.
         repeat {
             forged = [try opened.child(signer: Keyring.recoveryID, keys: leaked, now: vault.clock.now, newKey: SymmetricKey(size: .bits256)) { payload, details in
-                if forgery == .removesTheOthersToo { SyncEngine.remove(macID, 0, &payload, &details) }
+                if forgery == .removesTheOthersToo { SyncEngine.remove(macID, 0, &payload) }
                 payload.devices.append(.init(id: id, keys: attacker.publicKeys, addedAt: vault.clock.now))
                 details[id] = .init(name: "Mac mini", kind: "mac")
             }]
@@ -534,7 +534,7 @@ import Testing
             forged.append(try forged[0].child(signer: Keyring.recoveryID, keys: leaked, now: vault.clock.now, newKey: SymmetricKey(size: .bits256),
                                               proof: own) { payload, details in
                 payload.recovery = own.publicKeys
-                SyncEngine.remove(macID, 0, &payload, &details)
+                SyncEngine.remove(macID, 0, &payload)
             })
         }
         for version in forged { vault.store.all["keys/\(version.vault)/\(version.version)/\(version.id.hex)"] = version.object }

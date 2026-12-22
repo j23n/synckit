@@ -96,12 +96,11 @@ extension SyncEngine {
             let plain: Data
             // One that can't be opened yet waits: it may be sealed under a
             // key this device doesn't have yet.
-            do { plain = try ring.sealer.open(object, name: name) } catch SyncError.unknownKeyring { continue } catch {
+            do { plain = try ring.sealer.open(SignedObject.open(object, name: name, vault: store.vault, signer: signer.keys), name: name) } catch SyncError.unknownKeyring { continue } catch {
                 report.rejected.insert(name)
                 continue
             }
-            guard let envelope = try? Wire.decode(Envelope.self, from: plain), envelope.signer == signer.id,
-                  signer.keys.verify(envelope.signatures, over: Envelope.message(name: name, keyring: envelope.keyring, body: envelope.body)),
+            guard let envelope = try? Wire.decode(Envelope.self, from: plain),
                   let ack = try? Wire.decode(AckBody.self, from: Wire.decompress(envelope.body, limit: 1_000_000)),
                   ack.id == node.id, ack.version == node.version else {
                 report.rejected.insert(name)
@@ -117,16 +116,8 @@ extension SyncEngine {
     func readKeyring(_ report: inout SyncReport) async throws {
         guard let current = keyring, let first = try state.first.map(Keyring.decode), let vault = state.vault else { throw SyncError.notSetUp }
         let objects = VaultStore(base: store, vault: vault)
-        // The store may take a while to show a version, and may lose sight of
-        // one. When it stays away, the store went back.
-        if try await objects.list(Keyring.prefix).contains(current.name) {
-            if state.keyringMissingSince != nil { try main.change { $0.keyringMissingSince = nil } }
-        } else if let since = state.keyringMissingSince {
-            guard now.timeIntervalSince(since) < Self.patience else { throw SyncError.wentBackwards("keys") }
-        } else {
-            try main.change { $0.keyringMissingSince = now }
-        }
         let versions = try await versions(from: first, in: objects)
+        try await putBack(versions, in: objects)
         let readable = current.adding(readKeys: try main.change { state in try remember(versions, &state) })
         keyring = readable
         let acks = try await readAcks(versions, objects, readable, known: state.acks, &report)
@@ -136,6 +127,7 @@ extension SyncEngine {
         guard case .follow(let choice)? = tree.outcome(following: current.id) else { throw SyncError.keyringStalemate }
         let last = choice.version
         report.isKeyringDisputed = choice.isDisputed
+        rivals = choice.rivals
         if state.isDisputed != choice.isDisputed { try main.change { $0.isDisputed = choice.isDisputed } }
         if last.payload.format > SyncFormat.version { throw SyncError.needsNewerApp }
         if last.id != current.id {
@@ -154,7 +146,12 @@ extension SyncEngine {
             try main.change { state in
                 state.keyring = last.object
                 state.keyringSince = now
-                if last.payload.recovery != current.payload.recovery { state.isCodeChanged = true }
+                if last.payload.recovery != current.payload.recovery {
+                    state.isCodeChanged = true
+                    state.recoverySavedAt = tree.recoverySince(last.id)
+                }
+                // Whoever recovers the vault chooses who stays.
+                state.returned = tree.isRecovered(last.id, since: current.id) ? [] : state.returned.union(tree.removals(before: current.id))
                 // The others may have taken its blobs for leftovers.
                 if state.isLeftOut { try upload { $0.writer == device } }
                 state.isLeftOut = false
@@ -164,8 +161,45 @@ extension SyncEngine {
         let pending = state.pending
         if state.catchUp == nil, state.rebuild == nil { try await removeAgain(choice) }
         try await settle(pending, tree, choice)
-        guard let keyring, keyring.id == last.id, state.catchUp == nil, state.rebuild == nil else { return }
-        try await passOn(tree, choice)
+        if let keyring, keyring.id == last.id, state.catchUp == nil, state.rebuild == nil { try await passOn(tree, choice) }
+        try hold(for: choice.doubted, &report)
+    }
+
+    /// Puts versions back that the store lost or damaged. Every device keeps
+    /// them all, and a new one can't get in without them.
+    func putBack(_ versions: [Keyring.Checked], in objects: VaultStore, atOnce: Bool = false) async throws {
+        let listed = Set(try await objects.list(Keyring.prefix)), missing = versions.filter { !listed.contains($0.name) }
+        if missing.isEmpty {
+            if state.keyringMissingSince != nil { try main.change { $0.keyringMissingSince = nil } }
+        } else if atOnce || state.keyringMissingSince != nil {
+            // The store may only be late.
+            guard let since = atOnce ? .distantPast : state.keyringMissingSince, now.timeIntervalSince(since) > Self.putBackAfter else { return }
+            for version in missing { do { try await objects.create(version.name, version.object) } catch ObjectStoreError.alreadyExists {} }
+            try main.change { $0.keyringMissingSince = nil }
+        } else {
+            try main.change { $0.keyringMissingSince = now }
+        }
+        guard now.timeIntervalSince(state.keyringCheckedAt ?? .distantPast) > Self.keyringCheckedEvery else { return }
+        for version in versions where listed.contains(version.name) {
+            let object: Data
+            do { object = try await objects.get(version.name) } catch is ObjectStoreError { continue }
+            // Another wrapping of the same version is as good.
+            guard (try? Keyring.decode(object))?.id != version.id else { continue }
+            try await objects.delete(version.name)
+            do { try await objects.create(version.name, version.object) } catch ObjectStoreError.alreadyExists {}
+        }
+        try main.change { $0.keyringCheckedAt = now }
+    }
+
+    /// Notes the devices that someone removed and that are listed all the
+    /// same. This device sends nothing that they could read until the person
+    /// removes them or says that they stay.
+    private func hold(for doubted: Set<String>, _ report: inout SyncReport) throws {
+        guard let keyring else { return }
+        let listed = Set(keyring.devices.map(\.id)).subtracting(state.oldIDs + [device]).subtracting(state.trusted)
+        let returned = state.returned.intersection(listed), held = returned.union(doubted.intersection(listed))
+        if state.returned != returned || state.heldFor != held { try main.change { ($0.returned, $0.heldFor) = (returned, held) } }
+        report.heldFor = held
     }
 
     /// Keeps versions, which are never deleted, and returns the vault keys of
@@ -214,11 +248,11 @@ extension SyncEngine {
     /// Whether the device that made a change would have made it again by now.
     private func isLate(_ date: Date) -> Bool { now.timeIntervalSince(date) > Self.patience }
 
-    /// Removes the devices again whose removal lost: at once those that this
-    /// device already saw removed, before it writes anything that they could
-    /// read, and the others after a day.
+    /// Removes the devices again whose removal lost, before this device writes
+    /// anything that they could read. Where devices removed each other next to
+    /// a version that won, they get a day to do it themselves.
     private func removeAgain(_ choice: KeyringTree.Choice) async throws {
-        let removals = choice.lostRemovals.filter { $0.device.id != device && ($0.wasFollowed || isLate($0.at)) }
+        let removals = choice.lostRemovals.filter { $0.device.id != device && ($0.wasFollowed || $0.counts || isLate($0.at)) }
         if !removals.isEmpty { try await writeKeyring(.remove(removals.reduce(into: [:]) { $0[$1.device.id] = $1.device.lastLog })) }
     }
 
@@ -243,7 +277,7 @@ extension SyncEngine {
     /// and keeps it pending until it can't lose any more. A change written
     /// again after its version, named `again`, lost always gets a new vault
     /// key. A change that makes no sense any more is dropped.
-    func writeKeyring(_ change: PendingChange, again: String? = nil) async throws {
+    func writeKeyring(_ change: PendingChange, again: String? = nil, settling rivals: [Data] = []) async throws {
         guard let ring = keyring else { throw SyncError.notSetUp }
         let newKey = change.needsNewKey || again != nil ? SymmetricKey(size: .bits256) : nil
         var next: Keyring?
@@ -257,8 +291,9 @@ extension SyncEngine {
             }
         case let .remove(lastLogs):
             if let keys, ring.isCurrent(device), lastLogs.keys.contains(where: ring.isCurrent) {
-                next = try ring.child(signer: device, keys: keys, now: now, newKey: newKey) { payload, details in
-                    for (id, lastLog) in lastLogs.sorted(by: { $0.key < $1.key }) { Self.remove(id, lastLog, &payload, &details) }
+                next = try ring.child(signer: device, keys: keys, now: now, newKey: newKey) { payload, _ in
+                    for (id, lastLog) in lastLogs.sorted(by: { $0.key < $1.key }) { Self.remove(id, lastLog, &payload) }
+                    if !rivals.isEmpty { payload.settles = rivals }
                 }
             }
         case let .replace(old, lastLog, new):
@@ -267,7 +302,7 @@ extension SyncEngine {
             if ring.isCurrent(old), !ring.isCurrent(new.id), let stored = try secrets.read(Self.keyName(old)) {
                 next = try ring.child(signer: old, keys: PrivateKeys(serialized: stored), now: now, newKey: newKey) { payload, details in
                     details[new.id] = details[old]
-                    Self.remove(old, lastLog, &payload, &details)
+                    Self.remove(old, lastLog, &payload)
                     payload.devices.append(new)
                 }
             }
@@ -279,7 +314,7 @@ extension SyncEngine {
         try await write(next, for: change, again: again)
     }
 
-    private func write(_ next: Keyring, for change: PendingChange?, again: String? = nil) async throws {
+    func write(_ next: Keyring, for change: PendingChange?, again: String? = nil) async throws {
         guard let ring = keyring else { throw SyncError.notSetUp }
         // Noted first: the store may take the version and the app stop before
         // it hears of it.
@@ -306,10 +341,9 @@ extension SyncEngine {
         keyring = next.adding(readKeys: ring.sealer.keys)
     }
 
-    static func remove(_ id: String, _ lastLog: Int, _ payload: inout Keyring.Payload, _ details: inout [String: Keyring.Details]) {
+    static func remove(_ id: String, _ lastLog: Int, _ payload: inout Keyring.Payload) {
         guard let entry = payload.devices.first(where: { $0.id == id }) else { return }
         payload.devices.removeAll { $0.id == id }
         payload.removed.append(.init(id: id, keys: entry.keys, lastLog: lastLog))
-        details[id] = nil
     }
 }

@@ -128,11 +128,13 @@ extension SyncEngine {
         }
         // A new device may need logs that are gone, from a snapshot that is
         // damaged.
-        for (writer, number) in state.catchUp ?? [:] where writer != device && session.ring.isCurrent(writer) && stuck[writer] == nil {
+        // The same goes for what a removed device wrote.
+        let lastLogs = session.lastLogs, wanted = (state.catchUp ?? [:]).filter { session.ring.isCurrent($0.key) }.merging(lastLogs) { $1 }
+        for (writer, number) in wanted where writer != device && stuck[writer] == nil {
             let next = (state.applied[writer] ?? 0) + 1
             if number >= next { stuck[writer] = state.stuck[writer].flatMap { $0.number == next ? $0 : nil } ?? .init(number: next, since: now) }
         }
-        report.behind = Set(stuck.keys)
+        report.behind = Set(stuck.keys.filter(session.ring.isCurrent))
         if stuck != state.stuck { try main.change { $0.stuck = stuck } }
     }
 

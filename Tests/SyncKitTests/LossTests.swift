@@ -85,6 +85,63 @@ import Testing
         #expect(try await mac.value("person:ada", "note") == "x")
     }
 
+    /// The store loses that snapshot before it's safe.
+    @Test func startingOverWritesALostSnapshotAgain() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1], id = await mac.id
+        let backup = try await mac.backup()
+        try await mac.set("person:ada", "note", "x")
+        try await vault.settle(devices)
+        try await mac.restore(backup)
+        let old = Set(vault.store.all.keys)
+        vault.store.keepHere { !old.contains($0) }
+        try await mac.sync()
+        vault.store.keepHere()
+        for name in vault.store.names("snap") where !old.contains(name) { vault.store.all[name] = nil }
+        for _ in 0..<4 {
+            vault.clock.advance(days: 1.5)
+            try await vault.settle(devices, rounds: 1)
+        }
+        #expect(await mac.id != id)
+        try await mac.set("person:ada", "later", "y")
+        try await vault.settle(devices)
+        try await expectSame(devices)
+        #expect(try await phone.value("person:ada", "later") == "y")
+    }
+
+    /// The newest version of the list of devices is damaged, and only the
+    /// device that it added has written under it.
+    @Test func recoveringStopsAtADamagedNewestVersion() async throws {
+        let vault = TestVault(), mac = try await vault.first(), pad = try vault.device("iPad")
+        try await vault.pair(pad, via: mac)
+        try await pad.set("person:ada", "note", "x")
+        try await pad.sync()
+        let name = try #require(vault.store.names("keys").first { $0.split(separator: "/")[2] == "2" })
+        vault.store.all[name]?[2000] ^= 1
+        let fresh = try vault.device("New")
+        await #expect(throws: SyncError.keyringIncomplete) { try await fresh.engine.recover(with: vault.code, keepingEdits: false) }
+        vault.clock.advance(days: 8)
+        try await mac.sync()
+        try await fresh.engine.recover(with: vault.code, keepingEdits: false)
+        #expect(try await fresh.value("person:ada", "note") == "x")
+    }
+
+    /// The only snapshot with a removed device's edits is damaged, and the
+    /// device that wrote it stays off. The Mac has them too.
+    @Test func aRemovedDevicesEditsArriveWithoutItsRemover() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPad", "iPhone", "TV")
+        let mac = devices[0], pad = devices[1], phone = devices[2], tv = devices[3]
+        try await phone.set("person:ada", "note", "x")
+        for _ in 0..<2 { for device in [phone, mac, pad] { try await device.sync() } }
+        try await pad.engine.remove(await phone.id)
+        try await vault.settle([mac, pad])
+        for name in vault.store.names("snap") where !name.hasSuffix("index") { vault.store.all[name]?[200] ^= 1 }
+        for _ in 0..<6 {
+            vault.clock.advance(days: 1)
+            for device in [mac, tv] { try await device.sync() }
+        }
+        #expect(try await tv.value("person:ada", "note") == "x")
+    }
+
     /// One version is gone, and the store can't hand over the next.
     @Test(arguments: [true, false]) func recoveringStopsAtAVersionItCantFetch(isListed: Bool) async throws {
         let vault = TestVault()

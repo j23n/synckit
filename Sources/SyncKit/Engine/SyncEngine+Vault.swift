@@ -530,8 +530,8 @@ extension SyncEngine {
             guard let parsed = Keyring.parse(name) else { continue }
             let object: Data
             do { object = try await vault.get(name) } catch ObjectStoreError.notFound { return true }
-            guard let checked = try? Keyring.decode(object), checked.id.hex == parsed.id, checked.version == parsed.version,
-                  checked.payload.vault == vault.vault, checked.payload.app == app.id else { continue }
+            guard let checked = try? Keyring.decode(object), checked.id.hex == parsed.id else { return true }
+            guard checked.version == parsed.version, checked.payload.vault == vault.vault, checked.payload.app == app.id else { continue }
             others.append(checked)
         }
         // Signed, but against the rules, and what builds on that.

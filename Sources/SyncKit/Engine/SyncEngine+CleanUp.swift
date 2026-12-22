@@ -83,7 +83,7 @@ extension SyncEngine {
         // A device can't get past a log that this one has read. Whoever wrote
         // it answers at once, and the others after a day.
         for (reader, record) in state.seen where session.ring.isCurrent(reader) {
-            for (writer, number) in record.body.missing ?? [:] where session.ring.isCurrent(writer) && state.applied[writer] ?? 0 >= number {
+            for (writer, number) in record.body.missing ?? [:] where (session.ring.isCurrent(writer) || number <= session.lastLogs[writer] ?? 0) && state.applied[writer] ?? 0 >= number {
                 let mayWait = writer != device && now.timeIntervalSince(record.body.at) < Self.patience
                 // One that was there before didn't help.
                 if !mayWait, !state.snapshots.contains(where: { $0.covers[writer] ?? 0 >= number && $0.at > record.body.at }) { return true }

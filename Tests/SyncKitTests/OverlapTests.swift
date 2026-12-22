@@ -239,7 +239,7 @@ private final class Box<Value: Sendable>: @unchecked Sendable {
         try await mac.sync()
         let reference = try await attached
         try await mac.sync()
-        #expect(await mac.engine.localFile(of: reference) != nil)
+        #expect(mac.engine.isOnDevice(reference))
         #expect(try await mac.engine.uploadBlobs() == 1)
     }
 
@@ -251,14 +251,14 @@ private final class Box<Value: Sendable>: @unchecked Sendable {
         references.sort { $0.description < $1.description }
         try await vault.settle(devices)
         // One is cut short, and one is gone.
-        let handle = try FileHandle(forWritingTo: #require(await mac.engine.localFile(of: references[0])))
+        let handle = try FileHandle(forWritingTo: SyncEngine.blobFile(mac.folder, references[0].fileName))
         try handle.truncate(atOffset: 100)
         try handle.close()
-        try FileManager.default.removeItem(at: #require(await mac.engine.localFile(of: references[1])))
+        try FileManager.default.removeItem(at: SyncEngine.blobFile(mac.folder, references[1].fileName))
         await #expect(throws: SyncError.self) { try await mac.engine.uploadBlobs() }
         #expect(vault.store.names("blob").count == 2)
         #expect(try await mac.engine.evict(references[0]) == false)
-        for reference in references[2...] { _ = try await devices[1].engine.download(reference) }
+        for reference in references[2...] { try await devices[1].engine.download(reference) }
     }
 
     /// The phone joins another vault while it uploads to its own.
@@ -277,8 +277,8 @@ private final class Box<Value: Sendable>: @unchecked Sendable {
         try await phone.engine.uploadBlobs()
         try await vault.settle([phone, mac])
         #expect(try await phone.engine.evict(reference))
-        _ = try await mac.engine.download(reference)
-        _ = try await phone.engine.download(reference)
+        try await mac.engine.download(reference)
+        try await phone.engine.download(reference)
     }
 
     @Test func cancellingOneDownloadLeavesTheOther() async throws {
@@ -304,7 +304,7 @@ private final class Box<Value: Sendable>: @unchecked Sendable {
         let reference = try await mac.engine.attach(mac.file(1000), to: photo, as: "original")
         try await mac.engine.delete(photo)
         try await mac.restart()
-        #expect(await mac.engine.localFile(of: reference) == nil)
+        #expect(!mac.engine.isOnDevice(reference))
     }
 
     @Test func aFolderOpensOnce() async throws {

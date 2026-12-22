@@ -10,8 +10,8 @@ struct SyncState: Codable, Sendable, Equatable {
 
     /// The vault this device is in, or was in when there is no `keyring`.
     var vault: String?
-    /// The ID this copy had in the vault, when it came to a device without
-    /// that ID's keys. Its edits since are another ID's.
+    /// The ID this copy had in the vault, when that ID's keys are gone. Its
+    /// edits since are another ID's.
     var former: String?
     /// The keyring version this device follows.
     var keyring: Data?

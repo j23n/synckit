@@ -11,6 +11,7 @@ This is format 1, and it isn't final: it can still change without a migration un
 | The store: the iCloud account, or Apple | How many vaults, devices, edits and blobs there are, how big they are within a padding bucket, when they were written and by which device ID, the devices' public keys, which app they're for, which device removed which and up to which log, and when the recovery code changed. They can delete objects or hold new ones back, which stops sync or delays it. When the vault is recovered and no device is left that remembers more, they can pass off an older state as the newest. They can't read anything, and devices refuse anything they change, add, move or replay. |
 | A recording of the store and a future quantum computer | The same. The key exchange and the signatures are post-quantum, and the ciphers use 256-bit keys. |
 | The store and the recovery code | Everything |
+| The disk of a device in the vault, or a copy of the app's folder, without its Keychain | How many files there are, how big, and when they changed. The names of files hold device IDs. |
 | An unlocked device in the vault | Everything on it, and everything written while it stays in the vault. It can add and remove devices, delete entities, and claim to have read or saved what it hasn't, so that others skip it. It can't change the recovery code, so the person can always take the vault back with it. |
 | A device that was removed | What it already had, and while it still reaches the store, the objects that went up before the removal, blobs included. Once every device has seen the removal, it can't read anything new, and nothing it writes counts. It can't take the vault back either, whatever versions it writes. Until then, a device that hasn't seen the removal may pass its edits on. |
 | The pairing code, seen while it's offered | Nothing, unless they can also write to the store. Then they can try to put their device in place of the person's, or the person's device in a vault of their own. Either way the two screens show different confirmation numbers, unless the attacker guesses right, one chance in a million. |
@@ -109,6 +110,17 @@ Chunk `k`, from 1, is the object `blob/<writer>/<random>/<k>`. A blob of more th
 
 Anything the app can fetch or work out again, such as prices, caches or search indexes.
 
+## On the device
+
+A device keeps its copy in one folder, which no other device reads. So this can change without a new format version, but not without a migration.
+
+- The **local key** is 32 random bytes in the app's `SecretStore`, made before the first file. Both keys below come from it with HKDF-SHA256, without a salt.
+- The **database** has everything but the content of blobs. SQLCipher encrypts it, with the raw key for info `"j23n-sync/1/local/database"`. That includes its write-ahead log.
+- **Blobs** are files in `blobs/`, named `<writer>-<random>`, with `.part` while they come down. A file is the blob's chunks one after another. Each is sealed with AES-256-GCM under the key for info `"j23n-sync/1/local/blob/<writer>-<random>"`, authenticating its number in decimal, and stored as nonce, ciphertext and tag. So each part of a video can be read on its own, and a file that was changed, cut short or swapped is noticed.
+- The app sees decrypted content in memory, or in a file that it exports itself.
+
+Without the local key the folder can't be read. A device that finds one it can't open changes nothing and says so. That happens when the folder comes to another device, by a backup or Migration Assistant, because the key never leaves its own. The person then deletes the folder and joins again. Edits that hadn't gone out are lost with it.
+
 ## Keys
 
 No cryptography is written here. Everything comes from CryptoKit, or [swift-crypto](https://github.com/apple/swift-crypto) on Linux. How the pieces fit together is ours, and is what a reviewer should look at.
@@ -118,6 +130,7 @@ No cryptography is written here. Everything comes from CryptoKit, or [swift-cryp
 | Vault key | 32 random bytes. A new one replaces it whenever a keyring version removes a device, changes the recovery code, is signed by the recovery key, or makes a change again after a fork. Its key ID is the first 8 bytes of `HKDF-SHA256(vault key, salt: vault ID, info: "j23n-sync/1/key-id")`. | In the keyring, sealed to each device and to the recovery key. Earlier vault keys are sealed under the current one. |
 | Object key | 32 random bytes per object, for AES-256-GCM. Wrapped with AES-KW (RFC 3394) under `HKDF-SHA256(vault key, salt: vault ID, info: "j23n-sync/1/wrap")`. | In the object's header |
 | Device keys | X-Wing (ML-KEM-768 with X25519) for receiving the vault key with HPKE, and ML-DSA-65 and P-256 for signing. A signature counts only if both verify. | Signing keys in the Secure Enclave where there is one. The X-Wing seed and any software signing key in the app's `SecretStore`: the Keychain, `AfterFirstUnlockThisDeviceOnly`, not synchronized. |
+| Local key | 32 random bytes ("On the device"). | In the same `SecretStore` |
 | Recovery key | The same three kinds of key, derived from the recovery code: `HKDF-SHA256(code, salt: app ID, info: "j23n-sync/1/recovery/<part>")`, where the part is `x-wing`, `ml-dsa`, or `p256/<attempt>` with attempts from 0 until the bytes make a valid P-256 key. Each output is 32 bytes. | Nowhere. The person keeps the code. |
 | Pairing key | `HKDF-SHA256(code, salt: app ID, info: "j23n-sync/1/pair/<purpose>")` | Nowhere. The code lives ten minutes. |
 
@@ -302,7 +315,7 @@ A device's database went back when the store shows a log, read marker or snapsho
 3. It merges in the entities that had edits after `lastLog`, and sends them as its own.
 4. For 60 days, on each sync, it looks for logs of its old ID that don't count, reads the edits it no longer has from them, and sends those as its own. The store may show them late.
 
-A folder that comes to another device without the old one's keys, by a backup or Migration Assistant, keeps its entities. When that device joins the same vault again, it keeps the edits that hadn't gone out.
+When the folder goes back to before the device took a new ID, the old ID's keys are gone. Then it keeps its entities but isn't in the vault. When it joins the same vault again, it keeps the edits that hadn't gone out.
 
 ## Adding a device
 

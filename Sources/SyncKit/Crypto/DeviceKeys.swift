@@ -1,8 +1,10 @@
 import Crypto
 import Foundation
 
-/// Holds this device's secrets. In the app that is the Keychain, set so that
-/// nothing leaves the device or ends up in a backup.
+/// Holds this device's secrets: its keys in the vault, and the key to its own
+/// copy. In the app that is the Keychain, set so that nothing leaves the device
+/// or ends up in a backup. ``read(_:)`` returns `nil` only for a secret that
+/// isn't there, and throws while the Keychain is locked.
 public protocol SecretStore: Sendable {
     func read(_ name: String) throws -> Data?
     func write(_ name: String, _ data: Data) throws

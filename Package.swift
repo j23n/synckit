@@ -19,12 +19,15 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/apple/swift-crypto.git", from: "5.4.0"),
         .package(url: "https://github.com/automerge/automerge-swift.git", exact: "0.7.2"),
+        .package(url: "https://github.com/sqlcipher/SQLCipher.swift.git", from: "4.22.0"),
     ],
     targets: [
         .target(
             name: "SyncKit",
             dependencies: [
-                "CZlib", "CSQLite",
+                "CZlib",
+                .target(name: "CSQLCipher", condition: .when(platforms: [.linux])),
+                .product(name: "SQLCipher", package: "SQLCipher.swift", condition: .when(platforms: [.iOS, .macOS])),
                 .product(name: "Crypto", package: "swift-crypto"),
                 .product(name: "Automerge", package: "automerge-swift"),
             ],
@@ -33,9 +36,10 @@ let package = Package(
         // zlib, which compresses what SyncKit seals: the system's on Apple
         // platforms, Ubuntu's zlib1g-dev on Linux.
         .systemLibrary(name: "CZlib", providers: [.apt(["zlib1g-dev"])]),
-        // SQLite, which holds each device's own copy: the system's on Apple
-        // platforms, Ubuntu's libsqlite3-dev on Linux.
-        .systemLibrary(name: "CSQLite", providers: [.apt(["libsqlite3-dev"])]),
+        // SQLCipher, the encrypted SQLite that holds each device's own copy:
+        // its own package on Apple platforms, Ubuntu's libsqlcipher-dev on
+        // Linux.
+        .systemLibrary(name: "CSQLCipher", providers: [.apt(["libsqlcipher-dev"])]),
         .testTarget(name: "SyncKitTests", dependencies: ["SyncKit"]),
     ]
 )

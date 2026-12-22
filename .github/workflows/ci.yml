@@ -22,7 +22,7 @@ jobs:
     with:
       name: Linux · swift build and test
       # Automerge's Rust core is built once and kept (tools/automerge-linux).
-      apt-packages: zlib1g-dev libsqlite3-dev
+      apt-packages: zlib1g-dev libsqlcipher-dev
       cache-path: .deps
       cache-key: automerge-swift-0.7.2
       run: tools/automerge-linux/setup.sh && swift build --build-tests && SYNCKIT_CHAOS=60 swift test

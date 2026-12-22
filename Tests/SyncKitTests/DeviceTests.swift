@@ -90,7 +90,7 @@ import Testing
         #expect(try await mac.value("person:grace", "name") == "Grace")
         #expect(try await mac.value("person:ada", "name") == "Ada")
         let avatar = try #require(try await mac.engine.blobs(of: entityID("person:grace"))["avatar"])
-        #expect(try Data(contentsOf: await mac.engine.download(avatar)) == content(400, seed: 1))
+        #expect(try await mac.blob(avatar) == content(400, seed: 1))
         #expect(await phone.engine.devices().count == 2)
     }
 
@@ -334,8 +334,8 @@ import Testing
         #expect(await mac.engine.devices().map(\.name).sorted() == ["Mac", "iPhone"])
         // It got the blob back too, from the store.
         let original = try #require(try await phone.engine.blobs(of: photo)["original"])
-        #expect(try Data(contentsOf: await phone.engine.download(original)).count == 700)
-        #expect(phone.secrets.names.count == 1)
+        #expect(try await phone.blob(original).count == 700)
+        #expect(phone.secrets.deviceKeys.count == 1)
     }
 
     /// The store didn't show what the device had sent, so it used a log
@@ -420,11 +420,13 @@ import Testing
         #expect(try await mac.sync().rejected.isEmpty)
     }
 
-    /// The folder came to another device without the keys.
-    @Test func aCopyWithoutKeysJoinsAsANewDevice() async throws {
+    /// The folder went back to before this device took another ID, whose keys
+    /// are gone.
+    @Test func aCopyWithoutItsIDsKeysJoinsAsANewDevice() async throws {
         let vault = TestVault()
         let mac = try await vault.first()
         let other = try vault.device("Copy")
+        try other.secrets.write(LocalKey.name, #require(try mac.secrets.read(LocalKey.name)))
         try await other.restore(mac.backup())
         #expect(await other.engine.phase == .off)
         #expect(try await other.value("person:ada", "name") == "Ada")
@@ -447,7 +449,7 @@ import Testing
         try await fresh.engine.recover(with: vault.code, keepingEdits: false)
         try await expectSame([fresh, devices[1]])
         let avatar = try #require(try await fresh.engine.blobs(of: entityID("person:ada"))["avatar"])
-        #expect(try Data(contentsOf: await fresh.engine.download(avatar)).count == 900)
+        #expect(try await fresh.blob(avatar).count == 900)
         // Recovering means the other devices are lost: they're removed.
         #expect(await fresh.engine.devices().map(\.name) == ["New"])
         for device in devices { await #expect(throws: SyncError.removed) { try await device.sync() } }
@@ -495,7 +497,7 @@ import Testing
         await #expect(throws: SyncError.wrongCode) { try await mac.engine.changeRecoveryCode(from: RecoveryCode(), to: new) }
         try await mac.engine.changeRecoveryCode(from: vault.code, to: new)
         try await vault.settle(devices)
-        #expect(mac.secrets.names.count == 1)
+        #expect(mac.secrets.deviceKeys.count == 1)
         let fresh = try vault.device("New")
         await #expect(throws: SyncError.wrongCode) { try await fresh.engine.recover(with: vault.code, keepingEdits: false) }
         try await fresh.engine.recover(with: new, keeping: [await mac.id], keepingEdits: false)
@@ -615,15 +617,15 @@ import Testing
         #expect(vault.store.names("blob").count == (reference.chunks > 1 ? reference.chunks + 1 : 1))
         let full = vault.store.all.filter { $0.key.hasPrefix("blob/") }.values.map(\.count).max() ?? 0
         #expect(full <= 4 * 1024 * 1024 + 80)
-        #expect(try Data(contentsOf: await devices[1].engine.download(reference)) == content(size, seed: 1))
+        #expect(try await devices[1].blob(reference) == content(size, seed: 1))
         // The other device could still delete it, until this one knows that it
         // read who refers to it.
         #expect(try await devices[0].engine.evict(reference) == false)
         try await vault.settle(devices)
         #expect(try await devices[0].engine.evict(reference))
-        #expect(await devices[0].engine.localFile(of: reference) == nil)
+        #expect(!devices[0].engine.isOnDevice(reference))
         #expect(try await devices[0].engine.blobsElsewhere() == [reference])
-        #expect(try Data(contentsOf: await devices[0].engine.download(reference)) == content(size, seed: 1))
+        #expect(try await devices[0].blob(reference) == content(size, seed: 1))
     }
 
     @Test func transfersGoOnWhereTheyStopped() async throws {
@@ -641,7 +643,7 @@ import Testing
         await #expect(throws: SyncError.notUploadedYet(reference)) { try await devices[1].engine.download(reference) }
         try await devices[1].restart()
         #expect(try await devices[0].engine.uploadBlobs() == 1)
-        #expect(try Data(contentsOf: await devices[1].engine.download(reference)) == content(size, seed: 1))
+        #expect(try await devices[1].blob(reference) == content(size, seed: 1))
     }
 
     /// A power cut can leave a partial file of the right length whose bytes
@@ -653,13 +655,16 @@ import Testing
         try await devices[0].sync()
         try await devices[0].engine.uploadBlobs()
         try await phone.sync()
-        var part = Data(count: size)
-        let intact = min(good * BlobReference.chunkSize, size)
-        part.replaceSubrange(0..<intact, with: whole[0..<intact])
-        try part.write(to: SyncEngine.blobFile(phone.folder, reference.fileName + ".part"))
+        let file = BlobFile(url: SyncEngine.blobFile(phone.folder, reference.fileName + ".part"), key: await phone.engine.main.key.blob(reference.fileName))
+        var part = Data()
+        for number in 1...3 {
+            let sealed = try file.seal(whole.dropFirst((number - 1) * BlobReference.chunkSize).prefix(BlobReference.chunkSize), number: number)
+            part += number <= good ? sealed : Data(count: sealed.count)
+        }
+        try part.write(to: file.url)
         let fetched = Set((0..<good).map { reference.objectName($0 + 1).replacingOccurrences(of: "blob/", with: "") })
         vault.store.hide { name in fetched.contains { name.hasSuffix($0) } }
-        #expect(try Data(contentsOf: await phone.engine.download(reference)) == whole)
+        #expect(try await phone.blob(reference) == whole)
     }
 
     /// Whoever holds an old vault key can seal an object, but not make it
@@ -679,7 +684,7 @@ import Testing
             await #expect(throws: SyncError.damaged(name)) { try await devices[1].engine.download(reference) }
             vault.store.all[stored] = good
         }
-        #expect(try Data(contentsOf: await devices[1].engine.download(reference)) == content(size, seed: 1))
+        #expect(try await devices[1].blob(reference) == content(size, seed: 1))
     }
 
     @Test func aBlobGoesOnceNothingRefersToItAnywhere() async throws {
@@ -699,7 +704,7 @@ import Testing
         }
         #expect(vault.store.names("blob").count == 1)
         #expect(try await devices[0].engine.blobs(of: album) == ["cover": reference])
-        _ = try await devices[1].engine.download(reference)
+        try await devices[1].engine.download(reference)
         // Two covers at once: both stay until someone settles it.
         _ = try await devices[0].engine.attach(devices[0].file(100, seed: 2), to: album, as: "cover")
         _ = try await devices[1].engine.attach(devices[1].file(100, seed: 3), to: album, as: "cover")
@@ -728,7 +733,7 @@ import Testing
         try await mac.sync()
         try await mac.engine.uploadBlobs()
         try await vault.settle(devices)
-        _ = try await phone.engine.download(reference)
+        try await phone.engine.download(reference)
         try await mac.set(album.description, "blob.cover", nil)
         try await mac.sync()
         try await phone.sync()
@@ -737,19 +742,19 @@ import Testing
         try await pad.sync()
         try await mac.sync()
         #expect(vault.store.names("blob").isEmpty)
-        #expect(await mac.engine.localFile(of: reference) == nil)
+        #expect(!mac.engine.isOnDevice(reference))
         for _ in 0..<4 {
             for device in devices {
                 try await device.sync()
                 try await device.engine.uploadBlobs()
             }
-            #expect(await phone.engine.localFile(of: reference) != nil || vault.store.names("blob").count == reference.objectNames.count)
+            #expect(phone.engine.isOnDevice(reference) || vault.store.names("blob").count == reference.objectNames.count)
             _ = try await phone.engine.evict(reference)
         }
         #expect(vault.store.names("blob").count == reference.objectNames.count)
-        #expect(try Data(contentsOf: await mac.engine.download(reference)) == content(size, seed: 1))
-        #expect(await phone.engine.localFile(of: reference) == nil)
-        #expect(try Data(contentsOf: await phone.engine.download(reference)) == content(size, seed: 1))
+        #expect(try await mac.blob(reference) == content(size, seed: 1))
+        #expect(!phone.engine.isOnDevice(reference))
+        #expect(try await phone.blob(reference) == content(size, seed: 1))
     }
 
     /// The same when the iPhone's database goes back afterwards, so that it
@@ -761,7 +766,7 @@ import Testing
         try await mac.sync()
         try await mac.engine.uploadBlobs()
         try await vault.settle(devices)
-        _ = try await phone.engine.download(reference)
+        try await phone.engine.download(reference)
         try await mac.set(album.description, "blob.cover", nil)
         try await mac.sync()
         try await phone.sync()
@@ -779,7 +784,7 @@ import Testing
             }
         }
         try await expectSame(devices)
-        #expect(try Data(contentsOf: await mac.engine.download(reference)) == content(100, seed: 1))
+        #expect(try await mac.blob(reference) == content(100, seed: 1))
     }
 
     /// A blob that only a removed device's uncounted logs refer to.

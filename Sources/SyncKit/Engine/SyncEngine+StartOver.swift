@@ -92,7 +92,7 @@ extension SyncEngine {
     func freshReplica(_ id: String) throws -> Replica {
         let url = folder.appendingPathComponent("rebuild.sqlite")
         Replica.remove(at: url)
-        let fresh = try Replica(url: url)
+        let fresh = try Replica(url: url) { _ in main.key }
         try fresh.change { $0.device = id }
         return fresh
     }

@@ -7,11 +7,13 @@ import Foundation
 /// up an edit.
 extension SyncEngine {
     static func blobFile(_ folder: URL, _ name: String) -> URL { folder.appendingPathComponent("blobs/" + name) }
-    private func file(_ reference: BlobReference) -> URL { Self.blobFile(folder, reference.fileName) }
+    /// The blob's file, or the part of it that has come down.
+    private nonisolated func file(_ name: String, isPart: Bool = false) -> BlobFile {
+        BlobFile(url: Self.blobFile(folder, isPart ? name + ".part" : name), key: main.key.blob(name))
+    }
 
     func removeFile(of reference: BlobReference) {
-        try? FileManager.default.removeItem(at: file(reference))
-        try? FileManager.default.removeItem(at: Self.blobFile(folder, reference.fileName + ".part"))
+        for isPart in [false, true] { try? FileManager.default.removeItem(at: file(reference.fileName, isPart: isPart).url) }
     }
 
     /// Deletes files of blobs that nothing here knows, left by a stop.
@@ -26,19 +28,17 @@ extension SyncEngine {
 
     // MARK: Adding and finding
 
-    /// Copies a file into SyncKit's folder and makes the entity's field
+    /// Copies a file into SyncKit's folder, encrypted, and makes the entity's field
     /// `blob.<name>` refer to it, in place of what it referred to. Call
     /// ``uploadBlobs()`` to send it.
     @discardableResult
     public nonisolated func attach(_ source: URL, to id: EntityID, as name: String) async throws -> BlobReference {
         let random = UUID().uuidString.lowercased(), writer = await beginAttaching(random)
-        let copy = Self.blobFile(folder, "\(writer)-\(random)")
+        let copy = file("\(writer)-\(random)")
         do {
-            try FileManager.default.copyItem(at: source.resolvingSymlinksInPath(), to: copy)
-            let (hashes, size) = try Self.readHashes(copy)
+            let (hashes, size) = try copy.write(contentsOf: source)
             // The database survives a power cut, so its files must too.
-            try syncToDisk(copy)
-            try syncToDisk(copy.deletingLastPathComponent())
+            try syncToDisk(copy.url.deletingLastPathComponent())
             let reference = BlobReference(writer: writer, random: random, size: size, chunkHashes: hashes)
             try await refer(id, name, to: reference, hashes: hashes.reduce(Data(), +))
             return reference
@@ -55,19 +55,7 @@ extension SyncEngine {
 
     private func stopAttaching(_ writer: String, _ random: String) {
         attaching.remove("\(writer)-\(random)")
-        try? FileManager.default.removeItem(at: Self.blobFile(folder, "\(writer)-\(random)"))
-    }
-
-    /// The hash of each chunk of a file, and its size.
-    private static func readHashes(_ file: URL) throws -> (hashes: [Data], size: Int) {
-        let handle = try FileHandle(forReadingFrom: file)
-        defer { try? handle.close() }
-        var hashes: [Data] = [], size = 0
-        while let chunk = try handle.read(upToCount: BlobReference.chunkSize), !chunk.isEmpty {
-            hashes.append(Data(SHA256.hash(data: chunk)))
-            size += chunk.count
-        }
-        return (hashes.isEmpty ? [Data(SHA256.hash(data: Data()))] : hashes, size)
+        try? FileManager.default.removeItem(at: file("\(writer)-\(random)").url)
     }
 
     private func refer(_ id: EntityID, _ name: String, to reference: BlobReference, hashes: Data) throws {
@@ -96,15 +84,57 @@ extension SyncEngine {
         } ?? [:]
     }
 
-    /// The blob's content on this device, if it's here. Don't change the file.
-    public func localFile(of reference: BlobReference) -> URL? {
-        let url = file(reference)
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    /// Whether the blob's content is on this device.
+    public nonisolated func isOnDevice(_ reference: BlobReference) -> Bool {
+        FileManager.default.fileExists(atPath: file(reference.fileName).url.path)
+    }
+
+    /// The blob's content on this device, or the part of it in `range`, such
+    /// as what a video player asks for. Throws
+    /// ``SyncError/notDownloaded(_:)`` when it isn't here, and
+    /// ``SyncError/contentLost(_:)`` when the file is damaged.
+    public nonisolated func read(_ reference: BlobReference, in range: Range<Int>? = nil) async throws -> Data {
+        let range = (range ?? 0..<reference.size).clamped(to: 0..<reference.size)
+        var result = Data(capacity: range.count)
+        try eachChunk(of: reference, in: range) { result += $0 }
+        return result
+    }
+
+    /// Writes the blob's content to a new file that others can read, such as
+    /// one to share. It isn't encrypted, so delete it soon. Throws as
+    /// ``read(_:in:)`` does.
+    public nonisolated func export(_ reference: BlobReference, to url: URL) async throws {
+        guard isOnDevice(reference) else { throw SyncError.notDownloaded(reference) }
+        try Data().write(to: url, options: .withoutOverwriting)
+        do {
+            let handle = try FileHandle(forWritingTo: url)
+            defer { try? handle.close() }
+            try eachChunk(of: reference, in: 0..<reference.size) { try handle.write(contentsOf: $0) }
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            throw error
+        }
+    }
+
+    /// Passes the content in `range` to `body`, a chunk or less at a time.
+    private nonisolated func eachChunk(of reference: BlobReference, in range: Range<Int>, _ body: (Data) throws -> Void) throws {
+        guard isOnDevice(reference) else { throw SyncError.notDownloaded(reference) }
+        let file = file(reference.fileName), handle = try FileHandle(forReadingFrom: file.url), size = BlobReference.chunkSize
+        defer { try? handle.close() }
+        for number in stride(from: range.lowerBound / size + 1, through: (range.upperBound + size - 1) / size, by: 1) where !range.isEmpty {
+            try Task.checkCancellation()
+            let start = (number - 1) * size
+            guard let content = file.chunk(number, from: handle), content.count == min(size, reference.size - start) else {
+                throw SyncError.contentLost(reference)
+            }
+            let part = range.clamped(to: start..<start + content.count)
+            try body(content.dropFirst(part.lowerBound - start).prefix(part.count))
+        }
     }
 
     /// The blobs that some entity refers to and that aren't on this device.
     public func blobsElsewhere() throws -> [BlobReference] {
-        try main.referencedBlobs().compactMap { BlobReference($0) }.filter { localFile(of: $0) == nil }
+        try main.referencedBlobs().compactMap { BlobReference($0) }.filter { !isOnDevice($0) }
     }
 
     /// The blobs that haven't all gone up.
@@ -125,7 +155,7 @@ extension SyncEngine {
             guard let marker = state.seen[other]?.body else { return false }
             return marker.keyring == session.ring.id && marker.applied[device] ?? 0 >= log
         }) else { return false }
-        try? FileManager.default.removeItem(at: file(reference))
+        try? FileManager.default.removeItem(at: file(reference.fileName).url)
         return true
     }
 
@@ -164,7 +194,7 @@ extension SyncEngine {
     private func upload(_ reference: BlobReference) async throws -> Bool {
         let blob = reference.description, vault = state.vault
         var hashes = try main.upload(blob)?.hashes ?? Data()
-        if hashes.count != reference.chunks * 32 { hashes = try await Self.hashes(of: reference, in: file(reference)) }
+        if hashes.count != reference.chunks * 32 { hashes = try await Self.hashes(of: reference, in: file(reference.fileName)) }
         var inStore: Set<String> = []
         func next() throws -> Int? {
             guard state.vault == vault, try main.isReferenced(blob) else { return nil }
@@ -185,7 +215,7 @@ extension SyncEngine {
             try Task.checkCancellation()
             let name = reference.objectName(expected)
             if !inStore.contains(name) {
-                let content = try await expected == 0 ? hashes : Self.chunk(expected, of: reference, in: file(reference), hashes)
+                let content = try await expected == 0 ? hashes : Self.chunk(expected, of: reference, in: file(reference.fileName), hashes)
                 guard let session = uploadSession, try next() == expected else { return false }
                 // Sent just before the app stopped, if it exists.
                 do { try await session.objects.create(name, session.ring.sealer.seal(content, name: name)) } catch ObjectStoreError.alreadyExists {}
@@ -201,38 +231,35 @@ extension SyncEngine {
 
     /// Reads a chunk, away from the actor, and checks that it's what the
     /// reference says.
-    private nonisolated static func chunk(_ number: Int, of reference: BlobReference, in file: URL, _ hashes: Data) async throws -> Data {
-        var content: Data?
-        if let handle = try? FileHandle(forReadingFrom: file) {
-            defer { try? handle.close() }
-            try? handle.seek(toOffset: UInt64((number - 1) * BlobReference.chunkSize))
-            content = reference.size == 0 ? Data() : try? handle.read(upToCount: BlobReference.chunkSize)
-        }
-        guard let content, Data(SHA256.hash(data: content)) == hashes.dropFirst((number - 1) * 32).prefix(32) else { throw SyncError.contentLost(reference) }
+    private nonisolated static func chunk(_ number: Int, of reference: BlobReference, in file: BlobFile, _ hashes: Data) async throws -> Data {
+        let handle = try? FileHandle(forReadingFrom: file.url)
+        defer { try? handle?.close() }
+        guard let handle, let content = file.chunk(number, from: handle), Data(SHA256.hash(data: content)) == hashes.dropFirst((number - 1) * 32).prefix(32) else { throw SyncError.contentLost(reference) }
         return content
     }
 
-    private nonisolated static func hashes(of reference: BlobReference, in file: URL) async throws -> Data {
-        guard let hashes = try? readHashes(file).hashes, BlobReference.hash(hashes) == reference.hash else { throw SyncError.contentLost(reference) }
+    private nonisolated static func hashes(of reference: BlobReference, in file: BlobFile) async throws -> Data {
+        guard let hashes = file.hashes(chunks: reference.chunks), BlobReference.hash(hashes) == reference.hash else { throw SyncError.contentLost(reference) }
         return hashes.reduce(Data(), +)
     }
 
-    /// The blob's content, fetched from the store if it isn't here, and
-    /// checked against the reference. Goes on where it stopped. Two calls for
-    /// one blob share the work, which stops when both are cancelled.
+    /// Fetches the blob's content from the store if it isn't here, and checks
+    /// it against the reference. ``read(_:in:)`` then has it. Goes on where it
+    /// stopped. Two calls for one blob share the work, which stops when both
+    /// are cancelled.
     ///
     /// Throws ``SyncError/notUploadedYet(_:)`` while the device that added it
     /// hasn't sent all of it.
-    public func download(_ reference: BlobReference) async throws -> URL {
+    public func download(_ reference: BlobReference) async throws {
         while let old = downloads[reference], old.isCancelled {
             _ = try? await old.task.value
             if downloads[reference]?.id == old.id { downloads[reference] = nil }
         }
-        if let local = localFile(of: reference) { return local }
+        if isOnDevice(reference) { return }
         let download = downloads[reference] ?? Download(task: Task { try await fetch(reference) })
         downloads[reference, default: download].waiting += 1
         defer { leave(reference, download.id, isDone: true) }
-        return try await withTaskCancellationHandler { try await download.task.value } onCancel: { Task { await leave(reference, download.id, isDone: false) } }
+        try await withTaskCancellationHandler { try await download.task.value } onCancel: { Task { await leave(reference, download.id, isDone: false) } }
     }
 
     private func leave(_ reference: BlobReference, _ id: UUID, isDone: Bool) {
@@ -246,7 +273,7 @@ extension SyncEngine {
         downloads[reference] = download
     }
 
-    private func fetch(_ reference: BlobReference) async throws -> URL {
+    private func fetch(_ reference: BlobReference) async throws {
         guard let session else { throw SyncError.notSetUp }
         func get(_ number: Int) async throws -> Data {
             let name = reference.objectName(number)
@@ -261,19 +288,19 @@ extension SyncEngine {
             hashes = stride(from: 0, to: list.count, by: 32).map { Data(list.dropFirst($0).prefix(32)) }
             guard BlobReference.hash(hashes ?? []) == reference.hash else { throw SyncError.damaged(reference.objectName(0)) }
         }
-        let part = Self.blobFile(folder, reference.fileName + ".part")
-        if !FileManager.default.fileExists(atPath: part.path) { try Data().write(to: part) }
-        let handle = try FileHandle(forUpdating: part)
+        let part = file(reference.fileName, isPart: true)
+        if !FileManager.default.fileExists(atPath: part.url.path) { try Data().write(to: part.url) }
+        let handle = try FileHandle(forUpdating: part.url)
         defer { try? handle.close() }
         // Only checked chunks are written, but a power cut may have damaged
         // them or cut them short. So what's there is checked again.
         var next = 1
-        while let hashes, next <= reference.chunks, let chunk = try handle.read(upToCount: BlobReference.chunkSize),
+        while let hashes, next <= reference.chunks, let chunk = part.chunk(next, from: handle),
               Data(SHA256.hash(data: chunk)) == hashes[next - 1] {
             try Task.checkCancellation()
             next += 1
         }
-        try handle.truncate(atOffset: UInt64(min((next - 1) * BlobReference.chunkSize, reference.size)))
+        if next <= reference.chunks { try handle.truncate(atOffset: BlobFile.offset(of: next)) }
         while next <= reference.chunks {
             try Task.checkCancellation()
             let content = try await get(next)
@@ -282,18 +309,16 @@ extension SyncEngine {
                   content.count == (next < reference.chunks ? BlobReference.chunkSize : reference.size - (next - 1) * BlobReference.chunkSize) else {
                 throw SyncError.damaged(reference.objectName(next))
             }
-            try handle.write(contentsOf: content)
+            try handle.write(contentsOf: part.seal(content, number: next))
             next += 1
         }
         try handle.synchronize()
         // Nothing may refer to it any more by now.
         guard try main.isReferenced(reference.description) else {
-            try? FileManager.default.removeItem(at: part)
+            try? FileManager.default.removeItem(at: part.url)
             throw SyncError.notUploadedYet(reference)
         }
-        let url = file(reference)
-        try FileManager.default.moveItem(at: part, to: url)
-        return url
+        try FileManager.default.moveItem(at: part.url, to: file(reference.fileName).url)
     }
 
     // MARK: Collecting
@@ -309,7 +334,7 @@ extension SyncEngine {
                 if try !main.isReferenced(blob) {
                     removeFile(of: reference)
                     try main.forgetDropped(blob)
-                } else if localFile(of: reference) != nil {
+                } else if isOnDevice(reference) {
                     try main.addUpload(blob)
                 }
             }
@@ -340,7 +365,7 @@ extension SyncEngine {
             // Before the store is asked: what's there then stays there.
             let isLast = noted.map { isSettled($0, session) } ?? false
             var isMissing = false
-            if try main.isReferenced(blob), try !main.isUploading(blob), localFile(of: reference) != nil {
+            if try main.isReferenced(blob), try !main.isUploading(blob), isOnDevice(reference) {
                 let first = reference.objectName(1)
                 let stored = Set(try await session.objects.list(String(first.dropLast())))
                 isMissing = !stored.isSuperset(of: reference.objectNames)

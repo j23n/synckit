@@ -75,7 +75,7 @@ import Testing
         try await vault.settle(devices)
         try await old.engine.uploadBlobs()
         try await vault.settle(devices)
-        _ = try await mac.engine.download(reference)
+        try await mac.engine.download(reference)
     }
 
     /// A removal stops anywhere, and then the Mac is lost too.

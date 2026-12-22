@@ -34,12 +34,21 @@ public enum SyncError: Error, Equatable, Sendable {
     case tooLarge(EntityID)
     /// Another engine, perhaps in another process, has the folder open.
     case inUse
+    /// The folder can't be read: its key isn't in the ``SecretStore``, or
+    /// isn't the right one. That's so when the folder came from another
+    /// device, because the key never leaves its own. Edits that hadn't gone
+    /// out are only in there, so tell the person before you delete the folder.
+    /// Then this device can join the vault as a new one.
+    case unreadableCopy
     /// This device doesn't have the content of a blob that hasn't gone up, or
-    /// its file was changed. Attach the file again.
+    /// its file was changed. Attach the file again, or if it has gone up, evict
+    /// it and download it again.
     case contentLost(BlobReference)
     /// The blob isn't in the store yet: the device that added it is still
     /// uploading it, or the store doesn't show it yet.
     case notUploadedYet(BlobReference)
+    /// The blob's content isn't on this device: download it first.
+    case notDownloaded(BlobReference)
 }
 
 /// Seals each object with its own AES-256 key, wrapped with AES-KW under a

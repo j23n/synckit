@@ -66,7 +66,7 @@ extension SyncEngine {
     /// Puts the blobs whose content is here in line to go up. Call inside a
     /// change.
     func upload(where isWanted: (BlobReference) -> Bool) throws {
-        for reference in try main.referencedBlobs().compactMap({ BlobReference($0) }) where isWanted(reference) && localFile(of: reference) != nil {
+        for reference in try main.referencedBlobs().compactMap({ BlobReference($0) }) where isWanted(reference) && isOnDevice(reference) {
             try main.addUpload(reference.description)
         }
     }

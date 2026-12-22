@@ -196,6 +196,7 @@ public actor SyncEngine {
                 }
             }
         }
+        try Self.freeWhatIsGone(main, in: folder)
         Self.sweepBlobs(folder: folder, main, besides: [])
     }
 

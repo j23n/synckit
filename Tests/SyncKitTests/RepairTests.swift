@@ -467,6 +467,50 @@ private func names(_ device: TestDevice) async -> Set<String> { Set(await device
         try await expectSame(devices)
     }
 
+    /// A newer app writes an entity whose ID this one can't read. This one
+    /// waits for its own update, and no snapshot covers what it skipped.
+    @Test func anOlderAppLosesNothingItCantRead() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1], id = await phone.id
+        let ring = try #require(await phone.engine.keyring), keys = try #require(await phone.engine.keys), number = (await phone.engine.state.applied[id] ?? 0) + 1
+        let document = Document()
+        try document.put(obj: .ROOT, key: "name", value: .String("Important"))
+        let body = LogBody(after: [:], operations: [Operation(entity: "person:New", changes: try document.encodeChangesSince(heads: []), heads: document.heads().raw())])
+        let name = "log/\(id)/\(number)/\(UUID().uuidString.lowercased())"
+        try await VaultStore(base: vault.store, vault: ring.vault).create(name, SyncEngine.seal(Wire.compress(Wire.encode(body)), name: name, keys, ring))
+        #expect(try await mac.sync().rejected == [name])
+        try await mac.engine.writeSnapshot()
+        try await mac.sync()
+        #expect(await mac.engine.state.newestSnapshot?.covers[id] ?? 0 < number)
+        #expect(vault.store.names("log").contains { $0.hasSuffix(name.dropFirst(4)) })
+    }
+
+    /// Made again with just what it held.
+    @Test func anEntityMadeAgainAsItWasIsBack() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone")
+        try await devices[0].engine.delete(entityID("person:ada"))
+        try await vault.settle(devices)
+        #expect(try await devices[1].value("person:ada", "name") == nil)
+        try await devices[0].engine.edit(entityID("person:ada")) { _ in }
+        #expect(try await devices[0].value("person:ada", "name") == "Ada")
+        try await vault.settle(devices)
+        #expect(try await devices[1].value("person:ada", "name") == "Ada")
+        try await expectSame(devices)
+    }
+
+    /// An undo without a vault finds the file again until the app restarts.
+    @Test func aFileOutlivesAnUndoWithoutAVault() async throws {
+        let vault = TestVault(), mac = try vault.device("Mac"), album = entityID("album:a")
+        let reference = try await mac.engine.attach(mac.file(1000), to: album, as: "p")
+        try await mac.engine.edit(album) { try $0.delete(obj: .ROOT, key: "blob.p") }
+        #expect(mac.engine.isOnDevice(reference))
+        try await mac.engine.edit(album) { try $0.put(obj: .ROOT, key: "blob.p", value: .String(reference.description)) }
+        try await mac.restart()
+        #expect(mac.engine.isOnDevice(reference))
+        try await mac.engine.edit(album) { try $0.delete(obj: .ROOT, key: "blob.p") }
+        try await mac.restart()
+        #expect(!mac.engine.isOnDevice(reference))
+    }
+
     @Test func everyDeviceKnowsHowOldTheCodeIs() async throws {
         let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone")
         vault.clock.advance(days: 5)

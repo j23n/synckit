@@ -70,7 +70,6 @@ extension SyncEngine {
             try main.addUpload(reference.description, hashes: hashes)
         }
         attaching.remove(reference.fileName)
-        try freeWhatIsGone()
     }
 
     /// The blobs an entity refers to, by name. To drop one, delete the field

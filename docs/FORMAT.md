@@ -65,7 +65,7 @@ A deleted entity gets a **tombstone**, `{heads, at, device}`, where `heads` are 
 
 - The entity is dead while its tombstones together hold every one of the document's current heads.
 - An edit made on another device without knowing about the deletion adds a head that no tombstone holds, so the entity comes back. The sync report lists it as revived. It can be deleted again.
-- An entity with a random name is never edited while it's dead. Bringing it back makes a copy under a new ID, because another device may have erased the original. An entity with a natural key can be made again under the same ID; its document goes on.
+- An entity with a random name is never edited while it's dead. Bringing it back makes a copy under a new ID, because another device may have erased the original. An entity with a natural key can be made again under the same ID; its document goes on. When it's made again with just what it held, the device still adds a change, because only a new head brings it back.
 
 ### Erasing
 
@@ -107,7 +107,7 @@ Chunk `k`, from 1, is the object `blob/<writer>/<random>/<k>`. A blob of more th
 
 **Collecting.** When nothing on a device refers to a blob any more, the device notes it as dropped, with how far it had read. Once that is settled in the sense of "Erasing", it deletes the blob's objects. Snapshots list dropped blobs, so that a device that starts from one deletes them too if the others stop.
 
-**Referring to a dropped blob again**, as an undo does, works while some device still has the blob's file. Another device may delete the objects before it knows. So each device that had noted the blob as dropped watches it until every device has read the new reference, settled as above. When it has the file and objects are missing, it uploads the blob again. Until then it doesn't drop its own copy. Once the deletion was settled, the files are gone too, and the reference leads nowhere.
+**Referring to a dropped blob again**, as an undo does, works while some device still has the blob's file. Another device may delete the objects before it knows. So each device that had noted the blob as dropped watches it until every device has read the new reference, settled as above. When it has the file and objects are missing, it uploads the blob again. Until then it doesn't drop its own copy. Without a vault, dropped blobs go when the app starts again. Once the deletion was settled, the files are gone too, and the reference leads nowhere.
 
 ### What doesn't sync
 
@@ -290,7 +290,7 @@ Ack           { version, id }
 ```
 
 - `after` is how far the writer had read every other device's log when it wrote this one. A reader applies log `n` of a device after its log `n − 1`, and after it has read every other current device's log as far as `after` says, and a removed one's up to `lastLog`.
-- `changes` are the bytes of Automerge's `encodeChangesSince`, and `heads` the document's heads with them. A reader that doesn't have those heads afterwards misses something the changes build on. It doesn't apply that log and tries the snapshots. That may be a log that doesn't count, such as one of a removed device past its `lastLog`. Then the reader waits: the writer sends everything again, and a snapshot, once it sees the same keyring ("Surplus"). A reader never says that it has read a log that it couldn't apply whole. The one exception is a log of a device that it's about to remove: it leaves out what builds on logs that don't count, so that the rest of that log isn't lost.
+- `changes` are the bytes of Automerge's `encodeChangesSince`, and `heads` the document's heads with them. A reader that doesn't have those heads afterwards misses something the changes build on. It doesn't apply that log and tries the snapshots. That may be a log that doesn't count, such as one of a removed device past its `lastLog`. Then the reader waits: the writer sends everything again, and a snapshot, once it sees the same keyring ("Surplus"). A reader never says that it has read a log that it couldn't apply whole, or a snapshot, also when an entity's ID isn't one it can read. The one exception is a log of a device that it's about to remove: it leaves out what builds on logs that don't count, so that the rest of that log isn't lost.
 - A snapshot's parts are about 4 MB each, before compression. They go up before the index and are deleted before it, so a snapshot whose index is there and whose parts aren't is on its way out. There are at most 2^20. `erased` holds the erased names ("Erasing"), joined.
 - `covers` is how far the snapshot's writer had read every log, its own included. A device that applies it treats those logs as read.
 - A read marker's `applied` includes the writer's own latest log. `missing` names, by device, the next log that the writer can't get past ("Stuck devices"), and `missingBlobs` the blobs it can't fetch ("Blobs").

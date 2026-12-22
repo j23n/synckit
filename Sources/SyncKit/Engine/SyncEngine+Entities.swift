@@ -19,14 +19,12 @@ extension SyncEngine {
     /// empty isn't created.
     ///
     /// Throws ``SyncError/deleted(_:)`` for a deleted entity with a random
-    /// name. One with a natural key comes back with what it held, so set
-    /// everything it should hold.
+    /// name. One with a natural key comes back with what it held, also when
+    /// `change` changes nothing, so set everything it should hold.
     @discardableResult
     public func edit<T: Sendable>(_ id: EntityID, _ change: @Sendable (Document) throws -> T) throws -> T {
         try requireEditing()
-        let result = try main.change { state in try edit(id, &state, change) }
-        try freeWhatIsGone()
-        return result
+        return try main.change { state in try edit(id, &state, change) }
     }
 
     /// Changes several entities and deletes others: all of it, or nothing when
@@ -37,7 +35,6 @@ extension SyncEngine {
             for (id, change) in changes { try edit(id, &state, change) }
             for id in deleted { try delete(id, &state) }
         }
-        try freeWhatIsGone()
     }
 
     /// Whether something edited here hasn't gone up.
@@ -68,16 +65,19 @@ extension SyncEngine {
         report.recoveryCodeChanged = state.isCodeChanged
     }
 
-    /// Call after an edit. Without a vault, nobody else has to know what is
-    /// gone.
-    func freeWhatIsGone() throws {
-        guard state.vault == nil else { return }
+    /// Without a vault, nobody else has to know what is gone. It goes when the
+    /// app starts again, so that an undo before that still finds it.
+    static func freeWhatIsGone(_ main: Replica, in folder: URL) throws {
+        guard main.state.vault == nil else { return }
         let dead = try main.deadIDs().filter(\.isRandom)
         if !dead.isEmpty { try main.change { _ in for id in dead { try main.erase(id) } } }
         let dropped = try main.droppedBlobs().map(\.blob)
-        guard !dropped.isEmpty else { return }
-        try main.change { _ in for blob in dropped { try main.forgetDropped(blob) } }
-        for blob in dropped { if let reference = BlobReference(blob) { removeFile(of: reference) } }
+        let restored = try main.restoredBlobs().map(\.blob)
+        guard !dropped.isEmpty || !restored.isEmpty else { return }
+        try main.change { _ in
+            for blob in dropped { try main.forgetDropped(blob) }
+            for blob in restored { try main.forgetRestored(blob) }
+        }
     }
 
     func requireEditing() throws { guard state.catchUp == nil else { throw SyncError.notReady } }
@@ -89,19 +89,25 @@ extension SyncEngine {
         let before = entity.heads
         let result = try change(entity.document)
         entity.document.commitWith(message: nil, timestamp: now)
+        if entity.isDead, entity.heads == before {
+            // It comes back with just what it held. Only a change says so.
+            try entity.document.put(obj: .ROOT, key: "-", value: .Null)
+            try entity.document.delete(obj: .ROOT, key: "-")
+            entity.document.commitWith(message: nil, timestamp: now)
+        }
         if entity.heads != before { try main.save(entity) }
         return result
     }
 
     /// Deletes an entity on every device. One with a random name is erased,
-    /// with its blobs, once every device knows. An edit made on another
+    /// with its blobs, once every device knows, or without a vault when the
+    /// app starts again. An edit made on another
     /// device that didn't know brings it back.
     ///
     /// The document of one with a natural key stays, without its blobs.
     public func delete(_ id: EntityID) throws {
         try requireEditing()
         try main.change { state in try delete(id, &state) }
-        try freeWhatIsGone()
     }
 
     private func delete(_ id: EntityID, _ state: inout SyncState) throws {
@@ -127,8 +133,10 @@ extension SyncEngine {
     /// - Parameter isSent: whether the other devices get it without this one.
     func receive(_ name: String, changes: Data? = nil, heads expected: Data? = nil, document: Data? = nil, tombstones: [Tombstone],
                  isSent: Bool = true, into replica: Replica) throws {
-        // An ID this version can't read belongs to a newer one.
-        guard let id = EntityID(name), try !replica.isErased(id) else { return }
+        // An ID that this version can't read may belong to a newer one. To
+        // skip it would lose it: a snapshot would cover the log without it.
+        guard let id = EntityID(name) else { throw SyncError.damaged(name) }
+        guard try !replica.isErased(id) else { return }
         let known = try replica.entity(id)
         var entity: StoredEntity
         if let known { entity = known } else {

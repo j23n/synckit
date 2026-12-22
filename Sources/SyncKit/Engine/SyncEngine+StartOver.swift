@@ -185,6 +185,7 @@ extension SyncEngine {
             for id in try fresh.allIDs() { if let entity = try fresh.entity(id) { try main.save(entity) } }
             try main.addErased(fresh.erasedNames())
             for dropped in try fresh.droppedBlobs() { try main.drop(dropped.blob) }
+            for waiting in try fresh.waiting() { try main.addWaiting(waiting.record) }
 
             for entity in mine {
                 let known = try main.entity(entity.id)

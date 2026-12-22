@@ -135,6 +135,16 @@ struct SyncState: Codable, Sendable {
     var newestSnapshot: SnapshotInfo? { snapshots.min(by: SnapshotInfo.isNewer) }
 }
 
+/// An operation from a log that was applied without it, because it builds on
+/// edits of a device whose addition lost. If that device is added again, its
+/// logs count after all, and the operation is applied once they're read.
+struct WaitingOperation: Codable, Sendable {
+    var writer: String
+    /// How far the operation's writer had read the logs that don't count.
+    var after: [String: Int]
+    var operation: Operation
+}
+
 /// A keyring change this device wrote, to write again on top of the winner
 /// if another version with the same number wins.
 enum PendingChange: Codable, Sendable {

@@ -120,6 +120,38 @@ import Testing
         try await expectSame(all)
         #expect(try await phone.value("person:ada", "note") == "From the Air")
     }
+
+    /// The iPhone's addition of the iPad loses. Before the iPhone makes it
+    /// again, the Mac reads an edit of the iPhone's that builds on one of the
+    /// iPad's. That edit isn't lost.
+    @Test func whatBuildsOnADeviceAddedAgainWaitsForIt() async throws {
+        let vault = TestVault()
+        let devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1]
+        let known = Set(vault.store.all.keys)
+        let pad = try vault.device("iPad")
+        try await vault.pair(pad, via: phone)
+        try await pad.set("person:ada", "note", "From the iPad")
+        try await pad.sync()
+        try await phone.sync()
+        try await phone.set("person:ada", "note", "From the iPhone")
+        try await phone.sync()
+        // A version signed with the code wins against the iPad's.
+        let unseen = Set(vault.store.all.keys).subtracting(known), new = try vault.device("New")
+        vault.store.hide { unseen.contains($0) }
+        try await new.engine.recover(with: vault.code, keeping: [await mac.id, await phone.id])
+        vault.store.hide()
+        for _ in 0..<2 {
+            try await mac.sync()
+            vault.clock.advance(days: 31)
+        }
+        #expect(try await mac.value("person:ada", "note") == nil)
+        let all = [phone, mac, new, pad]
+        try await vault.settle(all, rounds: 5)
+        #expect(await mac.engine.devices().count == 4)
+        try await expectSame(all)
+        #expect(try await mac.value("person:ada", "note") == "From the iPhone")
+        #expect(try await mac.sync().rejected.isEmpty)
+    }
 }
 
 @Suite struct RemovingTests {

@@ -77,6 +77,9 @@ final class Replica: @unchecked Sendable {
             // Dropped blobs that something refers to again. Another device may
             // still delete them from the store. `noted` as above.
             "restored (blob TEXT PRIMARY KEY, noted BLOB) WITHOUT ROWID",
+            // Operations that build on logs of a device whose addition lost,
+            // and that may count again (``WaitingOperation``).
+            "waiting (id INTEGER PRIMARY KEY, record BLOB)",
             "outbox (number INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, body BLOB)",
             // Every valid keyring version seen.
             "keyrings (vault TEXT, name TEXT, object BLOB, PRIMARY KEY (vault, name)) WITHOUT ROWID",
@@ -225,8 +228,24 @@ final class Replica: @unchecked Sendable {
 
     func removeAllEntities() throws {
         precondition(database.inTransaction)
-        for table in ["entities", "erased", "refs", "dropped", "restored", "outbox"] { try database.run("DELETE FROM \(table)") }
+        for table in ["entities", "erased", "refs", "dropped", "restored", "waiting", "outbox"] { try database.run("DELETE FROM \(table)") }
     }
+
+    // MARK: Waiting for what they build on
+
+    func addWaiting(_ record: WaitingOperation) throws {
+        precondition(database.inTransaction)
+        try database.run("INSERT INTO waiting (record) VALUES (?)", .blob(Wire.encode(record)))
+    }
+
+    func waiting() throws -> [(id: Int, record: WaitingOperation)] {
+        try database.run("SELECT id, record FROM waiting ORDER BY id").compactMap { row in
+            guard let id = row[0].int, let data = row[1].data else { return nil }
+            return (id, try Wire.decode(WaitingOperation.self, from: data))
+        }
+    }
+
+    func forgetWaiting(_ id: Int) throws { try database.run("DELETE FROM waiting WHERE id = ?", .integer(id)) }
 
     // MARK: Waiting to erase
 

@@ -35,6 +35,7 @@ extension SyncEngine {
     func readLogs(_ session: Session, into replica: Replica, _ report: inout SyncReport) async throws {
         let ring = session.ring, lastLogs = session.lastLogs
         if replica.state.applied.keys.allSatisfy({ $0 == replica.state.device }) { try await readSnapshots(session, into: replica, &report) }
+        try applyWaiting(session, into: replica, &report)
         var triedSnapshots = false
         while true {
             let listed = Dictionary(grouping: try await session.objects.list("log/").compactMap(Self.parseLog), by: \.device)
@@ -77,15 +78,19 @@ extension SyncEngine {
                     // It may build on a log that doesn't count after all.
                     // Then its writer sends everything again once it knows
                     // (``sendSurplus(_:)``), and until then what can't be
-                    // applied is left out.
-                    let isSentAgain = body.after.contains { other, number in !ring.isCurrent(other) && number > lastLogs[other] ?? 0 }
+                    // applied is left out. It waits here if the log may
+                    // still count.
+                    let uncounted = body.after.filter { other, number in !ring.isCurrent(other) && number > lastLogs[other] ?? 0 }
+                    let mayCount = uncounted.keys.contains { lastLogs[$0] == nil }
                     do {
                         try replica.change { state in
                             for operation in body.operations {
                                 do {
                                     try receive(operation.entity, changes: operation.changes, heads: operation.heads,
                                                 tombstones: operation.tombstones ?? [], into: replica, &report)
-                                } catch SyncError.incomplete where isSentAgain {}
+                                } catch SyncError.incomplete where !uncounted.isEmpty {
+                                    if mayCount { try replica.addWaiting(.init(writer: writer, after: uncounted, operation: operation)) }
+                                }
                             }
                             state.applied[writer] = next
                         }
@@ -98,12 +103,50 @@ extension SyncEngine {
                     }
                     report.appliedLogs += 1
                     progressed = true
+                    // Before the next log, which may build on them.
+                    try applyWaiting(session, into: replica, &report)
                 }
             }
             guard isBlocked, !triedSnapshots else { return }
             triedSnapshots = true
             try await readSnapshots(session, into: replica, &report)
+            try applyWaiting(session, into: replica, &report)
         }
+    }
+
+    /// Applies the operations that waited for logs that didn't count. Forgets
+    /// them once those logs can't count any more, or once their writer, which
+    /// would send them again, is gone.
+    func applyWaiting(_ session: Session, into replica: Replica, _ report: inout SyncReport) throws {
+        var waiting = try replica.waiting(), progressed = true
+        while progressed, !waiting.isEmpty {
+            progressed = false
+            for (id, record) in waiting {
+                do {
+                    try replica.change { _ in
+                        try receive(record.operation.entity, changes: record.operation.changes, heads: record.operation.heads,
+                                    tombstones: record.operation.tombstones ?? [], into: replica, &report)
+                        try replica.forgetWaiting(id)
+                    }
+                    waiting.removeAll { $0.id == id }
+                    progressed = true
+                } catch SyncError.incomplete {} catch let error as DatabaseError { throw error } catch {
+                    // Automerge can't apply it. Stopping here would stop every
+                    // sync from now on.
+                    try replica.change { _ in try replica.forgetWaiting(id) }
+                    waiting.removeAll { $0.id == id }
+                }
+            }
+        }
+        guard !waiting.isEmpty else { return }
+        let applied = replica.state.applied, lastLogs = session.lastLogs
+        let mayStillCome = waiting.contains { _, record in
+            session.ring.isCurrent(record.writer) && record.after.contains { other, number in
+                if let lastLog = lastLogs[other] { return number <= lastLog && applied[other] ?? 0 < number }
+                return !session.ring.isCurrent(other) || applied[other] ?? 0 < number
+            }
+        }
+        if !mayStillCome { try replica.change { _ in for (id, _) in waiting { try replica.forgetWaiting(id) } } }
     }
 
     /// Edits that this device has read but that don't count go out again as

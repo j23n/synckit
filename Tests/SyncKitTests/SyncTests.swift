@@ -104,7 +104,7 @@ import Testing
         // all there.
         let referred = try await devices[0].engine.main.referencedBlobs()
         #expect(vault.store.names("blob").count == referred.count)
-        for reference in referred.compactMap({ BlobReference($0) }) { for device in devices { _ = try await device.engine.download(reference) } }
+        for reference in referred.compactMap({ BlobReference($0) }) { for device in devices { try await device.engine.download(reference) } }
         // Nothing deleted is kept, and a new device gets the same.
         for device in devices { #expect(try await device.engine.main.deadIDs().filter(\.isRandom).isEmpty) }
         let new = try vault.device("New")

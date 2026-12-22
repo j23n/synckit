@@ -94,7 +94,7 @@ public actor SyncEngine {
 
     struct Download {
         var id = UUID()
-        var task: Task<URL, any Error>
+        var task: Task<Void, any Error>
         var waiting = 0
         var isCancelled = false
     }
@@ -129,13 +129,14 @@ public actor SyncEngine {
     var now: Date { clock() }
 
     /// - Parameters:
-    ///   - folder: where SyncKit keeps this device's copy. Not in a synced
-    ///     folder or an App Group's; it's kept out of backups. Only one engine
-    ///     can have it open.
+    ///   - folder: where SyncKit keeps this device's copy, encrypted. Not in a
+    ///     synced folder or an App Group's; it's kept out of backups. Only one
+    ///     engine can have it open.
     ///   - store: where the sealed objects go.
     ///   - secrets: the Keychain in an app. It must throw while it's locked:
     ///     when it says that there are no keys, this device gives up its place
-    ///     in the vault.
+    ///     in the vault. Without the key to the folder this throws
+    ///     ``SyncError/unreadableCopy``.
     ///   - deviceName, deviceKind: how the person's other devices list this
     ///     one, such as `mac`, `iphone` or `ipad`.
     ///   - usesEnclave: whether signing keys are made in the Secure Enclave
@@ -150,16 +151,16 @@ public actor SyncEngine {
         self.usesEnclave = usesEnclave
         self.clock = clock
         try Self.prepare(folder)
-        main = try Replica(url: folder.appendingPathComponent("sync.sqlite"))
+        main = try Replica(url: folder.appendingPathComponent("sync.sqlite")) { try LocalKey.load(from: secrets, isNew: $0) }
         // Left by a stop while everything was read again.
         Replica.remove(at: Self.rebuildFile(folder))
         if let object = main.state.keyring {
             keys = try secrets.read(Self.keyName(main.state.device)).map { try PrivateKeys(serialized: $0) }
             keyring = try Self.open(Keyring.decode(object), for: main.state, secrets)?.adding(readKeys: Self.readKeys(main, secrets))
             if keyring == nil {
-                // The folder came to another device without the keys, which
-                // never leave theirs: keep the entities, and join again as a
-                // new device.
+                // The folder went back to before this device took a new ID,
+                // and the old one's keys are gone: keep the entities, and join
+                // again as a new device.
                 try main.change { state in
                     let old = state
                     state = SyncState()

@@ -1,5 +1,9 @@
-import CSQLite
 import Foundation
+#if canImport(SQLCipher)
+import SQLCipher
+#else
+import CSQLCipher
+#endif
 
 /// SQLite, or the file system under it, failed: the disk is full, or the file
 /// is damaged.
@@ -23,7 +27,7 @@ enum SQLValue: Sendable, Equatable {
     init(_ data: Data?) { self = data.map(SQLValue.blob) ?? .null }
 }
 
-/// A SQLite file. Used by one actor at a time.
+/// An SQLite file, encrypted by SQLCipher. Used by one actor at a time.
 final class Database: @unchecked Sendable {
     private var handle: OpaquePointer?
     private var statements: [String: OpaquePointer] = [:]
@@ -34,7 +38,9 @@ final class Database: @unchecked Sendable {
     /// The destructor that makes SQLite copy what it's given.
     private static let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
-    init(url: URL) throws {
+    /// - Parameter key: gives the file's key, 32 bytes, once nobody else can
+    ///   open the file. Its parameter says whether the file is new.
+    init(url: URL, key: (_ isNew: Bool) throws -> Data) throws {
         lock = open(url.path + "-lock", O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
         guard lock >= 0 else { throw DatabaseError(code: errno, message: "can't open the lock: \(String(cString: strerror(errno)))") }
         // `deinit` closes everything when this throws.
@@ -42,9 +48,12 @@ final class Database: @unchecked Sendable {
             guard errno == EWOULDBLOCK else { throw DatabaseError(code: errno, message: "can't lock: \(String(cString: strerror(errno)))") }
             throw SyncError.inUse
         }
+        let size = try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int
+        let key = try key(size ?? 0 == 0)
         let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
         let status = sqlite3_open_v2(url.path, &handle, flags, nil)
         guard status == SQLITE_OK else { throw failure(status) }
+        try unlock(with: key)
         try run("PRAGMA journal_mode = WAL")
         // A committed transaction must survive a power cut: a log number may
         // never be used twice.
@@ -57,6 +66,20 @@ final class Database: @unchecked Sendable {
     }
 
     deinit { close() }
+
+    private func unlock(with key: Data) throws {
+        // Not through `run`, which keeps the statements it prepares.
+        let status = sqlite3_exec(handle, "PRAGMA key = \"x'\(key.hex)'\"", nil, nil, nil)
+        guard status == SQLITE_OK else { throw failure(status) }
+        // SQLite without encryption ignores the key and says nothing. Better
+        // no database than one that anyone can read.
+        guard try run("PRAGMA cipher_version").first?.first?.string?.isEmpty == false else {
+            throw DatabaseError(code: SQLITE_MISUSE, message: "this SQLite can't encrypt")
+        }
+        do { try run("SELECT count(*) FROM sqlite_master") } catch let error as DatabaseError where error.code == SQLITE_NOTADB {
+            throw SyncError.unreadableCopy
+        }
+    }
 
     func close() {
         for statement in statements.values { sqlite3_finalize(statement) }

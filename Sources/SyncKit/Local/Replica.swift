@@ -51,15 +51,25 @@ struct StoredEntity {
 }
 
 /// This device's copy of the vault: the entities, the outbox and the state,
-/// in one SQLite file, so each step is saved whole or not at all.
+/// in one encrypted SQLite file, so each step is saved whole or not at all.
 final class Replica: @unchecked Sendable {
     private let database: Database
     let url: URL
+    let key: LocalKey
     private(set) var state: SyncState
 
-    init(url: URL) throws {
+    /// - Parameter key: gives the key once nobody else can open the file. Its
+    ///   parameter says whether the file is new.
+    init(url: URL, key: (_ isNew: Bool) throws -> LocalKey) throws {
         self.url = url
-        database = try Database(url: url)
+        var used: LocalKey?
+        database = try Database(url: url) { isNew in
+            let key = try key(isNew)
+            used = key
+            return key.database
+        }
+        guard let used else { throw SyncError.unreadableCopy }
+        self.key = used
         for table in [
             "meta (key TEXT PRIMARY KEY, value BLOB)",
             // `noted`: how far this device had read when it noted that the

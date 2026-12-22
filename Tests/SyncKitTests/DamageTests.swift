@@ -117,11 +117,13 @@ import Testing
         try await mac.sync()
         try await mac.engine.uploadBlobs()
         try await phone.sync()
-        let part = SyncEngine.blobFile(phone.folder, reference.fileName + ".part"), chunk = BlobReference.chunkSize
-        for damaged in [Data(count: chunk), content.prefix(chunk) + Data(count: chunk), content.prefix(chunk + 5), content, content + Data([1]), Data()] {
+        let part = SyncEngine.blobFile(phone.folder, reference.fileName + ".part"), chunk = BlobFile.sealedChunkSize
+        let whole = BlobFile(url: phone.folder.appendingPathComponent("whole"), key: await phone.engine.main.key.blob(reference.fileName))
+        _ = try whole.write(contentsOf: source)
+        let sealed = try Data(contentsOf: whole.url)
+        for damaged in [Data(count: chunk), sealed.prefix(chunk) + Data(count: chunk), sealed.prefix(chunk + 5), sealed, sealed + Data([1]), Data()] {
             try damaged.write(to: part)
-            let url = try await phone.engine.download(reference)
-            #expect(try Data(contentsOf: url) == content)
+            #expect(try await phone.blob(reference) == content)
             #expect(try await phone.engine.evict(reference))
         }
     }
@@ -131,13 +133,14 @@ import Testing
         try FileManager.default.createDirectory(at: folder.appendingPathComponent("a.sqlite-lock"), withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: folder.appendingPathComponent("b.sqlite"), withIntermediateDirectories: true)
         try Data(String(repeating: "This is no database. ", count: 100).utf8).write(to: folder.appendingPathComponent("c.sqlite"))
-        for name in ["a.sqlite", "b.sqlite", "c.sqlite"] {
-            #expect(throws: DatabaseError.self) { try Database(url: folder.appendingPathComponent(name)) }
-        }
-        let url = folder.appendingPathComponent("d.sqlite"), first = try Database(url: url)
-        #expect(throws: SyncError.inUse) { try Database(url: url) }
+        func open(_ name: String) throws -> Database { try Database(url: folder.appendingPathComponent(name)) { _ in Data(repeating: 1, count: 32) } }
+        for name in ["a.sqlite", "b.sqlite"] { #expect(throws: DatabaseError.self) { try open(name) } }
+        // It could as well be one with another key.
+        #expect(throws: SyncError.unreadableCopy) { try open("c.sqlite") }
+        let first = try open("d.sqlite")
+        #expect(throws: SyncError.inUse) { try open("d.sqlite") }
         first.close()
-        try Database(url: url).close()
+        try open("d.sqlite").close()
     }
 
     /// The store loses sight of the version this device follows.

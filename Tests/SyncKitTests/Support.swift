@@ -12,6 +12,7 @@ final class MemorySecrets: SecretStore, @unchecked Sendable {
     func write(_ name: String, _ data: Data) throws { lock.withLock { values[name] = data } }
     func remove(_ name: String) throws { lock.withLock { values[name] = nil } }
     var names: [String] { lock.withLock { values.keys.sorted() } }
+    var deviceKeys: [String] { names.filter { $0.hasPrefix("device-keys/") } }
 }
 
 /// A clock tests can move.
@@ -238,6 +239,12 @@ final class TestDevice: @unchecked Sendable {
         let report = try await engine.sync()
         try await engine.handled(report)
         return report
+    }
+
+    /// A blob's content, fetched if it isn't here.
+    func blob(_ reference: BlobReference) async throws -> Data {
+        try await engine.download(reference)
+        return try await engine.read(reference)
     }
 
     /// A file of `size` bytes that differ by `seed`.

@@ -10,6 +10,7 @@ End-to-end encrypted sync between one person's devices, for j23n's apps. It is a
 
 - **Entities:** the app reads and edits Automerge documents by ID, with or without a connection. Edits from several devices merge.
 - **Blobs:** photos and other files are encrypted in chunks. Uploads and downloads go on where they stopped. A device can drop its copy and fetch it again.
+- **On the device:** the database and the files are encrypted too, with a key in the Keychain.
 - **Devices:** a person adds a device with a code and compares a number on both screens, removes one, or gets back in with a recovery code.
 - **Deleting:** a deleted entity and its blobs are erased once every device knows.
 - **Trouble:** a device can go offline for months, stop at any moment, or go back to a backup, without losing edits.
@@ -19,7 +20,7 @@ End-to-end encrypted sync between one person's devices, for j23n's apps. It is a
 ```swift
 let engine = try SyncEngine(
     app: SyncApp(id: "com.example.people"),
-    folder: applicationSupport.appending(path: "Sync"),   // this device's own copy
+    folder: applicationSupport.appending(path: "Sync"),   // this device's own copy, encrypted
     store: FolderObjectStore(folder: container),           // where the sealed objects go
     secrets: keychain,                                     // your SecretStore
     deviceName: "Ada's Mac", deviceKind: "mac")
@@ -40,11 +41,19 @@ try await engine.handled(report)   // until then, every report has them again
 try await engine.uploadBlobs()
 ```
 
+**Reading a file.** `download(_:)` fetches a blob that isn't on the device. `read(_:in:)` returns its content or a part of it, such as for a video player. `export(_:to:)` writes a copy that other apps can read, which the app deletes afterwards.
+
+**The Keychain.** A `SecretStore` keeps its items as `AfterFirstUnlockThisDeviceOnly`, not synchronized, and throws while they can't be read. Without them, the folder can't be opened, and what hadn't gone out is lost.
+
+**Backups.** The folder isn't in the device's backups, and its key never leaves the device. So until sync is on, and for what hadn't gone out, the folder is the only copy. An app that keeps its data only here says so, and offers to turn on sync or to export.
+
+**SQLCipher.** It encrypts the folder's database. Show its license (BSD) among the app's acknowledgments. An app that also links the system's SQLite may give SyncKit that one by accident. Then the engine doesn't open, instead of writing a readable file: list SyncKit before `libsqlite3` in the target.
+
 **Adding a device.** The device in the vault shows a `PairingCode` and calls `joinRequest(for:offeredAt:)` every few seconds. The new one calls `requestToJoin(with:keepingEdits:)`, which asks whether what's on it goes into the vault, then `continueJoining(with:)` every few seconds. Both show a number. When the person says they match, the new device calls `confirmJoining(with:)` and the other one `approve(_:for:offeredAt:)`.
 
 **When a sync throws,** some of it may have been done. Call `unhandledChanges()` then, and when the app starts, for the entities it changed.
 
-**What the app must show:** devices from `devices()` with a way to remove one, `quietDevices`, objects that stay in `rejected` and devices that stay in `behind`, `isLeftOut`, `isKeyringDisputed`, `recoveryCodeChanged`, `otherVault`, and the errors `keyringStalemate`, `removed`, `needsNewerApp`, `wentBackwards` and `contentLost`. Each is documented where it's declared.
+**What the app must show:** devices from `devices()` with a way to remove one, `quietDevices`, objects that stay in `rejected` and devices that stay in `behind`, `isLeftOut`, `isKeyringDisputed`, `recoveryCodeChanged`, `otherVault`, and the errors `keyringStalemate`, `removed`, `needsNewerApp`, `wentBackwards`, `contentLost` and `unreadableCopy`. Each is documented where it's declared.
 
 **When devices disagree.** If two devices removed each other, the person enters the recovery code on one they still have (`recover(with:keeping:keepingEdits:side:acceptingLosses:)`), which keeps everything it has. A new device asks `keyringSides(with:)` first and shows the lists of devices to pick from.
 
@@ -62,6 +71,6 @@ All entities are on every device, so a library's metadata has to fit. Only one e
 
 ## Build and test
 
-On a Mac, run `swift test`. On Linux, install `zlib1g-dev`, `libsqlite3-dev` and Rust, run `tools/automerge-linux/setup.sh` once, then `swift test`.
+On a Mac, run `swift test`. On Linux, install `zlib1g-dev`, `libsqlcipher-dev` and Rust, run `tools/automerge-linux/setup.sh` once, then `swift test`.
 
 `SYNCKIT_CHAOS=100 swift test --filter Chaos` runs 100 random histories, with devices that go offline, go back to a backup and stop at any moment, over a store that shows things late. `--filter Disagreement` has devices that all remove each other, and `--filter Stress` calls everything at once.

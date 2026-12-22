@@ -81,7 +81,7 @@ private final class SlowStore: ObjectStore, @unchecked Sendable {
             for field in written { #expect(try await device.value("person:all", field) == "x", "seed \(seed): \(device.name) lost \(field)") }
             for id in try await device.engine.entities() {
                 for reference in try await device.engine.blobs(of: id).values {
-                    #expect(try Data(contentsOf: await device.engine.download(reference)).count == reference.size, "seed \(seed)")
+                    #expect(try await device.blob(reference).count == reference.size, "seed \(seed)")
                 }
             }
             #expect(try await device.engine.hasUnsentEdits() == false)

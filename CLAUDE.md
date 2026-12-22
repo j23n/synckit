@@ -1,0 +1,30 @@
+@.apple-ci/claude/j23n.md
+
+# SyncKit
+
+End-to-end encrypted sync for the j23n apps; the README says what it does and how an app uses it. [docs/FORMAT.md](docs/FORMAT.md) is the specification.
+
+## Rules
+
+- **docs/FORMAT.md and the code say the same.** A change to what goes into the store, or to the rules by which devices read it, changes both in one commit. Until the first app ships with format 1, a change needs no migration. After that, it needs a new format version.
+- **Nothing here knows an app.** What an app needs goes into its `SyncApp`, `ObjectStore`, `FolderAccess` or `SecretStore`. Check a new idea against three kinds of app: files with natural keys, many small records, and a library of large photos.
+- **No cryptography of our own.** Use CryptoKit's API, which swift-crypto has on Linux.
+- **No dependencies** besides swift-crypto and automerge-swift. zlib and SQLite are the system's.
+- Everything builds and tests on Linux. Apple-only code goes inside `#if canImport(Darwin)` or `#if canImport(CryptoKit)`, and only CI's Mac job checks it.
+- **Every step is one transaction** (`Replica.change`), with the objects it sends in the outbox. The app can stop anywhere.
+- **The store lies about nothing but shows things late.** Never take a missing object as proof that it was deleted, and never throw a device's edits away because the store lacks something.
+- Automerge: never give two different changes the same actor and number (`SyncEngine.actor`). Object IDs of one document mean nothing in another. Don't use `forkAt`: it crashes on some histories in 0.7.2.
+- No force unwraps outside tests. Swift 6 language mode, no warnings. Swift Testing.
+- `Tests/SyncKitTests/Fixed.swift` holds fixed values of the format's derivations. A test that fails there means the format changed.
+- `.apple-ci/claude/` holds a copy of j23n/apple-ci's shared Claude rules (imported above); refresh it with `curl -fsSL https://raw.githubusercontent.com/j23n/apple-ci/main/claude/update.sh | sh`, never by hand.
+
+## Commands
+
+```sh
+tools/automerge-linux/setup.sh      # once, on Linux only
+swift build && swift test
+SYNCKIT_CHAOS=100 swift test --filter Chaos                      # 100 random histories
+SYNCKIT_SEED=6023 SYNCKIT_CHAOS=1 swift test --filter Chaos      # one of them again
+```
+
+After a change to the engine, run a few hundred new histories (`SYNCKIT_SEED` picks the first). A failure prints its seed.

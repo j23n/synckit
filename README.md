@@ -2,7 +2,7 @@
 
 End-to-end encrypted sync between one person's devices, for j23n's apps. It is a Swift package: each entity is an [Automerge](https://automerge.org) document, large files are blobs, and everything goes through a store that can't read any of it.
 
-> **Unfinished.** Don't use it in an app yet. The storage format can still change, and the design and the code haven't had an outside review. A store for CloudKit, coordinated access to iCloud Drive and a Keychain store for the keys are missing.
+> **Unfinished.** Don't use it in an app yet. The storage format can still change, and the design and the code haven't had an outside review. Coordinated access to iCloud Drive and a Keychain store for the keys are missing, and the store for CloudKit hasn't been tried with a real account.
 
 [docs/FORMAT.md](docs/FORMAT.md) is the specification: what goes into the store, the cryptography, and the rules by which devices agree.
 
@@ -40,6 +40,8 @@ for id in report.changed { /* work your own tables out again */ }
 try await engine.handled(report)   // until then, every report has them again
 try await engine.uploadBlobs()
 ```
+
+**CloudKit.** `CloudKitObjectStore(container:folder:secrets:)` keeps the objects in the person's private iCloud database. Call `subscribe()` once the app has started, and `sync()` when a push arrives. If the person deletes the app's data in iCloud's settings, every sync throws `CloudDataCleared`: ask whether they want to go on, then call `startAgain()`.
 
 **Reading a file.** `download(_:)` fetches a blob that isn't on the device. `read(_:in:)` returns its content or a part of it, such as for a video player. `export(_:to:)` writes a copy that other apps can read, which the app deletes afterwards.
 

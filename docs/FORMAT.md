@@ -121,6 +121,7 @@ A device keeps its copy in one folder, which no other device reads. So this can 
 - The **local key** is 32 random bytes in the app's `SecretStore`, made before the first file. Both keys below come from it with HKDF-SHA256, without a salt.
 - The **database** has everything but the content of blobs. SQLCipher encrypts it, with the raw key for info `"j23n-sync/1/local/database"`. That includes its write-ahead log.
 - **Blobs** are files in `blobs/`, named `<writer>-<random>`, with `.part` while they come down. A file is the blob's chunks one after another. Each is sealed with AES-256-GCM under the key for info `"j23n-sync/1/local/blob/<writer>-<random>"`, authenticating its number in decimal, and stored as nonce, ciphertext and tag. So each part of a video can be read on its own, and a file that was changed, cut short or swapped is noticed.
+- The **CloudKit store** keeps the list of the objects' names in `cloud-listing`, sealed with AES-256-GCM under a random key of its own in the `SecretStore`, `cloud-listing-key`, and authenticated with `"j23n-sync/1/local/cloud-listing"`. Without it, all names are fetched again.
 - The app sees decrypted content in memory, or in a file that it exports itself.
 
 Without the local key the folder can't be read. A device that finds one it can't open changes nothing and says so. That happens when the folder comes to another device, by a backup or Migration Assistant, because the key never leaves its own. The person then deletes the folder and joins again. Edits that hadn't gone out are lost with it.
@@ -447,7 +448,9 @@ It also says whether an object is **safe** (`isStored`): held by the service, an
 | Store | Notes |
 | --- | --- |
 | A folder (`FolderObjectStore`) | Files are written beside their name, then hard-linked into place. For iCloud Drive the app passes a `FolderAccess` that coordinates access and downloads files first, for a folder outside `Documents/`. SyncKit doesn't include one yet. |
-| CloudKit, the private database | Not built yet. One record per object, with an asset for bigger ones. |
+| CloudKit, the private database (`CloudKitObjectStore`) | One record of type `SealedObject` per object, in a zone of its own. The record's name is the object's, with `.` in place of `/`. The object is in the field `data`, or in the asset `file` when it's over 200,000 bytes. A record that exists is never overwritten. |
+
+When the person deletes the app's data in iCloud's settings, the CloudKit store uploads nothing until the app has asked whether they want to go on.
 
 Deleted objects may stay with the store for a while; iCloud Drive keeps some for up to 30 days. They're sealed, so this matters only if a vault key leaks later.
 

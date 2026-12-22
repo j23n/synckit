@@ -153,6 +153,10 @@ extension SyncEngine {
     @discardableResult
     public func evict(_ reference: BlobReference) async throws -> Bool {
         guard try mayEvict(reference), let session else { return false }
+        guard Set(try await session.objects.list(String(reference.objectName(1).dropLast()))).isSuperset(of: reference.objectNames) else {
+            try await sendAgain(reference, session)
+            return false
+        }
         for name in reference.objectNames { guard try await session.objects.isStored(name) else { return false } }
         if try main.isUnchecked(reference.description) {
             guard try await damagedObjects(of: reference, session).isEmpty else {
@@ -170,7 +174,8 @@ extension SyncEngine {
 
     private func mayEvict(_ reference: BlobReference) throws -> Bool {
         let blob = reference.description
-        guard phase == .on, !state.isLeftOut, !state.isDisputed, state.rebuild == nil, state.replacing == nil, let session, session.ring.isCurrent(device),
+        guard phase == .on, !state.isLeftOut, !state.isDisputed, state.heldFor.isEmpty, state.rebuild == nil, state.replacing == nil,
+              let session, session.ring.isCurrent(device),
               try main.upload(blob) == nil, try !main.isRestored(blob), let log = try main.lastLog(referringTo: blob) else { return false }
         let others = session.ring.devices.map(\.id).filter { $0 != device }
         guard log == 0 || others.isEmpty || others.contains(where: { other in
@@ -210,6 +215,9 @@ extension SyncEngine {
     private func sendAgain(_ reference: BlobReference, _ session: Session) async throws {
         let damaged = try await damagedObjects(of: reference, session)
         guard !damaged.isEmpty, isOnDevice(reference), try main.isReferenced(reference.description) else { return }
+        // In line first, so that the file stays meanwhile, and again
+        // afterwards, because an upload may have found the old ones.
+        try main.change { _ in try main.addUpload(reference.description) }
         for name in damaged { try await session.objects.delete(name) }
         try main.change { _ in if try main.isReferenced(reference.description) { try main.addUpload(reference.description) } }
     }
@@ -233,8 +241,9 @@ extension SyncEngine {
     /// Goes on where it stopped, so cancel it at any time. Returns how many it
     /// finished.
     ///
-    /// Sync first: a blob whose document isn't in the store yet only takes up
-    /// space there. When the content of some is gone or was changed, the
+    /// Sync first: a blob begins to go up only once the edit that refers to it
+    /// is in the store. Should this device go back to a backup without that
+    /// edit, nobody else would ever delete the blob. When the content of some is gone or was changed, the
     /// others still go up, and then it throws ``SyncError/contentLost(_:)``.
     @discardableResult
     public func uploadBlobs() async throws -> Int {
@@ -275,7 +284,7 @@ extension SyncEngine {
         }
         guard var expected = try next() else { return false }
         if expected < 0 {
-            guard let session = uploadSession else { return false }
+            guard let session = uploadSession, try main.nextOutgoing() == nil, try main.lastLog(referringTo: blob) != nil else { return false }
             // All of it may be there already, from before this device started
             // over or was added again.
             let first = reference.objectName(1)

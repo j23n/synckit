@@ -99,9 +99,10 @@ Chunk `k`, from 1, is the object `blob/<writer>/<random>/<k>`. A blob of more th
 - Copying a reference's text to another entity refers to the same blob.
 - When two devices set the same field at once, both values count as references until someone sets the field again.
 - `size` is at most 2^40.
+- A blob begins to go up once the log with the edit that refers to it is in the store. Otherwise a device that goes back to a backup without that edit would leave a blob that nobody knows of.
 - A device checks a chunk against its hash before it sends it. A blob whose content is damaged or gone stays unsent, and the app hears of it, unless the store has all of it.
 - When a chunk's name is taken, the device reads the object and replaces it if it isn't the chunk. It doesn't read chunks that were there before the upload began: it notes that nobody has checked them.
-- A device may drop its copy of a blob, unless the keyring is disputed or it holds edits back, once all of it has gone up, the store has all of it safe ("The store"), and another device, if there is one, has read what refers to it. It first reads the chunks that nobody has checked. The store then may hold the only copy.
+- A device may drop its copy of a blob, unless the keyring is disputed or it holds edits back, once all of it has gone up, the store has all of it safe ("The store"), and another device, if there is one, has read what refers to it. It first makes sure that the store lists all of them, and reads the chunks that nobody has checked. When some are missing or damaged, it sends them again instead. The store then may hold the only copy.
 - **Repair.** A device that couldn't fetch a blob for a day, because the store lost or damaged some of it, lists it in `missingBlobs` in its read marker, up to 256 of them. A device with the file reads every chunk back, deletes those that are damaged, and uploads what's missing. It does so once for each marker.
 - A device that was left out or removed and comes back sends its blobs again, because the others may have taken them for leftovers.
 
@@ -433,7 +434,7 @@ PairReply      { version: integer, id: data, requester: PublicKeys, applied: {st
 
 A store lists, reads, creates and deletes objects by name (`ObjectStore`). It may show objects late, in any order, and need not refuse to create a name that exists: keyring versions are named by their hash, logs and snapshots carry a random part, and pairing messages are checked by both sides. It must never show half an object.
 
-It also says whether an object is **safe** (`isStored`): held by the service, and not only by this device. iCloud Drive shows a file at once and uploads it later. Until an object is safe, nothing that it replaces is deleted: not the logs and snapshots that a snapshot covers, nor a device's own copy of a blob.
+It also says whether an object is **safe** (`isStored`): held by the service, and not only by this device. iCloud Drive shows a file at once and uploads it later. An object that the store doesn't have isn't safe. Until an object is safe, nothing that it replaces is deleted: not the logs and snapshots that a snapshot covers, nor a device's own copy of a blob.
 
 | Store | Notes |
 | --- | --- |

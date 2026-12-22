@@ -23,7 +23,8 @@ public protocol ObjectStore: Sendable {
     /// device. A store that keeps a copy here first and uploads it later, as
     /// iCloud Drive does, returns `false` until it's up: until then nothing
     /// that the object replaces is deleted. Without its own answer, a store
-    /// counts as one whose ``create(_:_:)`` returns once the object is up.
+    /// counts as one whose ``create(_:_:)`` returns once the object is up. It
+    /// isn't asked about an object that the store doesn't list.
     func isStored(_ name: String) async throws -> Bool
 }
 

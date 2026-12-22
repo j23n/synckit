@@ -34,6 +34,12 @@ public struct EntityID: Sendable, Hashable, Comparable, Codable, CustomStringCon
     /// it's deleted, because nobody makes it again under the same ID.
     public var isRandom: Bool { Keyring.isDeviceID(name) }
 
+    /// The 16 bytes of a random name.
+    var randomBytes: Data? {
+        guard isRandom, let uuid = UUID(uuidString: name) else { return nil }
+        return withUnsafeBytes(of: uuid.uuid) { Data($0) }
+    }
+
     public static func < (a: EntityID, b: EntityID) -> Bool { a.description < b.description }
 
     public init(from decoder: any Decoder) throws {

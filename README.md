@@ -3,8 +3,6 @@
 End-to-end encrypted sync between one person's devices, for j23n's apps. It is a Swift package: each entity is an [Automerge](https://automerge.org) document, large files are blobs, and everything goes through a store that can't read any of it.
 
 > **Unfinished.** Don't use it in an app yet. The storage format can still change, the written specification is missing, and nobody but its author has reviewed it. How devices settle two changes to the device list made at the same moment was recently rewritten, because the first design could split the devices for good. The new rules still need more testing and a review.
->
-> **Known bug:** in about 1 of 120 random test histories, a device that went back to a backup ends up without an entity that the others have (`SYNCKIT_SEED=6023 SYNCKIT_CHAOS=1 swift test --filter Chaos`).
 
 ## What it does
 

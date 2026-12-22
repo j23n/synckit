@@ -235,8 +235,8 @@ extension SyncEngine {
     }
 
     /// Applies the snapshots that hold anything `replica` hasn't read, the
-    /// newest first. An older one is left alone, because it may still hold
-    /// entities that have been erased since.
+    /// newest first, so that what was erased since the older ones is known
+    /// before they are read.
     func readSnapshots(_ session: Session, into replica: Replica, _ report: inout SyncReport) async throws {
         next: for info in try await indexes(session, known: state.snapshots, &report) where info.addsTo(replica.state.applied, except: replica.state.device) {
             for number in stride(from: 1, through: info.parts, by: 1) {
@@ -246,6 +246,11 @@ extension SyncEngine {
                     continue next
                 }
                 try replica.change { _ in
+                    let before = Set(try replica.livingIDs(kind: nil))
+                    if let erased = part.erased {
+                        try replica.addErased(erased)
+                        report.changed.formUnion(before.subtracting(try replica.livingIDs(kind: nil)))
+                    }
                     for entity in part.entities {
                         try receive(entity.entity, document: entity.document, tombstones: entity.tombstones ?? [], into: replica, &report)
                     }
@@ -274,9 +279,10 @@ extension SyncEngine {
                                           dropped: try replica.droppedBlobs().map(\.blob))
         var entities: [SnapshotEntity] = [], size = 0
         func flush() throws {
-            guard !entities.isEmpty else { return }
+            let erased = info.parts == 0 ? try replica.erasedNames() : []
+            guard !entities.isEmpty || !erased.isEmpty else { return }
             info.parts += 1
-            try put(info.part(info.parts), body(SnapshotPart(entities: entities)))
+            try put(info.part(info.parts), body(SnapshotPart(entities: entities, erased: erased.isEmpty ? nil : erased)))
             entities = []
             size = 0
         }

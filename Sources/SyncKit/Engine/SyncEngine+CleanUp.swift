@@ -55,8 +55,8 @@ extension SyncEngine {
     }
 
     private func needsSnapshot(_ logs: [LogName], _ session: Session) throws -> Bool {
-        guard state.writing == nil, try !main.isEmpty() else { return false }
-        guard let newest = state.newestSnapshot else { return true }
+        guard state.writing == nil else { return false }
+        guard let newest = state.newestSnapshot else { return try !main.isEmpty() }
         // What a removed device wrote counts only through a snapshot.
         if session.ring.removed.contains(where: { newest.covers[$0.id] ?? 0 < $0.lastLog && state.applied[$0.id] ?? 0 >= $0.lastLog }) { return true }
         let listed = Dictionary(grouping: logs, by: \.device).mapValues { Set($0.map(\.number)) }

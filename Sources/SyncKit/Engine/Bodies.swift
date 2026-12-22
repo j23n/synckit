@@ -56,6 +56,9 @@ struct SnapshotIndex: Codable, Sendable {
 
 struct SnapshotPart: Codable, Sendable {
     var entities: [SnapshotEntity]
+    /// In the first part, the random names of every erased entity, 16 bytes
+    /// each.
+    var erased: [Data]?
 }
 
 struct SnapshotEntity: Codable, Sendable {

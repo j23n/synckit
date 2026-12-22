@@ -316,6 +316,30 @@ import Testing
         try await expectSame(devices + [new])
     }
 
+    /// An old snapshot can show up late, or hold what a removed device wrote.
+    @Test func anErasedEntityStaysErasedWhateverIsReadLater() async throws {
+        let vault = TestVault()
+        let devices = try await vault.devices("Mac", "iPhone")
+        let mac = devices[0].engine
+        try await devices[0].set(photo.description, "place", "Rome")
+        try await vault.settle(devices)
+        let old = try #require(try await mac.main.entity(photo))
+        try await mac.delete(photo)
+        for _ in 0..<4 {
+            try await vault.settle(devices, rounds: 1)
+            vault.clock.advance(days: 2)
+        }
+        let new = try vault.device("New")
+        try await vault.pair(new, via: devices[1])
+        for device in devices + [new] {
+            #expect(try await device.engine.main.entity(photo) == nil)
+            try await device.engine.receiveAgain(old)
+            #expect(try await device.engine.main.entity(photo) == nil)
+            await #expect(throws: SyncError.deleted(photo)) { try await device.set(photo.description, "place", "Oslo") }
+        }
+        try await expectSame(devices + [new])
+    }
+
     @Test func anEditThatDidntKnowBringsItBack() async throws {
         let vault = TestVault()
         let devices = try await vault.devices("Mac", "iPhone")
@@ -360,5 +384,14 @@ import Testing
         try await devices[1].set(month.description, "total", "2")
         try await vault.settle(devices)
         #expect(try await devices[0].value(month.description, "total") == "2")
+    }
+}
+
+private extension SyncEngine {
+    /// Reads an entity as from an old snapshot.
+    func receiveAgain(_ old: StoredEntity) throws {
+        var report = SyncReport()
+        try main.change { _ in try receive(old.id.description, document: old.document.save(), tombstones: [], into: main, &report) }
+        #expect(report.changed.isEmpty)
     }
 }

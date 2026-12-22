@@ -182,12 +182,13 @@ extension SyncEngine {
             state.applied = fresh.state.applied
             try main.removeAllEntities()
             for id in try fresh.allIDs() { if let entity = try fresh.entity(id) { try main.save(entity) } }
+            try main.addErased(fresh.erasedNames())
             for dropped in try fresh.droppedBlobs() { try main.drop(dropped.blob) }
 
             for entity in mine {
                 let known = try main.entity(entity.id)
                 // Erased meanwhile, or never sent: gone either way.
-                if entity.isDead, known == nil { continue }
+                if try known == nil && (entity.isDead || main.isErased(entity.id)) { continue }
                 var target = try known ?? newEntity(entity.id)
                 try target.document.merge(other: entity.document)
                 target.add(entity.marks.map(\.tombstone), sent: false)

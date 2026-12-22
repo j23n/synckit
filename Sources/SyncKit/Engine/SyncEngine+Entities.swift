@@ -30,7 +30,7 @@ extension SyncEngine {
 
     func edit<T>(_ id: EntityID, _ state: inout SyncState, _ change: (Document) throws -> T) throws -> T {
         let entity = try main.entity(id) ?? newEntity(id)
-        if entity.isDead, id.isRandom { throw SyncError.deleted(id) }
+        if try id.isRandom && (entity.isDead || main.isErased(id)) { throw SyncError.deleted(id) }
         entity.document.actor = actor
         let before = entity.heads
         let result = try change(entity.document)
@@ -71,7 +71,7 @@ extension SyncEngine {
     func receive(_ name: String, changes: Data? = nil, heads expected: Data? = nil, document: Data? = nil, tombstones: [Tombstone],
                  isSent: Bool = true, into replica: Replica, _ report: inout SyncReport) throws {
         // An ID this version can't read belongs to a newer one.
-        guard let id = EntityID(name) else { return }
+        guard let id = EntityID(name), try !replica.isErased(id) else { return }
         let known = try replica.entity(id)
         var entity: StoredEntity
         if let known { entity = known } else {

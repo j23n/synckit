@@ -68,6 +68,9 @@ final class Replica: @unchecked Sendable {
             entities (id TEXT PRIMARY KEY, kind TEXT, document BLOB, published BLOB, sent INTEGER, marks BLOB,
                       dead INTEGER, unsent INTEGER, noted BLOB) WITHOUT ROWID
             """,
+            // The random names of erased entities. Kept for good, so that an old
+            // snapshot or log can't bring one back.
+            "erased (name BLOB PRIMARY KEY) WITHOUT ROWID",
             "refs (entity TEXT, blob TEXT, PRIMARY KEY (entity, blob)) WITHOUT ROWID",
             // Blobs that nothing refers to any more. `noted` as above.
             "dropped (blob TEXT PRIMARY KEY, noted BLOB) WITHOUT ROWID",
@@ -139,10 +142,28 @@ final class Replica: @unchecked Sendable {
         try setReferences(entity.id, Set(entity.references.map(\.description)))
     }
 
+    /// Erases an entity with a random name, for good.
     func erase(_ id: EntityID) throws {
         precondition(database.inTransaction)
+        guard let name = id.randomBytes else { return }
         try setReferences(id, [])
         try database.run("DELETE FROM entities WHERE id = ?", .text(id.description))
+        try database.run("INSERT OR IGNORE INTO erased VALUES (?)", .blob(name))
+    }
+
+    func isErased(_ id: EntityID) throws -> Bool {
+        guard let name = id.randomBytes else { return false }
+        return try !database.run("SELECT 1 FROM erased WHERE name = ?", .blob(name)).isEmpty
+    }
+
+    func erasedNames() throws -> [Data] { try database.run("SELECT name FROM erased ORDER BY name").compactMap { $0[0].data } }
+
+    /// Erases what another device erased.
+    func addErased(_ names: [Data]) throws {
+        precondition(database.inTransaction)
+        guard !names.isEmpty else { return }
+        for name in names { try database.run("INSERT OR IGNORE INTO erased VALUES (?)", .blob(name)) }
+        for id in try allIDs() where try isErased(id) { try erase(id) }
     }
 
     private func setReferences(_ id: EntityID, _ new: Set<String>) throws {
@@ -193,7 +214,7 @@ final class Replica: @unchecked Sendable {
 
     func removeAllEntities() throws {
         precondition(database.inTransaction)
-        for table in ["entities", "refs", "dropped", "outbox"] { try database.run("DELETE FROM \(table)") }
+        for table in ["entities", "erased", "refs", "dropped", "outbox"] { try database.run("DELETE FROM \(table)") }
     }
 
     // MARK: Waiting to erase

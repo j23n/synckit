@@ -245,8 +245,9 @@ extension SyncEngine {
             try remember(versions, &state)
             state.recoverySavedAt = KeyringTree(versions, acks: [:]).recoverySince(ring.id)
             state.catchUp = catchUp
-            // What was erased in another vault says nothing about this one.
-            if old.vault != ring.vault { try main.forgetErased() }
+            // What was erased in another vault, or on a side of this one that
+            // lost, says nothing here. The vault's snapshots list the rest.
+            try main.forgetErased()
             if joining.keepingEdits {
                 // What's here stays under the old ID until the vault's
                 // entities are read (``rebuild(_:)``).
@@ -425,6 +426,10 @@ extension SyncEngine {
     /// syncing before and after brought.
     ///
     /// The device keeps what it had, and while it can still reach the store,
+    /// It's out at once, before the store has this device's next snapshot
+    /// safe. Until then, only this device may have the removed one's last
+    /// edits.
+    ///
     /// it can open the blobs that went up before.
     ///
     /// When it throws, the device may have been removed all the same: sync and
@@ -443,7 +448,8 @@ extension SyncEngine {
             if var session {
                 session.removing = id
                 var ignored = SyncReport()
-                try await readLogs(session, into: main, &ignored)
+                // It starts over once it holds nothing back any more.
+                do { try await readLogs(session, into: main, &ignored) } catch SyncError.replaced where !state.heldFor.isEmpty {}
             }
             try await coverLogs(of: id)
             try await writeKeyring(.remove([id: state.applied[id] ?? 0]))
@@ -710,7 +716,7 @@ extension SyncEngine {
             try install(fresh, keeping: wasHere || keepingEdits ? isFromOutside(joined.vault) ? .withAllBlobs : .withNewBlobs : .nothing) { state in
                 let old = state
                 state = SyncState(device: id)
-                if !wasHere { try main.forgetErased() }
+                try main.forgetErased()
                 if wasHere { state.oldIDs = old.oldIDs + [old.device] }
                 state.vault = joined.vault
                 state.keyring = joined.object

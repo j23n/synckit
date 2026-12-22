@@ -134,7 +134,7 @@ extension SyncEngine {
             let next = (state.applied[writer] ?? 0) + 1
             if number >= next { stuck[writer] = state.stuck[writer].flatMap { $0.number == next ? $0 : nil } ?? .init(number: next, since: now) }
         }
-        report.behind = Set(stuck.keys.filter(session.ring.isCurrent))
+        report.behind = Set(stuck.keys)
         if stuck != state.stuck { try main.change { $0.stuck = stuck } }
     }
 
@@ -145,8 +145,16 @@ extension SyncEngine {
     func sendSurplus(_ session: Session) throws {
         let lastLogs = session.lastLogs
         let surplus = state.applied.filter { writer, number in !session.ring.isCurrent(writer) && number > lastLogs[writer] ?? 0 }
-        guard !surplus.isEmpty else { return }
+        // So does what came with a part of a snapshot whose rest won't come
+        // any more, unless the logs brought it all.
+        let begun = state.begun.filter { info in info.read.contains { $0.key != device && $0.value > state.applied[$0.key] ?? 0 } }
+        let mayComplete = begun.filter { info in state.snapshots.contains { $0.name == info.name && $0.addsTo(state.applied, except: device) } }
+        guard !surplus.isEmpty || begun.count != mayComplete.count else {
+            if state.begun != begun { try main.change { $0.begun = begun } }
+            return
+        }
         try main.change { state in
+            state.begun = mayComplete
             for writer in surplus.keys { state.applied[writer] = lastLogs[writer] }
             state.mustWriteSnapshot = true
             try main.sendEverythingAgain()
@@ -194,11 +202,12 @@ extension SyncEngine {
     ///
     /// Whoever reads that this device has read a log takes it that all it had
     /// edited before has arrived. So while it holds edits back, or hasn't read
-    /// what the vault has, it says nothing new about that.
+    /// what the vault has, it says nothing new about that, nor that it follows
+    /// a new version: whoever does has passed on what a removed device wrote.
     func writeMarker() throws {
         guard let keyring else { return }
         let isBehind = try state.catchUp != nil || (!state.heldFor.isEmpty && !main.unsentIDs().isEmpty)
-        let applied = isBehind ? state.lastSeen?.applied ?? [:] : state.applied
+        let applied = isBehind ? state.lastSeen?.applied ?? [:] : state.applied, followed = isBehind ? state.lastSeen?.keyring ?? keyring.id : keyring.id
         let late = state.stuck.filter { now.timeIntervalSince($0.value.since) > Self.patience }.mapValues(\.number), missing = late.isEmpty ? nil : late
         let lacking = state.lacking.filter { now.timeIntervalSince($0.value) > Self.patience }.keys.sorted(), most = SeenBody.mostMissingBlobs
         // Others each time, because nobody may have the first ones any more.
@@ -208,10 +217,10 @@ extension SyncEngine {
         let isSameBlobs = lacking.count > most ? state.lastSeen?.missingBlobs != nil : state.lastSeen?.missingBlobs == missingBlobs
         // A new device says only what it lacks.
         if state.catchUp != nil, missing == nil { return }
-        guard isDue || state.lastSeen?.applied != applied || state.lastSeen?.keyring != keyring.id || state.lastSeen?.missing != missing
+        guard isDue || state.lastSeen?.applied != applied || state.lastSeen?.keyring != followed || state.lastSeen?.missing != missing
             || !isSameBlobs else { return }
         try main.change { state in
-            let marker = SeenBody(applied: applied, missing: missing, missingBlobs: missingBlobs, keyring: keyring.id, at: now, formats: [SyncFormat.version])
+            let marker = SeenBody(applied: applied, missing: missing, missingBlobs: missingBlobs, keyring: followed, at: now, formats: [SyncFormat.version])
             state.seenNumber += 1
             state.lastSeen = marker
             try main.enqueue("seen/\(state.device)/\(state.seenNumber)", body(marker))
@@ -316,7 +325,8 @@ extension SyncEngine {
                     continue next
                 }
                 do {
-                    try replica.change { _ in
+                    try replica.change { state in
+                        if number < info.parts, !state.begun.contains(where: { $0.name == info.name }) { state.begun.append(info) }
                         for entity in part.entities {
                             try receive(entity.entity, document: entity.document, tombstones: entity.tombstones ?? [], into: replica)
                         }
@@ -328,6 +338,7 @@ extension SyncEngine {
                 }
             }
             try replica.change { state in
+                state.begun.removeAll { $0.name == info.name }
                 for (writer, number) in info.read where writer != state.device { state.applied[writer] = max(number, state.applied[writer] ?? 0) }
                 for blob in dropped where BlobReference(blob) != nil { try replica.drop(blob) }
             }

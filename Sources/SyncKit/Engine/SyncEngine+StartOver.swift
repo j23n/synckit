@@ -135,6 +135,8 @@ extension SyncEngine {
     private func names(of snapshot: SyncState.SnapshotInfo) -> [String] { (0..<snapshot.parts).map { snapshot.part($0 + 1) } + [snapshot.index] }
 
     func isStored(_ snapshot: SyncState.SnapshotInfo, _ objects: any ObjectStore) async throws -> Bool {
+        // A store knows nothing about an object that it doesn't have.
+        guard try await Set(objects.list(snapshot.name + "/")).isSuperset(of: names(of: snapshot)) else { return false }
         for name in names(of: snapshot) {
             guard try await objects.isStored(name) else { return false }
         }
@@ -166,6 +168,8 @@ extension SyncEngine {
     /// gone out. A stop before that starts it from the beginning.
     func rebuild(_ report: inout SyncReport) async throws {
         guard let rebuild = state.rebuild, let id = state.replacing?.id, let session, session.ring.isCurrent(id) else { return }
+        guard let stored = try secrets.read(Self.keyName(id)) else { throw SyncError.damaged("device keys") }
+        let newKeys = try PrivateKeys(serialized: stored)
         let fresh = try freshReplica(id)
         defer { discard(fresh) }
         var reading = SyncReport()
@@ -179,16 +183,13 @@ extension SyncEngine {
         let mayGoOn = rebuild.former != nil && state.catchUp == nil && state.replacing.map(hasWaited) == true
         guard mayGoOn || (session.reaches(fresh.state.applied, expected) && !reading.isWaitingForKeyring) else {
             report.isWaiting = true
-            return
+            return try await askForMissing(expected, applied: fresh.state.applied, id, newKeys, session)
         }
-
-        guard let stored = try secrets.read(Self.keyName(id)) else { throw SyncError.damaged("device keys") }
-        let newKeys = try PrivateKeys(serialized: stored)
         try install(fresh, keeping: rebuild.former == nil ? .withAllBlobs : .withNewBlobs) { state in
             state.device = id
             state.applied = [:]
             state.seen = [:]
-            state.seenNumber = 0
+            state.seenNumber = state.rebuild?.seenNumber ?? 0
             state.lastSeen = nil
             state.snapshots = []
             state.writing = state.replacing?.snapshot
@@ -198,6 +199,20 @@ extension SyncEngine {
             state.rebuild = nil
         }
         keys = newKeys
+    }
+
+    /// After a day of waiting, says in a read marker what the store lacks. The
+    /// others may have it.
+    private func askForMissing(_ expected: [String: Int], applied: [String: Int], _ id: String, _ newKeys: PrivateKeys, _ session: Session) async throws {
+        guard let since = state.rebuild?.since else { return try main.change { $0.rebuild?.since = now } }
+        let missing = session.counted(expected).filter { $0.key != id && $0.value > applied[$0.key] ?? 0 }.reduce(into: [:]) { $0[$1.key] = (applied[$1.key] ?? 0) + 1 }
+        guard now.timeIntervalSince(since) > Self.patience, !missing.isEmpty, state.rebuild?.missing != missing else { return }
+        // The number first, so that none is ever used twice.
+        try main.change { $0.rebuild?.seenNumber += 1 }
+        let name = "seen/\(id)/\(state.rebuild?.seenNumber ?? 1)"
+        let marker = SeenBody(applied: [:], missing: missing, keyring: session.ring.id, at: now, formats: [SyncFormat.version])
+        try await session.objects.create(name, Self.seal(body(marker), name: name, newKeys, session.ring))
+        try main.change { $0.rebuild?.missing = missing }
     }
 
     /// Reads the logs this device wrote under earlier IDs that don't count,
@@ -259,8 +274,10 @@ extension SyncEngine {
             let dropped = try (main.droppedBlobs() + main.restoredBlobs() + fresh.restoredBlobs()).map(\.blob)
             try change(&state)
             state.applied = fresh.state.applied
+            state.begun = fresh.state.begun
             try main.removeAllEntities()
-            for id in try fresh.allIDs() { if let entity = try fresh.entity(id) { try main.save(entity) } }
+            // The store may have lost the log that deleted one.
+            for id in try fresh.allIDs() where try !main.isErased(id) { if let entity = try fresh.entity(id) { try main.save(entity) } }
             try main.addErased(fresh.erasedNames(), in: nil)
             for dropped in try fresh.droppedBlobs() { try main.drop(dropped.blob) }
 
@@ -283,6 +300,7 @@ extension SyncEngine {
                 try upload { !known.contains($0.description) }
             case .withAllBlobs: try upload { _ in true }
             }
+            for blob in try main.blobUploads() where try !main.isReferenced(blob) { try main.finishUpload(blob) }
             for id in try main.livingIDs(kind: nil) {
                 let heads = try main.entity(id).map { Set($0.heads.map(\.debugDescription)) }
                 if before.removeValue(forKey: id) != heads { try main.noteChange(id) }

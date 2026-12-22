@@ -93,6 +93,8 @@ struct SyncState: Codable, Sendable, Equatable {
     var writing: SnapshotInfo?
     /// Whether others wait for a snapshot of this device.
     var mustWriteSnapshot = false
+    /// Snapshots of which only some parts were applied.
+    var begun: [SnapshotInfo] = []
     /// How far this device must read before it may edit: what the device
     /// that added it had read.
     var catchUp: [String: Int]?
@@ -148,6 +150,11 @@ struct SyncState: Codable, Sendable, Equatable {
         var lastLog: Int
         /// The operations read so far, by log name and place.
         var done: Set<String> = []
+        /// Since when the store lacks something this device waits for.
+        var since: Date?
+        /// The last read marker under the new ID, and what it says is missing.
+        var seenNumber = 0
+        var missing: [String: Int] = [:]
         var since: Date
     }
 

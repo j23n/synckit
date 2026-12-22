@@ -256,7 +256,7 @@ A change of the recovery code isn't made again, because no device keeps the code
 - The same goes for the devices that such a device added since, on the way to the followed version, and those that these added. One of them may be the same device under a new ID. Nobody but itself makes an addition again that it made in a version that lost.
 - The decision to hold is saved before the version is followed and before anything can fail, so nothing slips out in between.
 - That a device stays is said on each device. Shared, a stolen device could say it for everyone.
-- While a device holds edits that it hasn't sent, its read marker says nothing new about what it has read. Otherwise the others would erase or collect what those edits still refer to.
+- While a device holds edits that it hasn't sent, its read marker repeats what the last one said about what it has read, and the keyring version it named. Otherwise the others would erase or collect what those edits still refer to.
 - It doesn't start over before that either, because the snapshot would give the edits away.
 
 **Left out.** A device that the followed version neither lists nor removes was added by a version that lost. It stops writing to the store and waits until the device that added it does so again. If that device was itself removed or lost, the person adds it again. What it wrote counts once it's in; another device that already read some of it passes that on as its own edits.
@@ -313,8 +313,8 @@ A sync is one pass through these steps. Each step is saved in one transaction wi
 2. **Read markers and snapshot indexes** of the current devices.
 3. **Went back?** If anything shows that this device's database went back, for example to a backup, start over ("Starting over").
 4. **Logs.** Apply the other devices' logs in order. A device that has read nothing yet applies the snapshots first, and so does one that can't go on because a log is gone. Snapshots that cover something new are applied newest first.
-5. **Surplus.** If this device has read logs that don't count, those of a removed device past its `lastLog` or of a device whose addition lost, it sends every entity again as its own edits. It also writes a snapshot, for those that can't read past one of its logs that builds on them.
-6. **Stop here** if something is still missing: a keyring version, or, on a new device, what the device that added it had read. After a day, a new device says in a read marker what it misses.
+5. **Surplus.** If this device has read logs that don't count, those of a removed device past its `lastLog` or of a device whose addition lost, it sends every entity again as its own edits. The same goes for a part of a snapshot that it applied, when the rest won't come any more and the logs didn't bring it either. It also writes a snapshot, for those that can't read past one of its logs that builds on them.
+6. **Stop here** if something is still missing: a keyring version, or, on a new device, what the device that added it had read. After a day, a new device, or one that takes a new ID, says in a read marker what it misses.
 7. **Write** an acknowledgment, the edits in logs of about 1 MB, unless it holds them, and a read marker if anything changed. Upload the outbox. When an object already exists, read it back: if this device signed it and it has the same body, it was sent before. If this device signed something else, also under a key it doesn't know, its database went back. Anything else is junk, which it replaces.
 8. **Clean up:** erase, collect blobs, write a snapshot if one is due, delete what nobody needs.
 
@@ -345,7 +345,7 @@ A device's database went back when the store shows a log, read marker or snapsho
 
 1. It makes a new device ID and keys. It reads everything into a new copy, its own old logs up to `lastLog` included, and waits until the store shows at least what it had read before. `lastLog` is the last of its logs that everyone can read: those a snapshot covers and the ones after, up to a number that's missing or was used twice. It writes a snapshot of that copy, signed by the new ID and sealed under the keyring version it follows, which the others ignore for now. Once all of it is safe in the store, it writes a keyring version, signed with its old keys, that removes the old ID and adds the new one. In this order, the snapshots and logs of the old ID, which stop counting, are never the only ones. If the store lacks a part of the snapshot a day later, the device writes another. What the store should have, but hasn't shown for a week, it goes on without: this device has it, and sends it in step 3.
 2. It reads everything again under the new ID.
-3. It merges in every entity it had, and sends what the vault lacks as its own. Erased ones stay erased.
+3. It merges in every entity it had, and sends what the vault lacks as its own. What it has erased stays erased, also when the store has lost the log that deleted it.
 4. For 60 days, on each sync, it looks for logs of its old ID that don't count, reads the edits it no longer has from them, and sends those as its own. The store may show them late.
 
 When the folder goes back to before the device took a new ID, the old ID's keys are gone. Then it keeps its entities but isn't in the vault. When it joins the same vault again, it merges them in like a device that starts over.
@@ -385,7 +385,7 @@ When every device is lost, the recovery code opens the vault.
 4. Read everything. If read markers, the listed logs, or the `lastLog` of removed devices show more than could be read, or a device has neither a read marker nor a snapshot, stop, unless the person accepts losing them. When they do and no other device is kept, what can't be applied is left out and the rest is read.
 5. Make a new device. Build the version, signed by `recovery` with a new vault key, that adds it and removes the others, except those the person keeps.
 6. Write a snapshot signed by the new device, wait until all of it is safe in the store, and then write the version. In this order, stopping or losing this device in between leaves the vault as it was.
-7. A device that was in the vault merges in every entity it had, like one that starts over. So the device of the healthy side loses nothing when the code settles a dispute.
+7. A device that was in the vault merges in every entity it had, like one that starts over. But it forgets which names it erased, and goes by the vault's snapshots: another side may have brought such an entity back. So does a device that joins the same vault again. So the device of the healthy side loses nothing when the code settles a dispute.
 
 **Changing the code.** The person enters the current code on a device. The device writes a version signed by `recovery` with the new recovery keys, a `recoveryProof` by them, and a new vault key. The old code then opens only what was written before. Needing the current code means a stolen device can't lock the person out. A change of the code keeps every removal and addition that crosses it ("After losing").
 

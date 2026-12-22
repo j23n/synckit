@@ -65,7 +65,8 @@ public struct SyncReport: Sendable, Equatable {
     /// Objects that the store lists but couldn't hand over. They hold up only
     /// what the same device wrote after them, and are tried again.
     public var unavailable: Set<String> = []
-    /// Devices that wrote more than this one can read yet. Normal for a
+    /// Devices that wrote more than this one can read yet, also removed ones
+    /// whose last edits only the device that removed them had. Normal for a
     /// moment. After a day this device asks the others for what it misses, so
     /// one that stays here for days is worth telling the person about.
     public var behind: Set<String> = []

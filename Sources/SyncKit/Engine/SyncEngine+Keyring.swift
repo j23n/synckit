@@ -183,7 +183,7 @@ extension SyncEngine {
     }
 
     /// Writes a keyring version with `change` on top of the winning version,
-    /// and keeps it pending until it is final. A change written again after
+    /// and keeps it pending until it can't lose any more. A change written again after
     /// its version, named `again`, lost always gets a new vault key, with the
     /// losing one in `earlier`.
     func writeKeyring(_ change: PendingChange, again: String? = nil, losingKey: SymmetricKey? = nil) async throws {
@@ -207,7 +207,7 @@ extension SyncEngine {
             }
         case let .replace(old, lastLog, new):
             // Signed with the old ID's keys, which wait in the Keychain until
-            // the version is final.
+            // the version can't lose any more.
             if ring.isCurrent(old), !ring.isCurrent(new.id), let stored = try secrets.read(Self.keyName(old)) {
                 next = try ring.child(signer: old, keys: PrivateKeys(serialized: stored), now: now, newKey: newKey, earlierKeys: earlier) { payload, details in
                     details[new.id] = details[old]

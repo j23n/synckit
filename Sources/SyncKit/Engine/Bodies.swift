@@ -78,7 +78,7 @@ struct SeenBody: Codable, Sendable, Equatable {
     var formats: [Int]
 }
 
-/// That a device follows a keyring version, so versions become final.
+/// That a device follows a keyring version (docs/FORMAT.md, "Forks").
 struct AckBody: Codable, Sendable {
     var version: Int
     var id: Data

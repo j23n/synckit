@@ -236,14 +236,14 @@ struct Keyring: Sendable {
         return Keyring(checked: checked, sealer: sealer, details: details)
     }
 
-    /// The same version with more keys for reading: those of versions that
-    /// lost.
     /// Whether every device that opens this version gets `key`.
     func holds(_ key: SymmetricKey) -> Bool {
         let id = Sealer.keyID(key, vault: vault)
         return payload.keyID == id || payload.earlier.contains { $0.keyID == id }
     }
 
+    /// The same version with more keys for reading: those of versions that
+    /// lost.
     func adding(readKeys: [Data: SymmetricKey]) -> Keyring {
         var sealer = sealer
         for (id, key) in readKeys where sealer.keys[id] == nil { sealer.keys[id] = key }

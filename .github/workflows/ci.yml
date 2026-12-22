@@ -1,11 +1,9 @@
-# j23n/apple-ci's shared jobs: Linux on every push, the Mac on pushes to main, by hand, and on a pull
-# request labeled ci:mac.
+# j23n/apple-ci's shared jobs: Linux on every push. The Mac's runner is slow, so its job runs only when
+# someone starts the workflow by hand. Before a release, run tools/ci-macos.sh on a Mac.
 name: CI
 
 on:
   push:
-  pull_request:
-    types: [labeled]
   workflow_dispatch:
 
 permissions:
@@ -13,7 +11,7 @@ permissions:
 
 # A newer push to the same branch cancels the run in progress.
 concurrency:
-  group: ci-${{ github.ref }}-${{ github.event.label.name }}
+  group: ci-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -29,6 +27,7 @@ jobs:
 
   # The Secure Enclave's code and Data Protection build only here.
   macos:
+    if: github.event_name == 'workflow_dispatch'
     uses: j23n/apple-ci/.github/workflows/macos.yml@main
     with:
       name: macOS · package and iOS Simulator

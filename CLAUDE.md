@@ -11,7 +11,7 @@ End-to-end encrypted sync for the j23n apps; the README says what it does and ho
 - **No cryptography of our own.** Use CryptoKit's API, which swift-crypto has on Linux.
 - **No dependencies** besides swift-crypto, automerge-swift and SQLCipher. zlib is the system's.
 - **Nothing readable on the disk.** What this device keeps goes into the database or a `BlobFile`, never into a plain file.
-- Everything builds and tests on Linux. Apple-only code goes inside `#if canImport(Darwin)` or `#if canImport(CryptoKit)`, and only CI's Mac job checks it.
+- Everything builds and tests on Linux. Apple-only code goes inside `#if canImport(Darwin)` or `#if canImport(CryptoKit)`, and only a Mac checks it: run `tools/ci-macos.sh` there, because CI has only Linux on a push.
 - **Every step is one transaction** (`Replica.change`), with the objects it sends in the outbox. The app can stop anywhere.
 - **The store lies about nothing but shows things late.** Never take a missing object as proof that it was deleted, and never throw a device's edits away because the store lacks something.
 - Automerge: never give two different changes the same actor and number (`SyncEngine.actor`). Object IDs of one document mean nothing in another. Don't use `forkAt`: it crashes on some histories in 0.7.2.

@@ -24,15 +24,20 @@ import Testing
         for device in [mac, phone] {
             for isOpen in [true, false] {
                 if !isOpen { await device.engine.close() }
-                var files = 0
-                for case let file as URL in try #require(FileManager.default.enumerator(at: device.folder, includingPropertiesForKeys: nil)) where !file.hasDirectoryPath {
+                var count = 0
+                for file in try files(in: device.folder) {
                     let data = try Data(contentsOf: file)
                     #expect(data.range(of: secret) == nil && data.range(of: Data("SQLite format".utf8)) == nil, "\(file.lastPathComponent)")
-                    files += data.isEmpty ? 0 : 1
+                    count += data.isEmpty ? 0 : 1
                 }
-                #expect(files >= 2)
+                #expect(count >= 2)
             }
         }
+    }
+
+    /// Lists them outside the async tests, where macOS has no enumerator.
+    private func files(in folder: URL) throws -> [URL] {
+        try #require(FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)).compactMap { $0 as? URL }.filter { !$0.hasDirectoryPath }
     }
 
     /// The folder came to another device, whose `SecretStore` has no key to it

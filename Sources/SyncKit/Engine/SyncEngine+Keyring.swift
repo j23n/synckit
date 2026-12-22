@@ -128,8 +128,25 @@ extension SyncEngine {
         if !acks.isEmpty { try main.change { $0.acks.merge(acks) { $0.union($1) } } }
 
         let tree = KeyringTree(versions, acks: state.acks)
-        guard case .follow(let choice)? = tree.outcome(following: current.id) else { throw SyncError.keyringStalemate }
-        let withheld = choice.withheld.mapValues { $0.subtracting(state.trusted) }
+        guard case .follow(let choice)? = tree.outcome(following: current.id) else {
+            // Blobs go up in calls of their own, and mustn't for anyone whom
+            // one of those versions removed.
+            let known = tree.lineage(of: current.id), listed = Set(current.devices.map(\.id))
+            let gone = versions.filter { !known.contains($0.id) }.reduce(into: Set<String>()) { $0.formUnion($1.payload.removed.map(\.id)) }
+            let held = gone.intersection(listed).subtracting([device]).subtracting(state.trusted)
+            if state.heldFor != held { try main.change { $0.heldFor = held } }
+            throw SyncError.keyringStalemate
+        }
+        // Before anything can fail, for the same reason.
+        var held = heldFor(choice, state)
+        if choice.version.id != current.id {
+            held.formUnion(state.heldFor)
+            if choice.version.payload.format > SyncFormat.version {
+                held.formUnion(Set(current.devices.map(\.id)).subtracting(choice.version.payload.devices.map(\.id)).subtracting([device]))
+            }
+        }
+        if state.heldFor != held { try main.change { $0.heldFor = held } }
+        let withheld = choice.withheld.mapValues { $0.subtracting(state.trusted).subtracting(state.oldIDs) }
         keyring?.withheld = withheld
         let last = choice.version
         report.isKeyringDisputed = choice.isDisputed

@@ -86,7 +86,10 @@ extension SyncEngine {
                 // those have, goes up first.
                 let fresh = try freshReplica(replacing.id)
                 defer { discard(fresh) }
-                var reading = SyncReport(), expected = [device: replacing.lastLog], asOther = session
+                var reading = SyncReport(), expected = state.applied, asOther = session
+                // Nor may a snapshot of the old ID go that has more of the
+                // others' edits than this one.
+                expected[device] = replacing.lastLog
                 for snapshot in state.snapshots where snapshot.device == device { expected.merge(snapshot.covers) { max($0, $1) } }
                 asOther.former = replacing
                 asOther.former?.id = device
@@ -111,6 +114,12 @@ extension SyncEngine {
             // wrote.
             guard let snapshot = replacing.snapshot, try await isStored(snapshot, objects) else {
                 report.isWaiting = true
+                // The store may have lost it. Then another goes up.
+                if let snapshot = replacing.snapshot, now.timeIntervalSince(snapshot.at) > Self.patience,
+                   !Set(try await objects.list("snap/\(replacing.id)/")).isSuperset(of: names(of: snapshot)) {
+                    replacing.snapshot = nil
+                    try main.change { $0.replacing = replacing }
+                }
                 return
             }
             let new = Keyring.Device(id: replacing.id, keys: keys.publicKeys, addedAt: now)
@@ -123,8 +132,10 @@ extension SyncEngine {
         }
     }
 
+    private func names(of snapshot: SyncState.SnapshotInfo) -> [String] { (0..<snapshot.parts).map { snapshot.part($0 + 1) } + [snapshot.index] }
+
     func isStored(_ snapshot: SyncState.SnapshotInfo, _ objects: any ObjectStore) async throws -> Bool {
-        for name in (0..<snapshot.parts).map({ snapshot.part($0 + 1) }) + [snapshot.index] {
+        for name in names(of: snapshot) {
             guard try await objects.isStored(name) else { return false }
         }
         return true

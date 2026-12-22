@@ -215,6 +215,36 @@ import Testing
         #expect(await new.engine.devices().contains { $0.id == macID })
     }
 
+    /// The iPhone puts a log in a snapshot that doesn't count in the end. The
+    /// snapshot still goes, with what was erased since.
+    @Test func aSnapshotWithLogsThatDontCountGoes() async throws {
+        let vault = TestVault(), photo = EntityID.random(kind: "photo")!
+        let devices = try await vault.devices("Mac", "iPhone", "Old"), mac = devices[0], phone = devices[1], old = devices[2]
+        try await mac.set(photo.description, "place", "Private")
+        try await vault.settle(devices)
+        let known = Set(vault.store.all.keys)
+        try await old.set("person:old", "name", "Late")
+        try await old.sync()
+        vault.clock.advance(days: 31)
+        try await phone.sync()
+        let snapshots = Set(vault.store.names("snap"))
+        #expect(!snapshots.isSubset(of: known))
+        vault.store.hide { !known.contains($0) && !$0.hasPrefix("keys/") && !$0.hasPrefix("ack/") }
+        // The store doesn't show the Mac what it writes either.
+        _ = try? await mac.engine.remove(await old.id)
+        vault.store.hide()
+        try await vault.settle([phone, mac])
+        #expect(await mac.engine.devices().count == 2)
+        try await mac.engine.delete(photo)
+        for _ in 0..<4 {
+            try await vault.settle([mac, phone])
+            vault.clock.advance(days: 2)
+        }
+        #expect(snapshots.isDisjoint(with: vault.store.names("snap")))
+        #expect(try await mac.value("person:old", "name") == "Late")
+        try await expectSame([mac, phone])
+    }
+
     /// The device whose snapshot everyone relied on is removed.
     @Test func aRemovedDevicesSnapshotIsReplaced() async throws {
         let vault = TestVault()

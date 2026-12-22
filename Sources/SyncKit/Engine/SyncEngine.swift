@@ -335,6 +335,17 @@ public actor SyncEngine {
         /// The last log that counts, of each removed device.
         var lastLogs: [String: Int] { Dictionary(ring.removed.map { ($0.id, $0.lastLog) }) { first, _ in first } }
 
+        /// `read` without the logs that don't count: those of a removed
+        /// device past its last one, or of a device whose addition lost.
+        func counted(_ read: [String: Int]) -> [String: Int] {
+            let lastLogs = lastLogs
+            return read.reduce(into: [:]) { result, entry in
+                if ring.isCurrent(entry.key) { result[entry.key] = entry.value } else if let last = lastLogs[entry.key] {
+                    result[entry.key] = min(entry.value, last)
+                }
+            }
+        }
+
         /// The keys to check what `writer` signed with, if it counts.
         func keys(of writer: String) -> PublicKeys? {
             if let current = ring.keys(of: writer) { return current }

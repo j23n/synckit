@@ -35,16 +35,22 @@ extension SyncEngine {
     /// the first sync failed: the code counts, and ``sync()`` goes on.
     ///
     /// - Parameter besidesOthers: set up another vault even if there is one,
-    ///   such as when nobody can get into it any more.
+    ///   such as when nobody can get into it any more. A device that is in one
+    ///   leaves it, such as when the recovery code is lost. Then ``sync()``,
+    ///   remove the other devices so that they learn of it, and download
+    ///   ``blobsElsewhere()`` first, because the blobs only in the old vault
+    ///   stay there.
     public func start(savedCode code: RecoveryCode, besidesOthers: Bool = false) async throws {
         try await exclusively {
-            guard phase == .off || phase == .removed else { throw SyncError.alreadySetUp }
+            guard phase == .off || phase == .removed || (phase == .on && besidesOthers) else { throw SyncError.alreadySetUp }
             if !besidesOthers { guard try await vaults().isEmpty else { throw SyncError.alreadySetUp } }
             let id = newID, keys = try PrivateKeys.generate(enclave: usesEnclave)
             let created = try Keyring.create(app: app.id, device: id, keys: keys, details: details, recovery: code.keys(app: app.id), now: now)
             try secrets.write(Self.keyName(id), keys.serialize())
             try main.change { state in
+                let old = state
                 state = SyncState(device: id)
+                state.leftVaults = old.leftVaults.union(old.vault.map { [$0] } ?? [])
                 // What waits there is from before, for another vault.
                 try main.takeBack(prefix: "")
                 // It goes up at the beginning of the first sync.
@@ -82,7 +88,7 @@ extension SyncEngine {
     func lookForOtherVaults(_ report: inout SyncReport) async throws {
         guard let setUpAt = state.setUpAt, now.timeIntervalSince(setUpAt) < 86400, let vault = state.vault,
               let mine = try state.first.map(Keyring.decode)?.id.hex else { return }
-        let others = try await vaults().filter { $0.key != vault }.map { (vault: $0.key, id: $0.value.id.hex) }
+        let others = try await vaults().filter { $0.key != vault && !state.leftVaults.contains($0.key) }.map { (vault: $0.key, id: $0.value.id.hex) }
         guard let other = others.min(by: { $0.id < $1.id }) else { return }
         report.otherVault = OtherVault(vault: other.vault, wins: other.id < mine)
     }

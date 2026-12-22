@@ -268,6 +268,8 @@ Nothing here is ever final. Two devices that see different versions could otherw
 
 If two devices set up a vault at the same time, there are two. For a day after setting one up, a device looks for another on each sync and reports it. The app asks the person whether another of their devices is setting up sync. If they say yes, the vault whose version 1 has the higher ID gives way: its device joins the other vault by pairing and takes its entities along. The app tells the person that this vault's recovery code is void. A device never switches vaults by itself, so the store can't move it by making up a vault.
 
+A person who lost the recovery code can set up a new vault from a device in the old one. That device removes the other devices from the old vault first, so that each of them asks the person to add it again, and leaves the old vault. It doesn't report a vault that it left. What's in the old vault stays in the store, and the old recovery code still opens it.
+
 ## Objects in the store
 
 | Name | Holds | Counts only when signed by |

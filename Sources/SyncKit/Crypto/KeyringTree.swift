@@ -5,8 +5,8 @@ import Foundation
 /// follow the same one (docs/FORMAT.md, "Forks").
 ///
 /// A removal voids what the removed device signed next to it or later. Where
-/// two devices removed each other, only the recovery code decides, and until
-/// then each device stays where it is.
+/// two devices removed each other, another device or the recovery code decides,
+/// and until then each device stays where it is.
 struct KeyringTree {
     /// Version 1 first, and parents before children.
     let versions: [Keyring.Checked]
@@ -160,7 +160,7 @@ struct KeyringTree {
                 // A device that is out, and that removed this one too, says
                 // nothing that this one should listen to.
                 if doubt.removed.contains(device), doubt.signer != Keyring.recoveryID, !listed.contains(doubt.signer) { return }
-                result.formUnion(doubt.removed.intersection(listed))
+                result.formUnion(doubt.removed.union(doubt.heirs).intersection(listed))
             }.subtracting([device])
         }
     }
@@ -168,6 +168,10 @@ struct KeyringTree {
     struct Doubt {
         var signer: String
         var removed: Set<String>
+        /// The devices that those added since, on the way to the followed
+        /// version, and that these added. One of them may be the same device
+        /// under a new ID.
+        var heirs: Set<String>
     }
 
     struct LostRemoval {
@@ -187,8 +191,8 @@ struct KeyringTree {
 
     enum Outcome {
         case follow(Choice)
-        /// These children of one version removed each other's signers. Only
-        /// the recovery code settles it.
+        /// The devices that signed these children of one version removed each
+        /// other, or changed the recovery code at once.
         case stalemate([Keyring.Checked])
     }
 
@@ -196,7 +200,9 @@ struct KeyringTree {
     ///
     /// - Parameter current: the ID of the version this device follows, if it
     ///   follows one.
-    func outcome(following current: Data? = nil) -> Outcome? {
+    /// - Parameter mayStay: whether such a device stays at a version when all
+    ///   that build on it are by devices that removed each other.
+    func outcome(following current: Data? = nil, mayStay: Bool = true) -> Outcome? {
         guard var version = versions.first else { return nil }
         let mine = current.map(lineage) ?? []
         var alive = Set(versions.map(\.id)), path: Set<Data> = [version.id], overruled: Set<Data> = [], isDisputed = false
@@ -253,7 +259,13 @@ struct KeyringTree {
             guard !possible.isEmpty else { break }
             // One that counts goes before those of devices that removed each
             // other, so that a fight between two holds up nobody else.
-            guard let best = possible.filter({ standing[$0.id] == .counts }).min(by: { $0.id.hex < $1.id.hex }) else { return .stalemate(possible) }
+            guard let best = possible.filter({ standing[$0.id] == .counts }).min(by: { $0.id.hex < $1.id.hex }) else {
+                // A device of the vault goes no further than what counts, and
+                // the person decides about those that removed each other.
+                guard mayStay, current != nil else { return .stalemate(possible) }
+                isDisputed = true
+                break
+            }
             version = best
             if plain[version.id] != .counts { isDisputed = true }
             path.insert(version.id)
@@ -274,8 +286,8 @@ struct KeyringTree {
         var lost = standing.filter { alive.contains($0.key) && !path.contains($0.key) }
         for id in unopposed.keys { lost[id] = .counts }
         for id in undecided.keys { lost[id] = .open }
-        addLost(to: &choice, path: path, mine: mine, lost)
         addDoubts(to: &choice, path: path, since: chosen)
+        addLost(to: &choice, path: path, mine: mine, lost)
         return .follow(choice)
     }
 
@@ -284,13 +296,27 @@ struct KeyringTree {
         /// since they left the path, and the number of the version where.
         var sides: [Data: (removed: Set<String>, fork: Int)] = [:]
         let known = Set(versions.filter { path.contains($0.id) }.flatMap { [$0.payload.keyID] + $0.payload.earlier.map(\.keyID) })
+        /// The devices that any of `devices` added on the path after version
+        /// `fork`, and that these added.
+        func heirs(of devices: Set<String>, after fork: Int) -> Set<String> {
+            var adders = devices, result: Set<String> = []
+            for version in versions where version.version > fork && path.contains(version.id) && adders.contains(version.payload.signer) {
+                let added = Set(version.payload.devices.map(\.id)).subtracting(byID[version.payload.parent]?.payload.devices.map(\.id) ?? [])
+                adders.formUnion(added)
+                result.formUnion(added)
+            }
+            return result
+        }
         for version in versions where !path.contains(version.id) {
             guard let parent = byID[version.payload.parent] else { continue }
             let before = sides[parent.id] ?? ([], parent.version), gone = removed[version.id] ?? []
             sides[version.id] = (before.removed.union(gone), before.fork)
             guard before.fork >= chosen else { continue }
-            if !gone.isEmpty { choice.doubts.append(Doubt(signer: version.payload.signer, removed: gone)) }
-            if !known.contains(version.payload.keyID) { choice.withheld[version.payload.keyID, default: []].formUnion(before.removed.union(gone)) }
+            if !gone.isEmpty { choice.doubts.append(Doubt(signer: version.payload.signer, removed: gone, heirs: heirs(of: gone, after: before.fork))) }
+            if !known.contains(version.payload.keyID) {
+                let all = before.removed.union(gone)
+                choice.withheld[version.payload.keyID, default: []].formUnion(all.union(heirs(of: all, after: before.fork)))
+            }
         }
     }
 
@@ -327,7 +353,7 @@ struct KeyringTree {
         var result: [Keyring.Checked] = [], open: [Data?] = [nil], seen: Set<Data?> = []
         while let next = open.popLast() {
             guard seen.insert(next).inserted else { continue }
-            switch outcome(following: next) {
+            switch outcome(following: next, mayStay: false) {
             case .follow(let choice): if !result.contains(where: { $0.id == choice.version.id }) { result.append(choice.version) }
             case .stalemate(let children): open += children.map(\.id)
             case nil: break
@@ -344,6 +370,9 @@ struct KeyringTree {
         let candidates = versions.filter { lost[$0.id] != nil && byID[$0.payload.parent] != nil }
         let isSigned = { (version: Keyring.Checked) in version.payload.signer == Keyring.recoveryID || current.contains(version.payload.signer) }
         let removedElsewhere = candidates.filter(isSigned).reduce(into: Set<String>()) { $0.formUnion(removed[$1.id] ?? []) }
+        // Nobody else adds what a device added that may be stolen. It does so
+        // itself, if it's not.
+        let doubted = choice.doubts.reduce(into: Set<String>()) { $0.formUnion($1.removed.union($1.heirs)) }
         var removals: [String: LostRemoval] = [:], additions: Set<String> = []
         for version in candidates {
             let wasFollowed = mine.contains(version.id)
@@ -358,7 +387,7 @@ struct KeyringTree {
                 removals[entry.id] = LostRemoval(device: entry, wasFollowed: wasFollowed, counts: counts, at: version.payload.createdAt)
             }
             // A device that took a new ID does that again itself.
-            guard isSigned(version), !version.payload.removed.contains(where: { $0.id == version.payload.signer }),
+            guard isSigned(version), !doubted.contains(version.payload.signer), !version.payload.removed.contains(where: { $0.id == version.payload.signer }),
                   let parent = byID[version.payload.parent] else { continue }
             for device in version.payload.devices where !parent.payload.devices.contains(where: { $0.id == device.id })
                 && !current.contains(device.id) && !gone.contains(device.id) && !removedElsewhere.contains(device.id) && additions.insert(device.id).inserted {

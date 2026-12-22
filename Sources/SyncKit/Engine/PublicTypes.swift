@@ -88,9 +88,10 @@ public struct SyncReport: Sendable, Equatable {
     /// device again helps.
     public var isLeftOut = false
     /// Two devices removed each other. This device stays with the list of
-    /// devices it follows and goes on, but others may follow the other one.
-    /// Show the list. ``SyncEngine/recover(with:keeping:keepingEdits:side:acceptingLosses:)``
-    /// on a device that the person still has settles it. Also when the recovery
+    /// devices it follows and goes on, but others may follow another one.
+    /// Show the list. If ``heldFor`` names both, removing the lost one here
+    /// settles it. Otherwise ``SyncEngine/recover(with:keeping:keepingEdits:side:acceptingLosses:)``
+    /// on a device that the person still has does. Also when the recovery
     /// code was changed on two devices at once: then add the devices with the
     /// one code again from a device with the other, remove their old IDs, and
     /// call ``SyncEngine/giveUpOtherSides()``. Until it's settled, nothing is

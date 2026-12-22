@@ -146,6 +146,30 @@ import Testing
         #expect(settled > Self.seeds.count / 4)
     }
 
+    /// A device that follows a version and looks again comes to rest, and all
+    /// that aren't disputed rest at the same one.
+    @Test func nobodyGoesBackAndForth() throws {
+        for seed in Self.seeds {
+            let (world, _) = Self.history(seed, thief: seed % 2 == 0, code: seed % 3 == 0), tree = world.tree(nil)
+            var together: Set<Data> = []
+            for owner in world.owners where !owner.isOut {
+                var current = owner.current.id, isAtRest = false, choice: KeyringTree.Choice?
+                for _ in 0..<4 where !isAtRest {
+                    guard case .follow(let next)? = tree.outcome(following: current), next.version.payload.devices.contains(where: { $0.id == owner.id }) else {
+                        choice = nil
+                        break
+                    }
+                    isAtRest = next.version.id == current
+                    (current, choice) = (next.version.id, next)
+                }
+                guard let choice else { continue }
+                #expect(isAtRest, "seed \(seed)")
+                if !choice.isDisputed { together.insert(current) }
+            }
+            #expect(together.count <= 1, "seed \(seed)")
+        }
+    }
+
     /// Whoever saw the stolen device removed never follows a version that has
     /// it, whatever it and the devices it adds write, or sends nothing until
     /// it's removed there too or the person has decided.
@@ -161,7 +185,11 @@ import Testing
                 guard case .follow(let choice)? = world.tree(nil).outcome(following: before.id) else { continue }
                 removals += 1
                 let isListed = choice.version.payload.devices.contains { $0.id == thief }
-                #expect(!isListed || choice.doubted(by: world.owners[index].id).contains(thief), "seed \(seed)")
+                let doubted = choice.doubted(by: world.owners[index].id)
+                #expect(!isListed || doubted.contains(thief), "seed \(seed)")
+                // Nor do the devices it adds, unless one was left in the vault.
+                let left = Set(before.payload.devices.map(\.id)), listed = Set(choice.version.payload.devices.map(\.id))
+                if left.isDisjoint(with: stolen) { #expect(listed.intersection(stolen).isSubset(of: doubted), "seed \(seed)") }
             }
         }
         #expect(removals > Self.seeds.count / 6)

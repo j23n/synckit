@@ -167,6 +167,115 @@ import Testing
         try await home.expectSecret()
     }
 
+    /// The device writes a version that takes a new ID for it, as one that
+    /// starts over does, or that adds another one.
+    private func change(_ phone: TestDevice, _ vault: TestVault, takesNewID: Bool) async throws -> String {
+        let id = await phone.id, keys = try #require(await phone.engine.keys), ring = try #require(await phone.engine.keyring)
+        let new = try PrivateKeys.generate(enclave: false), newID = UUID().uuidString.lowercased(), last = await phone.engine.state.applied[id] ?? 0
+        let next = try ring.child(signer: id, keys: keys, now: vault.clock.now, newKey: SymmetricKey(size: .bits256)) { payload, details in
+            details[newID] = details[id]
+            if takesNewID { SyncEngine.remove(id, last, &payload) }
+            payload.devices.append(.init(id: newID, keys: new.publicKeys, addedAt: vault.clock.now))
+        }
+        try await VaultStore(base: vault.store, vault: ring.vault).create(next.name, next.object)
+        return newID
+    }
+
+    /// The stolen iPhone is listed again, and takes a new ID or adds another
+    /// device. That one is asked about too, and gets nothing.
+    @Test(arguments: [true, false]) func aNewIDIsAskedAboutToo(takesNewID: Bool) async throws {
+        let home = try await Household(), vault = home.vault
+        try await home.cross()
+        try await home.pad.set("person:ada", "early", "After the removal")
+        try await home.pad.sync()
+        try await home.hold()
+        try await home.phone.sync()
+        let new = try await change(home.phone, vault, takesNewID: takesNewID), logs = Set(vault.store.names("log"))
+        try await home.pad.set("person:ada", "secret", "After the removal")
+        #expect(try await home.pad.sync().heldFor == (takesNewID ? [new] : [new, home.stolen]))
+        vault.clock.advance(days: 1.5)
+        try await home.pad.sync()
+        #expect(Set(vault.store.names("log")).isSubset(of: logs))
+        let ring = try #require(await home.pad.engine.keyring), before = try #require(await home.mac.engine.keyring)
+        #expect(!ring.payload.earlier.contains { $0.keyID == before.payload.keyID })
+        if !takesNewID { try await home.pad.engine.remove(home.stolen) }
+        try await home.pad.engine.remove(new)
+        #expect(try await home.pad.sync().heldFor.isEmpty)
+        #expect(Set(await home.pad.engine.devices().map(\.name)) == ["Studio", "iPad"])
+    }
+
+    /// The same where a change of the code crossed the removal.
+    @Test func aNewIDAfterAChangeOfTheCode() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone", "iPad"), mac = devices[0], phone = devices[1], pad = devices[2]
+        let removal = try await added(vault) { try await mac.engine.remove(await phone.id) }
+        vault.store.hide { removal.contains($0) }
+        try await pad.engine.changeRecoveryCode(from: vault.code, to: RecoveryCode())
+        try await phone.sync()
+        let new = try await change(phone, vault, takesNewID: true)
+        vault.store.hide()
+        for _ in 0..<3 {
+            for device in [mac, pad] { #expect(try await device.sync().heldFor == [new]) }
+            vault.clock.advance(days: 1.5)
+        }
+        try await pad.engine.remove(new)
+        try await vault.settle([mac, pad])
+        #expect(try await mac.sync().heldFor.isEmpty)
+    }
+
+    /// Two devices removed each other, and a third had followed neither. The
+    /// person removes the stolen one there, without the recovery code. Until
+    /// then nothing goes up, files included.
+    @Test func aThirdDeviceSettlesAFight() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone", "iPad"), mac = devices[0], phone = devices[1], pad = devices[2]
+        let macID = await mac.id, stolen = await phone.id
+        try await pad.engine.attach(pad.file(1000), to: entityID("album:a"), as: "cover")
+        try await pad.sync()
+        let first = try await added(vault) { try await mac.engine.remove(stolen) }
+        vault.store.hide { first.contains($0) }
+        try await phone.engine.remove(macID)
+        vault.store.hide()
+        let report = try await pad.sync()
+        #expect(report.isKeyringDisputed)
+        #expect(report.heldFor == [macID, stolen])
+        try await pad.engine.uploadBlobs()
+        #expect(vault.store.names("blob").isEmpty)
+        try await pad.engine.remove(stolen)
+        if try await pad.sync().heldFor.contains(macID) { try await pad.engine.trust(macID) }
+        for _ in 0..<2 {
+            try await vault.settle([pad, mac])
+            for device in [pad, mac] { try await device.engine.uploadBlobs() }
+        }
+        #expect(vault.store.names("blob").count == 1)
+        try await expectSame([pad, mac])
+        for device in [pad, mac] {
+            #expect(try await !device.sync().isKeyringDisputed)
+            #expect(Set(await device.engine.devices().map(\.name)) == ["Mac", "iPad"])
+        }
+        await #expect(throws: SyncError.removed) { try await phone.sync() }
+    }
+
+    /// The Mac makes its removal again on top of a third device's version.
+    /// That still stops nobody.
+    @Test func aFightThatMovesOnStopsNobody() async throws {
+        for _ in 0..<4 {
+            let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone", "iPad", "Studio")
+            let mac = devices[0], phone = devices[1], pad = devices[2], studio = devices[3], macID = await mac.id, stolen = await phone.id
+            let first = try await added(vault) { try await mac.engine.remove(stolen) }
+            vault.store.hide { first.contains($0) }
+            let second = try await added(vault) { try await phone.engine.remove(macID) }
+            vault.store.hide { first.contains($0) || second.contains($0) }
+            try await vault.pair(try vault.device("New"), via: pad)
+            vault.store.hide()
+            #expect(try await studio.sync().heldFor == [macID, stolen])
+            try await mac.sync()
+            #expect(try await studio.sync().heldFor == [macID, stolen])
+            try await studio.engine.trust(macID)
+            try await studio.engine.remove(stolen)
+            try await vault.settle([studio, mac, pad])
+            for device in [studio, mac, pad] { #expect(await !device.engine.devices().contains { $0.id == stolen }) }
+        }
+    }
+
     /// Two devices removed each other. Changing the code chooses nobody.
     @Test func changingTheCodeAnswersNothing() async throws {
         let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone", "iPad"), pad = devices[2], stolen = await devices[1].id

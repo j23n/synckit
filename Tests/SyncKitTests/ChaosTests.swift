@@ -88,6 +88,8 @@ import Testing
                     }
                 }
             }
+            // One that another change left out can't add anyone.
+            guard await !existing.device.engine.state.isLeftOut else { return await new.device.engine.cancelJoining() }
             Issue.record("didn't join")
         }
 

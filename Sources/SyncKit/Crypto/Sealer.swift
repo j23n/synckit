@@ -35,8 +35,9 @@ public enum SyncError: Error, Equatable, Sendable {
     case notOnEverySide(String)
     /// The vault uses a newer format than this app knows.
     case needsNewerApp
-    /// Two keyring versions removed each other's signers: only the recovery
-    /// code settles it.
+    /// The recovery code was changed on several devices at once, and this one
+    /// is on neither side, or devices removed each other, and this one comes
+    /// from outside. The recovery code settles it.
     case keyringStalemate
     /// The store holds something else under a name this device wrote.
     case replaced(String)

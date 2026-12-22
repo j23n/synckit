@@ -564,7 +564,9 @@ import Testing
         try await phone.set("person:phone", "name", "iPhone")
         _ = try? await phone.engine.remove(await mac.id)
         vault.store.hide()
-        await #expect(throws: SyncError.keyringStalemate) { try await devices[2].sync() }
+        let report = try await devices[2].sync()
+        #expect(report.isKeyringDisputed)
+        #expect(report.heldFor == [await mac.id, await phone.id])
         try await mac.set("person:mac", "note", "Unsent")
         try await mac.engine.recover(with: vault.code, keeping: [await devices[2].id], keepingEdits: false)
         try await devices[2].sync()

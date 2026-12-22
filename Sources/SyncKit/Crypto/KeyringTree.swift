@@ -80,10 +80,14 @@ struct KeyringTree {
 
     private func winner(of siblings: [Keyring.Checked], parent: Keyring.Checked, mine: Set<Data>) -> Keyring.Checked? {
         // One whose signer another side removed is out, also when that one is
-        // out itself. Two by the same signer don't put each other out.
+        // out itself. Two by the same device don't put each other out. Two by
+        // the same recovery code do: when the person replaced it, whoever has
+        // the old one may have signed the other.
         let candidates = siblings.filter { child in
-            let signer = Self.signer(of: child, parent: parent)
-            return !siblings.contains { Self.signer(of: $0, parent: parent) != signer && removed[$0.id]?.contains(signer) == true }
+            let signer = Self.signer(of: child, parent: parent), isRecovery = child.signed.signer == Keyring.recoveryID
+            return !siblings.contains {
+                $0.id != child.id && (isRecovery || Self.signer(of: $0, parent: parent) != signer) && removed[$0.id]?.contains(signer) == true
+            }
         }
         guard candidates.isEmpty else {
             let byRecovery = candidates.filter { $0.signed.signer == Keyring.recoveryID }

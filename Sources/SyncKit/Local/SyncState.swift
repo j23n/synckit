@@ -141,7 +141,7 @@ enum PendingChange: Codable, Sendable {
     /// This device's old ID replaced by a new one, after its database went
     /// back. Signed with the old ID's keys.
     case replace(old: String, lastLog: Int, new: Keyring.Device)
-    /// A new recovery code, signed with the current one. Both codes wait in
+    /// A new recovery code, approved with the current one. Both codes wait in
     /// the Keychain, under this ID, until the version can't
     /// lose any more.
     case recovery(String)

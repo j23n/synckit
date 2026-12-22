@@ -11,6 +11,7 @@ This is format 1, and it isn't final: it can still change without a migration un
 | The store: the iCloud account, or Apple | How many vaults, devices, edits and blobs there are, how big they are within a padding bucket, when they were written and by which device ID, and the devices' public keys. They can delete objects or hold new ones back, which stops sync or delays it. They can't read anything, and devices refuse anything they change, add, move or replay. |
 | A recording of the store and a future quantum computer | The same. The key exchange and the signatures are post-quantum, and the ciphers use 256-bit keys. |
 | The store and the recovery code | Everything |
+| The store and a recovery code that was replaced | What was written before the change, and what a device writes until it has seen the change. If the vault was recovered with that code before, they can also stop sync. |
 | An unlocked device in the vault | Everything on it, and everything written while it stays in the vault. It can add and remove devices. It can't change the recovery code, so the person can always take the vault back with it. |
 | A device that was removed | What it already had, and while it still reaches the store, the objects that went up before the removal, blobs included. Once every device has seen the removal, it can't read anything new, and nothing it writes counts. Until then, a device that hasn't seen the removal may pass its edits on. |
 | The pairing code, seen while it's offered | Nothing, unless they can also write to the store. Then they can try to put their device in place of the person's, or the person's device in a vault of their own. Either way the two screens show different confirmation numbers, unless the attacker guesses right, one chance in a million. |
@@ -151,7 +152,7 @@ The keyring's `details` and `earlier` keys are sealed with step 4 alone: no enve
 The keyring says who is in the vault. It's stored in plain view, signed, because a new device must be able to check it before it has any key.
 
 ```
-Signed  { payload: bytes, signer, signatures, recoveryProof? }
+Signed  { payload: bytes, signer, signatures, recoveryProof?, recoveryApproval? }
           signatures over "j23n-sync/1/keyring\0" + payload
 Payload { format, app, vault, version, parent, createdAt,
           devices: [{id, keys, addedAt}],
@@ -167,7 +168,7 @@ Payload { format, app, vault, version, parent, createdAt,
 - `format` is the protocol version. `vault` is a lowercase UUID, made once. `parent` is the parent version's ID, empty in version 1.
 - `vaultKeys` holds the current vault key sealed to each device and to `recovery`. `earlier` holds every older vault key the signer knows of, those of versions that lost included, sealed under the current one with the name `earlier/<key ID in hex>`.
 - `details` holds the devices' names, sealed under the name `details/<version number>`.
-- `recoveryProof` is a signature by the recovery key named in the payload. It's on version 1 and on every version that changes `recovery`, so a recovery code can tell the real vault from one the store made up.
+- `recoveryProof` is a signature by the recovery key named in the payload. It's on version 1 and on every version that changes `recovery`, so a recovery code can tell the real vault from one the store made up. `recoveryApproval` is a signature by the parent's recovery key, on every version that changes `recovery`.
 
 ### Checking a version
 
@@ -180,7 +181,7 @@ A version C is a valid child of version P when:
 3. Every ID in `C.devices` is a lowercase UUID, and no ID is in it twice, in `C.removed` twice, or in both.
 4. Everything in `P.removed` is in `C.removed`, unchanged. Every device of P is in `C.devices` or `C.removed`, with the same keys. Whatever else is in `C.removed` was in `P.devices`.
 5. If C removes a device or changes `recovery`, its key ID isn't P's.
-6. If C changes `recovery`, it is signed by `recovery` (P's), and its `recoveryProof` verifies with the new recovery key.
+6. If C changes `recovery`, its signer is a device, its `recoveryApproval` verifies with P's recovery key, and its `recoveryProof` with the new one.
 
 A version that fails is ignored.
 
@@ -190,7 +191,7 @@ Two devices can change the keyring at once, so a version can have more than one 
 
 A child's **side** is the child and everything that descends from it. A side **removes** a signer when a version on it removes that device, or changes the recovery code when the signer is the recovery key.
 
-1. A child whose signer is removed by the side of another child is out. This holds even if that other child is out too, and it doesn't apply between two children with the same signer. So a device that's being removed can't undo its removal, or that of an earlier version, however late it writes.
+1. A child whose signer is removed by the side of another child is out. This holds even if that other child is out too, and it doesn't apply between two children signed by the same device. It does apply between two signed by the recovery key. So a device that's being removed can't undo its removal, or that of an earlier version, however late it writes, and neither can someone with a recovery code that was replaced.
 2. Among the children left, those signed by `recovery` go before those signed by a device, and then the lowest ID wins.
 3. If none is left, their signers removed each other:
    - If exactly one side holds a version signed by the parent's recovery key, and no side changed the recovery code, that side wins.
@@ -318,7 +319,7 @@ When every device is lost, the recovery code opens the vault.
 5. Make a new device. Build the version, signed by `recovery` with a new vault key, that adds it and removes the others, except those the person keeps.
 6. Write a snapshot signed by the new device, and then the version. In this order, stopping in between leaves the vault as it was.
 
-**Changing the code.** The person enters the current code on a device. The device writes a version signed by `recovery` with the new recovery keys, a `recoveryProof` by them, and a new vault key. The old code then opens only what was written before. Needing the current code means a stolen device can't lock the person out.
+**Changing the code.** The person enters the current code on a device. The device writes a version, signed with its own keys, with the new recovery keys, a `recoveryProof` by them, a `recoveryApproval` by the current ones, and a new vault key. The old code then opens only what was written before, and versions signed with it lose to the change ("Forks"). A device signs it because someone who has only the old code has no device in the vault, so they can't make a change of their own that would compete with the person's. Needing the current code means a stolen device can't lock the person out.
 
 **Losing the code.** A lost code can't be replaced in the same vault. A device sets up another vault from its own copy, and the others join it.
 
@@ -340,7 +341,8 @@ SealedKey      { encapsulated: data, ciphertext: data }
 Device         { id: string, keys: PublicKeys, addedAt: date }
 Removed        { id: string, keys: PublicKeys, lastLog: integer }
 Details        { name: string, kind: string }                  kind: such as "mac", "iphone" or "ipad"
-Signed         { payload: data, signer: string, signatures: Signatures, recoveryProof?: Signatures }
+Signed         { payload: data, signer: string, signatures: Signatures, recoveryProof?: Signatures,
+                 recoveryApproval?: Signatures }
 Payload        { format: integer, app: string, vault: string, version: integer, parent: data,
                  createdAt: date, devices: [Device], removed: [Removed], recovery: PublicKeys,
                  keyID: data, vaultKeys: [{recipient: string, key: SealedKey}],
@@ -360,7 +362,7 @@ PairReply      { version: integer, id: data, requester: PublicKeys, applied: {st
 ```
 
 - **Keys:** `agreement` is X-Wing's raw public key, `mldsa` ML-DSA-65's raw public key, and `p256` the uncompressed X9.63 point (65 bytes). Private keys made from a seed use the 32-byte seed form.
-- **Signatures:** `mldsa` is pure ML-DSA-65 with an empty context. `p256` is ECDSA with SHA-256, as raw `r ‖ s` (64 bytes). `recoveryProof` signs the same bytes as the keyring's own signatures.
+- **Signatures:** `mldsa` is pure ML-DSA-65 with an empty context. `p256` is ECDSA with SHA-256, as raw `r ‖ s` (64 bytes). `recoveryProof` and `recoveryApproval` sign the same bytes as the keyring's own signatures.
 - **Strings** go into HKDF salts, HPKE data and signed messages as UTF-8. Hex is lowercase. The signer and recipient for the recovery key is the literal `recovery`.
 - **Automerge:** `heads` is the document's change hashes, sorted, 32 bytes each, joined. `document` is Automerge's `save()`.
 - **Dates** are property list dates.

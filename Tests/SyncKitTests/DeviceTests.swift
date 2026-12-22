@@ -1,4 +1,5 @@
 import Automerge
+import Crypto
 import Foundation
 import Testing
 @testable import SyncKit
@@ -402,6 +403,68 @@ import Testing
         try await mac.sync()
         try await expectSame([mac, fresh])
         #expect(await fresh.engine.devices().count == 2)
+    }
+
+    enum Forgery: CaseIterable { case addsADevice, removesTheOthersToo, changesTheCodeToo }
+
+    /// The code leaked, so the person changed it. Whoever has the old one, and
+    /// can write to the store, puts a version next to the change.
+    @Test(arguments: Forgery.allCases) func aReplacedCodeOpensNothingNew(_ forgery: Forgery) async throws {
+        let vault = TestVault()
+        let devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1]
+        let macID = await mac.id, before = try #require(await mac.engine.keyring)
+        try await mac.engine.changeRecoveryCode(from: vault.code, to: RecoveryCode())
+        try await vault.settle(devices)
+        let change = try #require(await mac.engine.keyring)
+
+        let leaked = try vault.code.keys(app: testApp.id), attacker = try PrivateKeys.generate(enclave: false), id = UUID().uuidString.lowercased()
+        let opened = try Keyring.open(before.checked, reader: Keyring.recoveryID, keys: leaked)
+        var forged: [Keyring]
+        // The lowest ID wins between versions that don't compete otherwise.
+        repeat {
+            forged = [try opened.child(signer: Keyring.recoveryID, keys: leaked, now: vault.clock.now, newKey: SymmetricKey(size: .bits256)) { payload, details in
+                if forgery == .removesTheOthersToo { SyncEngine.remove(macID, 0, &payload, &details) }
+                payload.devices.append(.init(id: id, keys: attacker.publicKeys, addedAt: vault.clock.now))
+                details[id] = .init(name: "Mac mini", kind: "mac")
+            }]
+        } while forged[0].id.hex > change.id.hex
+        if forgery == .changesTheCodeToo {
+            let own = try RecoveryCode().keys(app: testApp.id)
+            forged.append(try forged[0].child(signer: id, keys: attacker, now: vault.clock.now, newKey: SymmetricKey(size: .bits256), proof: own,
+                                              approval: leaked) { payload, details in
+                payload.recovery = own.publicKeys
+                SyncEngine.remove(macID, 0, &payload, &details)
+            })
+        }
+        for version in forged { vault.store.all["keys/\(version.vault)/\(version.version)/\(version.id.hex)"] = version.object }
+        try await vault.settle(devices)
+        try await phone.set("person:ada", "note", "Written after the change")
+        try await vault.settle(devices)
+        try await expectSame(devices)
+        for device in devices {
+            #expect(await device.engine.keyring?.id == change.id)
+            #expect(await device.engine.devices().count == 2)
+        }
+    }
+
+    /// Both devices change the code before either sees the other's change.
+    /// One change holds, on both.
+    @Test func twoNewCodesAtOnceLeaveOne() async throws {
+        let vault = TestVault(), codes = [RecoveryCode(), RecoveryCode()]
+        let devices = try await vault.devices("Mac", "iPhone"), known = Set(vault.store.all.keys)
+        try await devices[0].engine.changeRecoveryCode(from: vault.code, to: codes[0])
+        let unseen = Set(vault.store.all.keys).subtracting(known)
+        vault.store.hide { unseen.contains($0) }
+        try await devices[1].engine.changeRecoveryCode(from: vault.code, to: codes[1])
+        vault.store.hide()
+        try await vault.settle(devices, rounds: 5)
+        let ring = try #require(await devices[0].engine.keyring)
+        #expect(await devices[1].engine.keyring?.id == ring.id)
+        #expect(try codes.filter { try $0.keys(app: testApp.id).publicKeys == ring.payload.recovery }.count == 1)
+        for device in devices { #expect(device.secrets.names.count == 1) }
+        try await devices[1].set("person:ada", "note", "Later")
+        try await vault.settle(devices)
+        try await expectSame(devices)
     }
 
     /// Two devices remove each other: only the code settles it.

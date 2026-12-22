@@ -220,8 +220,8 @@ extension SyncEngine {
                 try secrets.read("recovery/\(id)/\(name)").flatMap { RecoveryCode(String(decoding: $0, as: UTF8.self)) }?.keys(app: app.id)
             }
             // When someone else changed the code first, this change is void.
-            if let signing = try code("current"), let proof = try code("new"), ring.payload.recovery == signing.publicKeys {
-                next = try ring.child(signer: Keyring.recoveryID, keys: signing, now: now, newKey: newKey, earlierKeys: earlier, proof: proof) { payload, _ in
+            if let keys, ring.isCurrent(device), let approval = try code("current"), let proof = try code("new"), ring.payload.recovery == approval.publicKeys {
+                next = try ring.child(signer: device, keys: keys, now: now, newKey: newKey, earlierKeys: earlier, proof: proof, approval: approval) { payload, _ in
                     payload.recovery = proof.publicKeys
                 }
             }

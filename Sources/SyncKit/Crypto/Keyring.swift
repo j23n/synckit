@@ -56,6 +56,9 @@ struct Keyring: Sendable {
         /// On version 1 and on every version that changes `recovery`, so a
         /// recovery code can tell the real vault from one the store made up.
         var recoveryProof: Signatures?
+        /// By the parent's recovery key, on every version that changes
+        /// `recovery`, so a device can't change it without the current code.
+        var recoveryApproval: Signatures?
     }
 
     /// A version that decoded, before anyone opened it.
@@ -129,7 +132,7 @@ struct Keyring: Sendable {
     /// child uses that vault key and seals the others under it, with
     /// `earlierKeys` too: those of a version of this device's that lost.
     func child(signer: String, keys: PrivateKeys, now: Date, newKey: SymmetricKey? = nil, earlierKeys: [SymmetricKey] = [],
-               proof: PrivateKeys? = nil, _ change: (inout Payload, inout [String: Details]) -> Void) throws -> Keyring {
+               proof: PrivateKeys? = nil, approval: PrivateKeys? = nil, _ change: (inout Payload, inout [String: Details]) -> Void) throws -> Keyring {
         var payload = payload, details = details, sealer = sealer
         for key in earlierKeys { sealer.add(key) }
         payload.version += 1
@@ -143,11 +146,11 @@ struct Keyring: Sendable {
             payload.keyID = sealer.current
             payload.vaultKeys = []
         }
-        return try Self.make(payload, sealer: sealer, details: details, signer: signer, keys: keys, proof: proof)
+        return try Self.make(payload, sealer: sealer, details: details, signer: signer, keys: keys, proof: proof, approval: approval)
     }
 
     private static func make(_ base: Payload, sealer: Sealer, details: [String: Details], signer: String, keys: PrivateKeys,
-                             proof: PrivateKeys?) throws -> Keyring {
+                             proof: PrivateKeys?, approval: PrivateKeys? = nil) throws -> Keyring {
         var payload = base
         let vaultKey = try sealer.currentKey
         let recipients = payload.devices.map { ($0.id, $0.keys) } + [(recoveryID, payload.recovery)]
@@ -164,7 +167,7 @@ struct Keyring: Sendable {
         payload.details = try sealer.seal(Wire.encode(details), name: "details/\(payload.version)", padded: false)
         let bytes = try Wire.encode(payload)
         let signed = Signed(payload: bytes, signer: signer, signatures: try keys.sign(message(bytes)),
-                            recoveryProof: try proof?.sign(message(bytes)))
+                            recoveryProof: try proof?.sign(message(bytes)), recoveryApproval: try approval?.sign(message(bytes)))
         let object = try Wire.encode(signed)
         return Keyring(checked: Checked(payload: payload, signed: signed, object: object), sealer: sealer, details: details)
     }
@@ -212,7 +215,11 @@ struct Keyring: Sendable {
         let changesRecovery = c.recovery != p.recovery
         if !newlyRemoved.isEmpty || changesRecovery, c.keyID == p.keyID { return false }
         if changesRecovery {
-            guard child.signed.signer == recoveryID, let proof = child.signed.recoveryProof, c.recovery.verify(proof, over: message(child.signed.payload)) else { return false }
+            // Signed by a device, so that someone who has only the old code
+            // can't replace it too.
+            let message = message(child.signed.payload)
+            guard child.signed.signer != recoveryID, let proof = child.signed.recoveryProof, c.recovery.verify(proof, over: message),
+                  let approval = child.signed.recoveryApproval, p.recovery.verify(approval, over: message) else { return false }
         }
         return true
     }

@@ -28,7 +28,7 @@ let engine = try SyncEngine(
 // Works with no connection and before sync is set up.
 guard let id = EntityID.random(kind: "person") else { return }
 try await engine.edit(id) { try $0.put(obj: .ROOT, key: "name", value: .String("Ada")) }
-try await engine.attach(photoFile, to: id, as: "avatar")
+try await engine.attach(photoFile, to: id, as: "avatar")   // a file or Data
 
 // The first device. Show the code first, and go on once the person saved it.
 let code = RecoveryCode()

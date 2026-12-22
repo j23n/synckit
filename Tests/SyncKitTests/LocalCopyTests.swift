@@ -35,6 +35,19 @@ import Testing
         }
     }
 
+    /// Content from memory makes the same blob as a file, at each size where
+    /// the number of chunks changes.
+    @Test(arguments: [0, 1, BlobReference.chunkSize, BlobReference.chunkSize + 1]) func contentFromMemoryIsLikeAFile(size: Int) async throws {
+        let mac = try await TestVault().first(), id = entityID("person:ada"), content = content(size, seed: 5)
+        // A slice doesn't start at 0.
+        let reference = try await mac.engine.attach((Data([1, 2]) + content).dropFirst(2), to: id, as: "avatar")
+        let source = mac.folder.appendingPathComponent("source")
+        try content.write(to: source)
+        let other = try await mac.engine.attach(source, to: id, as: "copy")
+        #expect(reference.size == size && (reference.size, reference.hash) == (other.size, other.hash))
+        #expect(try await mac.engine.read(reference) == content)
+    }
+
     /// The folder came to another device, whose `SecretStore` has no key to it
     /// or one of its own. Nothing is changed or deleted, so that the right key
     /// still opens it.

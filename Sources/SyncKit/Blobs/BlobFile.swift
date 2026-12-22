@@ -36,13 +36,27 @@ struct BlobFile: Sendable {
     func write(contentsOf source: URL) throws -> (hashes: [Data], size: Int) {
         let input = try FileHandle(forReadingFrom: source)
         defer { try? input.close() }
+        return try write { try input.read(upToCount: BlobReference.chunkSize) ?? Data() }
+    }
+
+    /// The same for content in memory.
+    func write(_ content: Data) throws -> (hashes: [Data], size: Int) {
+        var rest = content[...]
+        return try write {
+            defer { rest = rest.dropFirst(BlobReference.chunkSize) }
+            return Data(rest.prefix(BlobReference.chunkSize))
+        }
+    }
+
+    /// `next` returns the next chunk, and an empty one at the end.
+    private func write(_ next: () throws -> Data) throws -> (hashes: [Data], size: Int) {
         try Data().write(to: url, options: .withoutOverwriting)
         let output = try FileHandle(forWritingTo: url)
         defer { try? output.close() }
         var hashes: [Data] = [], size = 0
         // Foundation holds on to each chunk until the pool drains.
         while try releasing({
-            let content = try input.read(upToCount: BlobReference.chunkSize) ?? Data()
+            let content = try next()
             // An empty file has one empty chunk.
             guard !content.isEmpty || hashes.isEmpty else { return false }
             hashes.append(Data(SHA256.hash(data: content)))

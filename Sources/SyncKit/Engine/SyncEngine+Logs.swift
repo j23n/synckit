@@ -243,12 +243,11 @@ extension SyncEngine {
             guard session.keys(of: writer) != nil else { continue }
             var info: SyncState.SnapshotInfo
             if let old = known.first(where: { $0.device == writer && $0.random == parts[1] }) { info = old } else {
-                info = .init(device: writer, random: parts[1], read: [:], covers: [:], parts: 0, at: now, dropped: [])
+                info = .init(device: writer, random: parts[1], read: [:], covers: [:], parts: 0, at: now)
                 do {
                     let index = try await open(SnapshotIndex.self, info.index, by: writer, session)
                     info.read = index.covers
                     info.parts = index.parts
-                    info.dropped = index.dropped
                     erased[info.name] = stride(from: 0, to: index.erased.count, by: 16).map { Data(index.erased.dropFirst($0).prefix(16)) }
                 } catch {
                     guard note(error, info.index, &report) else { throw error }
@@ -284,6 +283,11 @@ extension SyncEngine {
         let found = try await indexes(session, known: replica === main ? state.snapshots : [], &report)
         try replica.change { _ in for info in found.snapshots.reversed() { try replica.addErased(found.erased[info.name] ?? [], in: info.name) } }
         next: for info in found.snapshots where info.addsTo(replica.state.applied, except: replica.state.device) {
+            let dropped: [String]
+            do { dropped = try await open(SnapshotIndex.self, info.index, by: info.device, session).dropped } catch {
+                guard note(error, info.index, &report) else { throw error }
+                continue next
+            }
             for number in stride(from: 1, through: info.parts, by: 1) {
                 let part: SnapshotPart
                 do { part = try await open(SnapshotPart.self, info.part(number), by: info.device, session) } catch {
@@ -304,7 +308,7 @@ extension SyncEngine {
             }
             try replica.change { state in
                 for (writer, number) in info.read where writer != state.device { state.applied[writer] = max(number, state.applied[writer] ?? 0) }
-                for blob in info.dropped where BlobReference(blob) != nil { try replica.drop(blob) }
+                for blob in dropped where BlobReference(blob) != nil { try replica.drop(blob) }
             }
         }
     }
@@ -333,7 +337,7 @@ extension SyncEngine {
     /// last. `nil` when it has an edit that hasn't gone into a log.
     func makeSnapshot(of replica: Replica, by device: String, put: (String, Data) async throws -> Void) async throws -> SyncState.SnapshotInfo? {
         var info = SyncState.SnapshotInfo(device: device, random: UUID().uuidString.lowercased(), read: replica.state.applied,
-                                          covers: replica.state.applied, parts: 0, at: now, dropped: try replica.droppedBlobs().map(\.blob))
+                                          covers: replica.state.applied, parts: 0, at: now)
         var entities: [SnapshotEntity] = [], size = 0
         for id in try replica.allIDs() {
             guard let entity = try replica.entity(id) else { continue }
@@ -352,8 +356,9 @@ extension SyncEngine {
             info.parts += 1
             try await put(info.part(info.parts), body(SnapshotPart(entities: entities)))
         }
+        let dropped = try replica.droppedBlobs().map(\.blob)
         let erased = try replica.erasedNames().reduce(into: Data()) { $0 += $1 }
-        try await put(info.index, body(SnapshotIndex(covers: info.read, at: now, parts: info.parts, dropped: info.dropped, erased: erased)))
+        try await put(info.index, body(SnapshotIndex(covers: info.read, at: now, parts: info.parts, dropped: dropped, erased: erased)))
         return info
     }
 

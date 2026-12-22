@@ -157,7 +157,6 @@ struct SyncState: Codable, Sendable, Equatable {
         var parts: Int
         /// When this device first saw it.
         var at: Date
-        var dropped: [String]
 
         var name: String { "snap/\(device)/\(random)" }
         var index: String { name + "/index" }

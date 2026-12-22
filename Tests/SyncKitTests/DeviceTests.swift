@@ -292,6 +292,34 @@ import Testing
         }
     }
 
+    /// The store shows the logs from before the backup only after the device
+    /// started over: their edits still come back, in order.
+    @Test func lostLogsThatShowUpLateStillCount() async throws {
+        let vault = TestVault()
+        let devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1]
+        let backup = try await phone.backup(), oldID = await phone.id, known = Set(vault.store.all.keys)
+        for round in 1...3 {
+            try await phone.set("person:ada", "lost\(round)", "\(round)")
+            try await phone.sync()
+        }
+        let lost = vault.store.names("log").filter { $0.contains(oldID) && !known.contains($0) }
+        #expect(lost.count == 3)
+        try phone.restore(backup)
+        // Its marker still shows, so it knows that it went back.
+        vault.store.hide { lost.contains($0) }
+        try await phone.sync()
+        #expect(await phone.id != oldID)
+        try await vault.settle(devices)
+        // The last one first: it builds on the others.
+        for shown in [[lost[2]], [lost[2], lost[0]], lost] {
+            vault.store.hide { lost.contains($0) && !shown.contains($0) }
+            try await vault.settle(devices)
+        }
+        for device in devices { for round in 1...3 { #expect(try await device.value("person:ada", "lost\(round)") == "\(round)") } }
+        try await expectSame(devices)
+        #expect(try await mac.sync().rejected.isEmpty)
+    }
+
     /// The folder came to another device without the keys.
     @Test func aCopyWithoutKeysJoinsAsANewDevice() async throws {
         let vault = TestVault()
@@ -327,6 +355,23 @@ import Testing
         let second = try vault.device("Second")
         try await second.engine.recover(with: vault.code)
         try await expectSame([fresh, second])
+    }
+
+    /// What the store doesn't show yet would be lost with the devices that
+    /// recovering removes.
+    @Test func recoveringWaitsForWhatTheDevicesWrote() async throws {
+        let vault = TestVault()
+        let devices = try await vault.devices("Mac", "iPhone")
+        let known = Set(vault.store.names("log"))
+        try await devices[1].set("person:ada", "name", "Newest")
+        try await devices[1].sync()
+        vault.store.hide { $0.hasPrefix("log/") && !known.contains($0) }
+        let fresh = try vault.device("New")
+        await #expect(throws: SyncError.incomplete) { try await fresh.engine.recover(with: vault.code) }
+        #expect(await fresh.engine.phase == .off)
+        vault.store.hide()
+        try await fresh.engine.recover(with: vault.code)
+        #expect(try await fresh.value("person:ada", "name") == "Newest")
     }
 
     @Test(arguments: [false, true]) func recoveringCanStopAnywhere(afterwards: Bool) async throws {

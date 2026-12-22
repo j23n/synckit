@@ -129,6 +129,7 @@ import Testing
             }
         }
         for member in members { member.store.stopLagging() }
+        do { try await mac.device.sync() } catch SyncError.removed { return }
         for round in 0..<9 {
             for member in members {
                 var isIn = true

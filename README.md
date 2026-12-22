@@ -59,7 +59,7 @@ try await engine.uploadBlobs()
 
 **When devices disagree.** If two devices removed each other, any other device of the vault names both in `heldFor`, and the person removes the lost one there. Without a third device, the person enters the recovery code on one they still have (`recover(with:keeping:keepingEdits:side:acceptingLosses:)`), which keeps everything it has. A new device asks `keyringSides(with:)` first and shows the lists of devices to pick from. If the recovery code was changed on two devices at once, the person adds the other side's devices again, and the app calls `giveUpOtherSides()`.
 
-**When a removed device is back.** The device that removed it may have been removed itself at the same moment, or someone changed the recovery code meanwhile. Then nobody can tell whether it's stolen. `heldFor` names it, and this device sends no edits until the person decides: `remove(_:)` it, or `trust(_:)` it. Several devices may ask, and `trust(_:)` counts only on the device it's called on.
+**When a removed device is back.** The device that removed it may have been removed itself at the same moment, or someone changed the recovery code meanwhile. Then nobody can tell whether it's stolen. `heldFor` names it, and this device sends no edits until the person decides: `remove(_:)` it, or `trust(_:)` it. Several devices may ask, and `trust(_:)` counts only on the device it's called on, for the removals it has seen. If someone removes the device again, `heldFor` names it again.
 
 **Recovery takes a while.** `recover(with:…)` returns once the whole vault, without the blobs, has gone up again under the new device's name. Show that it's working, and let the person cancel it.
 

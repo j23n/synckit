@@ -377,7 +377,7 @@ extension SyncEngine {
     public func devices() -> [SyncDevice] {
         guard let keyring else { return [] }
         return keyring.devices.map { entry in
-            SyncDevice(entry, keyring.details[entry.id], isThisDevice: entry.id == device,
+            SyncDevice(entry, state.names[entry.id] ?? keyring.details[entry.id], isThisDevice: entry.id == device,
                        lastSynced: entry.id == device ? state.lastSynced : state.seen[entry.id]?.body.at)
         }.sorted { ($0.isThisDevice ? 0 : 1, $0.addedAt, $0.id) < ($1.isThisDevice ? 0 : 1, $1.addedAt, $1.id) }
     }
@@ -390,18 +390,19 @@ extension SyncEngine {
     /// for showing, not for deciding what to trust.
     public func writer(_ id: String) -> (name: String, kind: String, isThisDevice: Bool)? {
         let isThisDevice = id == device || id == state.former || state.oldIDs.contains(id)
-        if let details = keyring?.details[id] { return (details.name, details.kind, isThisDevice) }
+        if let details = state.names[id] ?? keyring?.details[id] { return (details.name, details.kind, isThisDevice) }
         return isThisDevice ? (details.name, details.kind, true) : nil
     }
 
     /// Says that a device may stay which others removed
     /// (``SyncReport/heldFor``). This device then sends its edits again. Each
     /// device that asks needs its own answer, because a stolen one could
-    /// otherwise answer for all.
+    /// otherwise answer for all. When someone removes it again, this device
+    /// asks again.
     public func trust(_ id: String) throws {
         try main.change { state in
-            state.trusted.insert(id)
-            state.heldFor.remove(id)
+            guard let settled = state.questions.removeValue(forKey: id) else { return }
+            state.answered[id, default: []].formUnion(settled)
         }
     }
 
@@ -425,11 +426,11 @@ extension SyncEngine {
     /// writes counts. Its edits that this device has read stay. Returns what
     /// syncing before and after brought.
     ///
-    /// The device keeps what it had, and while it can still reach the store,
     /// It's out at once, before the store has this device's next snapshot
     /// safe. Until then, only this device may have the removed one's last
     /// edits.
     ///
+    /// The device keeps what it had, and while it can still reach the store,
     /// it can open the blobs that went up before.
     ///
     /// When it throws, the device may have been removed all the same: sync and
@@ -441,10 +442,13 @@ extension SyncEngine {
             // Read as much as possible of what it wrote before drawing the line.
             let before = try await run()
             // A device that names keyring versions nobody has holds up
-            // everyone. That must not keep it from being removed.
+            // everyone. That must not keep it from being removed, also when
+            // there are several.
             // One that would start over but holds its edits back can still do
             // this.
-            guard phase == .on, !before.isWaiting || !state.heldFor.isEmpty, before.waitingFor.isSubset(of: [id]) else { throw SyncError.notReady }
+            guard phase == .on, !before.isWaiting || !state.heldFor.isEmpty, before.waitingFor.isEmpty || before.waitingFor.contains(id) else {
+                throw SyncError.notReady
+            }
             if var session {
                 session.removing = id
                 var ignored = SyncReport()
@@ -679,6 +683,7 @@ extension SyncEngine {
             guard acceptingLosses || last.payload.format <= SyncFormat.version else { throw SyncError.needsNewerApp }
             let wasHere = state.vault == found.vault.vault
             var opened = try goingOn(from: last, found, recovery)
+            opened.knownKeys = Set(found.tree.versions.map(\.payload.keyID))
             if wasHere, let keyring { opened = opened.adding(readKeys: keyring.sealer.keys) }
             // Read everything with the recovery key first.
             let id = newID

@@ -5,7 +5,7 @@ import Testing
 
 /// A device of a vault whose owner lost it: someone else has its keys and
 /// writes to the store.
-private struct Thief {
+struct Thief {
     let id: String
     let keys: PrivateKeys
     let ring: Keyring
@@ -18,10 +18,35 @@ private struct Thief {
         store = VaultStore(base: vault.store, vault: ring.vault)
     }
 
-    func write(_ name: String, _ body: some Encodable, namingKeyring named: Data? = nil) async throws {
+    /// - Parameter keys: those of another device that the thief added.
+    func write(_ name: String, _ body: some Encodable, namingKeyring named: Data? = nil, keys: PrivateKeys? = nil) async throws {
         let body = try Wire.compress(Wire.encode(body)), named = named ?? ring.id
         let sealed = try ring.sealer.seal(Wire.encode(Envelope(keyring: named, body: body)), name: name)
-        try await store.create(name, SignedObject.sign(sealed, name: name, vault: ring.vault, keys: keys))
+        try await store.create(name, SignedObject.sign(sealed, name: name, vault: ring.vault, keys: keys ?? self.keys))
+    }
+
+    /// Signs any version, valid or not.
+    func sign(_ payload: Keyring.Payload) throws -> Keyring.Checked {
+        let bytes = try Wire.encode(payload)
+        return try Keyring.decode(Wire.encode(Keyring.Signed(payload: bytes, signatures: keys.sign(Keyring.message(bytes)), recoveryProof: nil)))
+    }
+
+    /// The payload of a child of the version it had, to change at will.
+    var next: Keyring.Payload {
+        var payload = ring.payload
+        payload.version += 1
+        payload.parent = ring.id
+        payload.signer = id
+        return payload
+    }
+
+    /// Takes a new ID, as a device does that starts over.
+    func takingNewID(_ new: String, _ newKeys: PrivateKeys) throws -> Keyring {
+        try ring.child(signer: id, keys: keys, now: Date(timeIntervalSince1970: 0), newKey: SymmetricKey(size: .bits256)) { payload, details in
+            SyncEngine.remove(id, 1, &payload)
+            payload.devices.append(.init(id: new, keys: newKeys.publicKeys, addedAt: Date(timeIntervalSince1970: 0)))
+            details[new] = details[id]
+        }
     }
 
     /// The version of the vault this thief's device could open.
@@ -79,8 +104,8 @@ private struct Thief {
         for (name, object) in vault.store.all where name.hasPrefix("log/") && name.contains(phoneEntry.id) {
             let inner = "log/" + name.split(separator: "/").dropFirst(2).joined(separator: "/")
             if inner.hasPrefix("log/\(phoneEntry.id)/1/") { continue }
-            #expect(throws: (any Error).self) { try thief.ring.sealer.open(object, name: inner) }
-            #expect(throws: (any Error).self) { try forged.sealer.open(object, name: inner) }
+            #expect(throws: (any Error).self) { try thief.ring.sealer.open(object.dropLast(3309 + 64), name: inner) }
+            #expect(throws: (any Error).self) { try forged.sealer.open(object.dropLast(3309 + 64), name: inner) }
         }
         // And a new device joins the right side.
         let pad = try vault.device("iPad")

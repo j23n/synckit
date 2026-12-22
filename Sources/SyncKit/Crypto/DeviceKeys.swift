@@ -31,6 +31,10 @@ struct PublicKeys: Codable, Sendable, Hashable {
     var mldsa: Data
     var p256: Data
 
+    /// Whether the keys have the sizes they must have. Every later version
+    /// of the keyring carries them.
+    var haveRightSizes: Bool { agreement.count == 1216 && mldsa.count == 1952 && p256.count == 65 }
+
     func verify(_ signatures: Signatures, over message: Data) -> Bool {
         guard let first = try? MLDSA65.PublicKey(rawRepresentation: mldsa),
               let second = try? P256.Signing.PublicKey(x963Representation: p256),

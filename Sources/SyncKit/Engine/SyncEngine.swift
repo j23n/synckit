@@ -299,9 +299,15 @@ public actor SyncEngine {
 
     private func runOnce() async throws -> SyncReport {
         try Task.checkCancellation()
-        guard !state.removed else { throw SyncError.removed }
         guard state.keyring != nil else { throw SyncError.notSetUp }
         var report = SyncReport()
+        if state.removed {
+            // The device that removed this one may have been out itself, which
+            // the store shows only now.
+            do { try await readKeyring(&report) } catch let error as CancellationError { throw error } catch { throw SyncError.removed }
+            try main.change { $0.removed = false }
+            report = SyncReport()
+        }
         if state.mustCreateVault, let vault = state.vault, let first = state.first, let name = try? Keyring.decode(first).name {
             do { try await VaultStore(base: store, vault: vault).create(name, first) } catch ObjectStoreError.alreadyExists {}
             try main.change { $0.mustCreateVault = false }

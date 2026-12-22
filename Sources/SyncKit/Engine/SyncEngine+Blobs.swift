@@ -225,13 +225,13 @@ extension SyncEngine {
     /// Sends blobs again that another device couldn't fetch, if they're here.
     func sendMissingBlobs(_ session: Session) async throws {
         guard state.heldFor.isEmpty else { return }
-        for (reader, record) in state.seen.sorted(by: { $0.key < $1.key }) where session.ring.isCurrent(reader) && state.answered[reader] != record.number {
+        for (reader, record) in state.seen.sorted(by: { $0.key < $1.key }) where session.ring.isCurrent(reader) && state.resent[reader] != record.number {
             for reference in (record.body.missingBlobs ?? []).compactMap({ BlobReference($0) }) where isOnDevice(reference) {
                 guard try main.isReferenced(reference.description), try !main.isUploading(reference.description) else { continue }
                 // Its own file may be damaged too.
                 do { try await sendAgain(reference, session) } catch SyncError.contentLost {}
             }
-            try main.change { $0.answered[reader] = record.number }
+            try main.change { $0.resent[reader] = record.number }
         }
     }
 

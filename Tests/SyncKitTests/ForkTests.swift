@@ -50,6 +50,21 @@ import Testing
             payload.removed.append(.init(id: id, keys: entry.keys, lastLog: 0))
         }
 
+        /// One of the stolen devices writes any version it can sign.
+        mutating func thiefActs(_ stolen: inout Set<String>) {
+            let signer = stolen.sorted().randomElement(using: &random)!
+            guard let parent = versions.filter({ $0.payload.devices.contains { $0.id == signer } }).randomElement(using: &random) else { return }
+            let others = parent.payload.devices.map(\.id).filter { $0 != signer && Bool.random(using: &random) }
+            let helper = newDevice(), adds = Bool.random(using: &random), takesNewID = Int.random(in: 0..<8, using: &random) == 0
+            let removes = !takesNewID && Bool.random(using: &random)
+            _ = make(on: parent, by: signer) { payload in
+                if removes { for other in others { Self.remove(other, &payload) } }
+                if adds || takesNewID { payload.devices.append(helper) }
+                if takesNewID { Self.remove(signer, &payload) }
+            }
+            if adds || takesNewID { stolen.insert(helper.id) }
+        }
+
         /// The versions this device knows, in order.
         func tree(_ owner: Owner?) -> KeyringTree {
             KeyringTree(versions.filter { owner?.known.contains($0.id) != false }.sorted { $0.version < $1.version }, acks: [:])
@@ -78,16 +93,7 @@ import Testing
         for _ in 0..<Int.random(in: 4..<30, using: &world.random) {
             let index = Int.random(in: 0..<world.owners.count, using: &world.random)
             if stolen.contains(world.owners[index].id) {
-                guard let signer = stolen.sorted().randomElement(using: &world.random) else { continue }
-                let possible = world.versions.filter { version in version.payload.devices.contains { $0.id == signer } }
-                guard let parent = possible.randomElement(using: &world.random) else { continue }
-                let others = parent.payload.devices.map(\.id).filter { $0 != signer && Bool.random(using: &world.random) }
-                let helper = world.newDevice(), adds = Bool.random(using: &world.random), removes = Bool.random(using: &world.random)
-                _ = world.make(on: parent, by: signer) { payload in
-                    if removes { for other in others { World.remove(other, &payload) } }
-                    if adds { payload.devices.append(helper) }
-                }
-                if adds { stolen.insert(helper.id) }
+                world.thiefActs(&stolen)
                 continue
             }
             if Bool.random(using: &world.random) { world.see(index) }
@@ -211,6 +217,90 @@ import Testing
                 }
                 #expect(choice.version.id == used.id && !choice.isDisputed, "seed \(seed)")
             }
+        }
+    }
+
+    // MARK: What happens afterwards
+
+    private struct Change { var removed: [String], added: Keyring.Device?, version: Data }
+
+    /// Honest devices add devices, remove only what's stolen and change the
+    /// code, seeing only some versions, while the thief writes what it likes.
+    /// Then everyone sees everything, makes again what lost, and the person
+    /// removes the stolen devices wherever they're listed. All come to rest
+    /// together, without the thief.
+    @Test func everyoneComesToRestWithoutTheThief() throws {
+        for seed in Self.seeds {
+            var world = World(random: Seeded(Int(seed) + 77))
+            let start = (0..<4).map { _ in world.newDevice() }, first = world.make(on: nil, by: start[0].id) { $0.devices = start }
+            world.owners = start.map { Owner(id: $0.id, known: [first.id], current: first) }
+            var stolen: Set<String> = [start[1].id], pending: [String: [Change]] = [:], isCodeChanged = false
+            func write(_ index: Int, removing: [String] = [], adding: Keyring.Device? = nil) {
+                let owner = world.owners[index], now = owner.current.payload
+                let gone = removing.filter { id in now.devices.contains { $0.id == id } }
+                let new = adding.flatMap { device in (now.devices.map(\.id) + now.removed.map(\.id)).contains(device.id) ? nil : device }
+                guard !gone.isEmpty || new != nil else { return }
+                let version = world.make(on: owner.current, by: owner.id) { payload in
+                    for id in gone { World.remove(id, &payload) }
+                    if let new { payload.devices.append(new) }
+                }
+                world.owners[index].known.insert(version.id)
+                world.owners[index].current = version
+                pending[owner.id, default: []].append(Change(removed: gone, added: new, version: version.id))
+            }
+            for _ in 0..<Int.random(in: 4..<25, using: &world.random) {
+                let index = Int.random(in: 0..<world.owners.count, using: &world.random)
+                if stolen.contains(world.owners[index].id) {
+                    world.thiefActs(&stolen)
+                    continue
+                }
+                if Bool.random(using: &world.random) { world.see(index) }
+                guard !world.owners[index].isOut else { continue }
+                let current = world.owners[index].current
+                switch Int.random(in: 0..<10, using: &world.random) {
+                case 0..<3:
+                    let new = world.newDevice()
+                    write(index, adding: new)
+                    world.owners.append(Owner(id: new.id, known: world.owners[index].known, current: world.owners[index].current))
+                case 3..<6:
+                    if let target = current.payload.devices.map(\.id).filter(stolen.contains).randomElement(using: &world.random) { write(index, removing: [target]) }
+                case 6 where seed % 3 == 0 && !isCodeChanged:
+                    isCodeChanged = true
+                    let version = world.make(on: current, by: Keyring.recoveryID) { $0.recovery = Self.publicKeys("new") }
+                    world.owners[index].known.insert(version.id)
+                    world.owners[index].current = version
+                default: break
+                }
+            }
+            var isAtRest = false
+            for round in 0..<25 where !isAtRest {
+                if round < 3 { world.thiefActs(&stolen) }
+                let before = world.versions.count
+                for index in world.owners.indices where !stolen.contains(world.owners[index].id) {
+                    let owner = world.owners[index], tree = world.tree(nil)
+                    guard case .follow(let choice)? = tree.outcome(following: owner.current.id), choice.version.payload.devices.contains(where: { $0.id == owner.id }) else {
+                        world.owners[index].isOut = true
+                        continue
+                    }
+                    world.owners[index].isOut = false
+                    world.owners[index].current = choice.version
+                    write(index, removing: choice.lostRemovals.map(\.device.id).filter { $0 != owner.id })
+                    let lineage = tree.lineage(of: choice.version.id)
+                    for change in pending[owner.id] ?? [] where !lineage.contains(change.version) && tree.version(change.version) != nil {
+                        pending[owner.id]?.removeAll { $0.version == change.version }
+                        if !change.removed.isEmpty, choice.overruled.contains(change.version) { continue }
+                        write(index, removing: change.removed, adding: change.added)
+                    }
+                    if world.owners[index].current.id == choice.version.id, let lost = choice.lostAdditions.first { write(index, adding: lost.device) }
+                    for id in world.owners[index].current.payload.devices.map(\.id).filter(stolen.contains) { write(index, removing: [id]) }
+                }
+                isAtRest = world.versions.count == before
+            }
+            #expect(isAtRest, "seed \(seed)")
+            let tree = world.tree(nil), inside = world.owners.filter { !stolen.contains($0.id) && !$0.isOut }
+            let isDisputed = inside.map { owner in if case .follow(let choice)? = tree.outcome(following: owner.current.id) { choice.isDisputed } else { false } }
+            #expect(Set(inside.map(\.current.id)).count <= 1 || isDisputed.allSatisfy { $0 }, "seed \(seed)")
+            #expect(inside.allSatisfy { $0.current.payload.devices.allSatisfy { !stolen.contains($0.id) } }, "seed \(seed)")
         }
     }
 }

@@ -132,22 +132,34 @@ extension SyncEngine {
             // Blobs go up in calls of their own, and mustn't for anyone whom
             // one of those versions removed.
             let known = tree.lineage(of: current.id), listed = Set(current.devices.map(\.id))
-            let gone = versions.filter { !known.contains($0.id) }.reduce(into: Set<String>()) { $0.formUnion($1.payload.removed.map(\.id)) }
-            let held = gone.intersection(listed).subtracting([device]).subtracting(state.trusted)
-            if state.heldFor != held { try main.change { $0.heldFor = held } }
+            var questions: [String: Set<String>] = [:]
+            for version in versions where !known.contains(version.id) {
+                for id in version.payload.removed.map(\.id) where listed.contains(id) && id != device && state.answered[id]?.contains(version.id.hex) != true {
+                    questions[id, default: []].insert(version.id.hex)
+                }
+            }
+            if state.questions != questions { try main.change { $0.questions = questions } }
             throw SyncError.keyringStalemate
         }
         // Before anything can fail, for the same reason.
-        var held = heldFor(choice, state)
+        var questions = questions(choice, state)
         if choice.version.id != current.id {
-            held.formUnion(state.heldFor)
+            questions.merge(state.questions) { $0.union($1) }
             if choice.version.payload.format > SyncFormat.version {
-                held.formUnion(Set(current.devices.map(\.id)).subtracting(choice.version.payload.devices.map(\.id)).subtracting([device]))
+                for id in Set(current.devices.map(\.id)).subtracting(choice.version.payload.devices.map(\.id)) where id != device {
+                    questions[id, default: []].insert(choice.version.id.hex)
+                }
             }
         }
-        if state.heldFor != held { try main.change { $0.heldFor = held } }
-        let withheld = choice.withheld.mapValues { $0.subtracting(state.trusted).subtracting(state.oldIDs) }
-        keyring?.withheld = withheld
+        if state.questions != questions { try main.change { $0.questions = questions } }
+        // Whoever may stay, as far as the person knows, may have the keys too.
+        let staying = Set(state.answered.keys).subtracting(state.heldFor).union(state.oldIDs)
+        func withheld(_ ring: Keyring) -> [Data: Set<String>] {
+            choice.withheld.filter { !ring.shared.contains($0.key) }.mapValues { $0.subtracting(staying) }
+        }
+        let knownKeys = Set(versions.map(\.payload.keyID))
+        keyring?.withheld = withheld(readable)
+        keyring?.knownKeys = knownKeys
         let last = choice.version
         report.isKeyringDisputed = choice.isDisputed
         rivals = choice.rivals
@@ -174,13 +186,14 @@ extension SyncEngine {
                     state.recoverySavedAt = tree.recoverySince(last.id)
                 }
                 // From now on, blobs would go up for them too.
-                state.heldFor = heldFor(choice, state)
+                state.questions = self.questions(choice, state)
                 // The others may have taken its blobs for leftovers.
                 if state.isLeftOut { try upload { $0.writer == device } }
                 state.isLeftOut = false
             }
             keyring = opened.adding(readKeys: readable.sealer.keys)
-            keyring?.withheld = withheld
+            keyring?.withheld = withheld(opened)
+            keyring?.knownKeys = knownKeys
         }
         let pending = state.pending
         if state.catchUp == nil, state.rebuild == nil { try await removeAgain(choice) }
@@ -227,13 +240,13 @@ extension SyncEngine {
     private func hold(_ choice: KeyringTree.Choice, _ report: inout SyncReport) throws {
         guard let keyring else { return }
         // Some may be out since.
-        let listed = Set(keyring.devices.map(\.id)), held = heldFor(choice, state).intersection(listed), trusted = state.trusted.intersection(listed)
-        if state.heldFor != held || state.trusted != trusted { try main.change { ($0.heldFor, $0.trusted) = (held, trusted) } }
-        report.heldFor = held
+        let questions = questions(choice, state).filter { keyring.isCurrent($0.key) }, answered = state.answered.filter { keyring.isCurrent($0.key) }
+        if state.questions != questions || state.answered != answered { try main.change { ($0.questions, $0.answered) = (questions, answered) } }
+        report.heldFor = state.heldFor
     }
 
-    private func heldFor(_ choice: KeyringTree.Choice, _ state: SyncState) -> Set<String> {
-        choice.doubted(by: state.device).subtracting(state.oldIDs).subtracting(state.trusted)
+    private func questions(_ choice: KeyringTree.Choice, _ state: SyncState) -> [String: Set<String>] {
+        choice.questions(for: state.device, answered: state.answered).filter { !state.oldIDs.contains($0.key) }
     }
 
     /// Keeps versions, which are never deleted, and returns the vault keys of
@@ -248,6 +261,7 @@ extension SyncEngine {
             if version.payload.format > SyncFormat.version { state.newerVersions.insert(version.id.hex) }
             state.everyDevice.formUnion(version.payload.devices.map(\.id))
             guard let ring = try? Self.open(version, for: state, secrets) else { continue }
+            state.names.merge(ring.details) { first, _ in first }
             keys.merge(ring.sealer.keys) { first, _ in first }
         }
         return keys
@@ -302,7 +316,7 @@ extension SyncEngine {
         // lost. Devices added from now on need it to read that.
         guard let keyring, let keys, keyring.isCurrent(device) else { return }
         let missing = tree.versions.contains { version in
-            guard !keyring.holds(version.payload.keyID), keyring.sealer.keys[version.payload.keyID] != nil,
+            guard !keyring.shared.contains(version.payload.keyID), keyring.sealer.keys[version.payload.keyID] != nil,
                   keyring.withheld[version.payload.keyID]?.contains(where: keyring.isCurrent) != true else { return false }
             return version.payload.signer == device || state.oldIDs.contains(version.payload.signer) || isLate(version.payload.createdAt)
         }
@@ -337,7 +351,7 @@ extension SyncEngine {
             // the version can't lose any more.
             if ring.isCurrent(old), !ring.isCurrent(new.id), let stored = try secrets.read(Self.keyName(old)) {
                 next = try ring.child(signer: old, keys: PrivateKeys(serialized: stored), now: now, newKey: newKey) { payload, details in
-                    details[new.id] = details[old]
+                    details[new.id] = state.names[old] ?? details[old]
                     Self.remove(old, lastLog, &payload)
                     payload.devices.append(new)
                 }

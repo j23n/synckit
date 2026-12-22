@@ -221,7 +221,7 @@ private func names(_ device: TestDevice) async -> Set<String> { Set(await device
         for _ in 0..<2 {
             let ring = try #require(await phone.engine.keyring), good = try PrivateKeys.generate(enclave: false).publicKeys, bad = UUID().uuidString.lowercased()
             let version = try ring.child(signer: id, keys: keys, now: vault.clock.now) { payload, _ in
-                payload.devices.append(.init(id: bad, keys: PublicKeys(agreement: Data([1, 2, 3]), mldsa: good.mldsa, p256: good.p256), addedAt: vault.clock.now))
+                payload.devices.append(.init(id: bad, keys: PublicKeys(agreement: Data(repeating: 0xff, count: 1216), mldsa: good.mldsa, p256: good.p256), addedAt: vault.clock.now))
             }
             try await VaultStore(base: vault.store, vault: ring.vault).create(version.name, version.object)
             try await phone.sync()

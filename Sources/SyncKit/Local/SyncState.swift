@@ -28,10 +28,16 @@ struct SyncState: Codable, Sendable, Equatable {
     /// they're whole.
     var keyringCheckedAt: Date?
     /// Devices in the vault that someone removed in a version that isn't
-    /// followed. This one sends nothing meanwhile.
-    var heldFor: Set<String> = []
-    /// Devices like that which the person said may stay.
-    var trusted: Set<String> = []
+    /// followed, each with what the person's answer would settle
+    /// (``KeyringTree/Choice/questions(for:answered:)``). This one sends
+    /// nothing meanwhile.
+    var questions: [String: Set<String>] = [:]
+    var heldFor: Set<String> { Set(questions.keys) }
+    /// By device, what the person's word that it may stay has settled.
+    var answered: [String: Set<String>] = [:]
+    /// The name under which this device first saw each device. A stolen one
+    /// could give itself another's later.
+    var names: [String: Keyring.Details] = [:]
     /// Whether devices removed each other and the recovery code hasn't
     /// settled it. Nothing is deleted meanwhile, because the other side may
     /// win.
@@ -61,6 +67,8 @@ struct SyncState: Codable, Sendable, Equatable {
     /// The keyring changes this device wrote, each kept until its
     /// version can't lose any more.
     var pending: [PendingRecord] = []
+    /// Whether the keyring's newest version removes this device. That may
+    /// turn out not to count.
     var removed = false
     var recoverySavedAt: Date?
 
@@ -76,7 +84,7 @@ struct SyncState: Codable, Sendable, Equatable {
     /// Blobs that the store doesn't have whole, by reference, and since when.
     var lacking: [String: Date] = [:]
     /// By device, its last marker whose missing blobs this one has dealt with.
-    var answered: [String: Int] = [:]
+    var resent: [String: Int] = [:]
     /// When this device last read its own snapshot back.
     var snapshotCheckedAt: Date?
     /// Since when logs that the newest snapshot doesn't cover are gone.
@@ -85,6 +93,8 @@ struct SyncState: Codable, Sendable, Equatable {
     var lastSeen: SeenBody?
     /// The complete snapshots of current devices.
     var snapshots: [SnapshotInfo] = []
+    /// Snapshots of which only some parts were applied.
+    var begun: [SnapshotInfo] = []
     var lastSynced: Date?
 
     // Work that must go on after a stop.
@@ -93,8 +103,6 @@ struct SyncState: Codable, Sendable, Equatable {
     var writing: SnapshotInfo?
     /// Whether others wait for a snapshot of this device.
     var mustWriteSnapshot = false
-    /// Snapshots of which only some parts were applied.
-    var begun: [SnapshotInfo] = []
     /// How far this device must read before it may edit: what the device
     /// that added it had read.
     var catchUp: [String: Int]?
@@ -142,6 +150,11 @@ struct SyncState: Codable, Sendable, Equatable {
         /// Without it, this device comes from outside the vault, and
         /// everything it holds is kept.
         var former: Replacing?
+        /// Since when the store lacks something this device waits for.
+        var since: Date?
+        /// The last read marker under the new ID, and what it says is missing.
+        var seenNumber = 0
+        var missing: [String: Int] = [:]
     }
 
     /// An ID this device had before its database went back.
@@ -150,11 +163,6 @@ struct SyncState: Codable, Sendable, Equatable {
         var lastLog: Int
         /// The operations read so far, by log name and place.
         var done: Set<String> = []
-        /// Since when the store lacks something this device waits for.
-        var since: Date?
-        /// The last read marker under the new ID, and what it says is missing.
-        var seenNumber = 0
-        var missing: [String: Int] = [:]
         var since: Date
     }
 

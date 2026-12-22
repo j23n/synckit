@@ -75,7 +75,8 @@ public struct SyncReport: Sendable, Equatable {
     /// after another device was added or removed.
     public var isWaitingForKeyring: Bool { isWaiting || !waitingFor.isEmpty }
     /// The devices that wrote those objects. If it's always the same one,
-    /// something may be wrong with it: removing it ends the wait.
+    /// something may be wrong with it: removing it ends the wait. If there are
+    /// several, remove one after the other.
     public internal(set) var waitingFor: Set<String> = []
     var isWaiting = false
     /// Whether another device wrote something that only a newer version of the

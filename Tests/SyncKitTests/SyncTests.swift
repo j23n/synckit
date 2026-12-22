@@ -341,14 +341,25 @@ import Testing
         let devices = try await vault.devices("Mac", "iPhone")
         try await devices[0].set(photo.description, "place", "Rome")
         try await vault.settle(devices)
+        #expect(try await devices[0].engine.revival(of: photo) == nil)
         try await devices[0].engine.delete(photo)
+        #expect(try await devices[0].engine.revival(of: photo) == nil)
         try await devices[1].set(photo.description, "caption", "Holiday")
         try await devices[1].sync()
         #expect(try await devices[0].sync().revived == [photo])
         try await vault.settle(devices)
         try await expectSame(devices)
+        for device in devices {
+            let revival = try #require(try await device.engine.revival(of: photo))
+            #expect(await device.engine.writer(revival.deletedOn)?.name == "Mac")
+            #expect(await device.engine.writer(revival.editedOn)?.name == "iPhone")
+        }
         #expect(try await devices[0].value(photo.description, "place") == "Rome")
         #expect(try await devices[1].value(photo.description, "caption") == "Holiday")
+        // Deleted again, now that both edits are known, it stays gone.
+        try await devices[1].engine.delete(photo)
+        try await vault.settle(devices)
+        #expect(try await devices[0].engine.revival(of: photo) == nil)
     }
 
     /// Deleted on two devices at once, each with an edit the other hadn't

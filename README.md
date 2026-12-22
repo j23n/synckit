@@ -61,7 +61,7 @@ try await engine.uploadBlobs()
 
 **When a removed device is back.** The device that removed it may have been removed itself at the same moment. Then nobody can tell whether it's stolen. `heldFor` names it, and this device sends no edits until the person decides: `remove(_:)` it, or `trust(_:)` it.
 
-**Stores.** `FolderObjectStore` uses the local file system. For a folder in iCloud Drive, pass a `FolderAccess` that coordinates access and downloads files first.
+**Stores.** `FolderObjectStore` uses the local file system. For a folder in iCloud Drive, pass a `FolderAccess` that coordinates access, downloads files first, and says in `isUploaded(at:)` whether a file has reached iCloud. SyncKit deletes nothing that another object replaces before that one is up. A store of your own does the same with `isStored(_:)`.
 
 ## Three kinds of app
 

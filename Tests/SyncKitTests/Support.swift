@@ -30,6 +30,7 @@ final class MemoryStore: ObjectStore, @unchecked Sendable {
     private let lock = NSLock()
     private var objects: [String: Data] = [:]
     private var hidden: @Sendable (String) -> Bool = { _ in false }
+    private var unsafe: @Sendable (String) -> Bool = { _ in false }
     private var countdown: Int?
     private var stopsAfterwards = false
     private(set) var writes = 0
@@ -40,6 +41,11 @@ final class MemoryStore: ObjectStore, @unchecked Sendable {
 
     /// Leaves names out of listings and reads, as a store that lags does.
     func hide(_ isHidden: @escaping @Sendable (String) -> Bool = { _ in false }) { lock.withLock { hidden = isHidden } }
+
+    /// Has names that aren't up yet, as iCloud Drive does.
+    func keepHere(_ isHere: @escaping @Sendable (String) -> Bool = { _ in false }) { lock.withLock { unsafe = isHere } }
+
+    func isStored(_ name: String) async throws -> Bool { lock.withLock { objects[name] != nil && !unsafe(name) } }
 
     private func write(_ change: () throws -> Void) throws {
         writes += 1

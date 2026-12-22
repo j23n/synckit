@@ -19,9 +19,17 @@ public protocol ObjectStore: Sendable {
     func create(_ name: String, _ data: Data) async throws
     /// Does nothing when the object is already gone.
     func delete(_ name: String) async throws
+    /// Whether an object is safe with the store, so that it outlives this
+    /// device. A store that keeps a copy here first and uploads it later, as
+    /// iCloud Drive does, returns `false` until it's up: until then nothing
+    /// that the object replaces is deleted. Without its own answer, a store
+    /// counts as one whose ``create(_:_:)`` returns once the object is up.
+    func isStored(_ name: String) async throws -> Bool
 }
 
 extension ObjectStore {
+    public func isStored(_ name: String) async throws -> Bool { true }
+
     /// Whether `name` is a valid object name: lowercase letters, digits, `-`
     /// and `/`, never `.`. Anything else (iCloud Drive's conflict copies, a
     /// file someone put there) is ignored.
@@ -45,6 +53,13 @@ public protocol FolderAccess: Sendable {
     /// Deletes a file, if it's there, and the folders it was in that are
     /// empty now, up to `folder`, which stays.
     func removeFile(at url: URL, in folder: URL) async throws
+    /// Whether a file is safe outside this device. In iCloud Drive that's
+    /// `ubiquitousItemIsUploadedKey`. Without its own answer, `true`.
+    func isUploaded(at url: URL) async throws -> Bool
+}
+
+extension FolderAccess {
+    public func isUploaded(at url: URL) async throws -> Bool { true }
 }
 
 /// The local file system, for tests and for trying sync on one Mac.
@@ -152,6 +167,10 @@ public struct FolderObjectStore: ObjectStore {
             throw ObjectStoreError.unavailable(error.localizedDescription)
         }
     }
+
+    public func isStored(_ name: String) async throws -> Bool {
+        do { return try await files.isUploaded(at: url(name)) } catch { throw ObjectStoreError.unavailable(error.localizedDescription) }
+    }
 }
 
 /// The objects of one vault (docs/FORMAT.md, "Objects in the store"). The
@@ -175,4 +194,5 @@ struct VaultStore: ObjectStore {
     func get(_ name: String) async throws -> Data { try await base.get(stored(name)) }
     func create(_ name: String, _ data: Data) async throws { try await base.create(stored(name), data) }
     func delete(_ name: String) async throws { try await base.delete(stored(name)) }
+    func isStored(_ name: String) async throws -> Bool { try await base.isStored(stored(name)) }
 }

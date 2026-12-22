@@ -362,6 +362,10 @@ extension SyncEngine {
             let index = try await open(SnapshotIndex.self, written.index, by: device, session)
             guard index.covers == written.read, index.parts == written.parts else { throw SyncError.damaged(written.index) }
             for number in stride(from: 1, through: written.parts, by: 1) { _ = try await open(SnapshotPart.self, written.part(number), by: device, session) }
+            // Only the copy on this device was read, if it isn't up yet.
+            for name in [written.index] + (0..<written.parts).map({ written.part($0 + 1) }) {
+                guard try await session.objects.isStored(name) else { return }
+            }
         } catch {
             var isMissing = false
             if case ObjectStoreError.notFound = error { isMissing = true }

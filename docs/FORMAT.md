@@ -307,7 +307,7 @@ A sync is one pass through these steps. Each step is saved in one transaction wi
 
 Blobs go up and down in calls of their own, so a long video never holds up an edit.
 
-**A snapshot is due** when there is none, when it's the only way to pass on a removed device's logs, when the first log after the newest one is gone, or another has been for a day, when another device asks for a log, after 64 logs that it doesn't cover (64 for each of its parts, up to 16), after 30 days if anything isn't covered, for the surplus above, and a day after the last one if this device knows an erased name that no snapshot lists. Its writer reads it back before it deletes the ones it covers. It keeps one that lists an erased name that its own doesn't. When it can't read its own back for a day, or another snapshot covers the same, it gives it up. A device that compares `covers` leaves out the logs that don't count: those of a removed device past its `lastLog`, or of a device whose addition lost. Otherwise a snapshot from before a removal would seem to hold something the later ones lack, and stay for good with everything erased since. The newest snapshot is the one whose `covers` adds up to the most, then the one with the lowest name.
+**A snapshot is due** when there is none, when it's the only way to pass on a removed device's logs, when the first log after the newest one is gone, or another has been for a day, when another device asks for a log, after 64 logs that it doesn't cover (64 for each of its parts, up to 16), after 30 days if anything isn't covered, for the surplus above, and a day after the last one if this device knows an erased name that no snapshot lists. Its writer reads it back, and waits until all of it is safe in the store, before it deletes the ones it covers or counts on it for anything else. It keeps one that lists an erased name that its own doesn't. When it can't read its own back for a day, or another snapshot covers the same, it gives it up. A device that compares `covers` leaves out the logs that don't count: those of a removed device past its `lastLog`, or of a device whose addition lost. Otherwise a snapshot from before a removal would seem to hold something the later ones lack, and stay for good with everything erased since. The newest snapshot is the one whose `covers` adds up to the most, then the one with the lowest name.
 
 **What's deleted,** except while the keyring is disputed:
 
@@ -315,6 +315,8 @@ Blobs go up and down in calls of their own, so a long video never holds up an ed
 - A removed device's logs up to `lastLog` once the newest snapshot covers them. Those that don't count stay for 30 days after this device began to follow its keyring version, because the device may have taken a new ID and still be looking for them ("Starting over"). The same goes for blobs that only they refer to.
 - A device's own older read markers, and those of removed devices.
 - Snapshots of removed devices, once the newest covers their logs.
+
+A device's own snapshot that isn't safe in the store yet doesn't count as the newest.
 
 **Stuck devices.** A device that hasn't got past another's log for a day, because it's damaged or gone, says so in `missing` in its read marker. A device that has read that log writes a snapshot, unless there is one that covers it: the log's writer at once, and the others a day later. While the logs of one device can't be read, those of the others go on, unless they build on them. An object that the store lists but can't hand over counts as not shown yet. Only a keyring version that can't be read stops a sync.
 
@@ -427,6 +429,8 @@ PairReply      { version: integer, id: data, requester: PublicKeys, applied: {st
 ## The store
 
 A store lists, reads, creates and deletes objects by name (`ObjectStore`). It may show objects late, in any order, and need not refuse to create a name that exists: keyring versions are named by their hash, logs and snapshots carry a random part, and pairing messages are checked by both sides. It must never show half an object.
+
+It also says whether an object is **safe** (`isStored`): held by the service, and not only by this device. iCloud Drive shows a file at once and uploads it later. Until an object is safe, nothing that it replaces is deleted: not the logs and snapshots that a snapshot covers, nor a device's own copy of a blob.
 
 | Store | Notes |
 | --- | --- |

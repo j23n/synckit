@@ -297,6 +297,32 @@ private func names(_ device: TestDevice) async -> Set<String> { Set(await device
         try await mac.engine.recover(with: vault.code, keeping: [await devices[2].id], keepingEdits: true, acceptingLosses: true)
         #expect(try await mac.sync().isWaitingForKeyring == false)
     }
+
+    /// iCloud Drive has a file on this device before it's in iCloud. Nothing
+    /// that is safe there goes for something that isn't.
+    @Test func nothingGoesForWhatIsOnlyHere() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone"), mac = devices[0]
+        for number in 0..<3 {
+            try await mac.set("person:ada", "note", "\(number)")
+            try await mac.sync()
+        }
+        try await vault.settle(devices)
+        vault.store.keepHere { $0.hasPrefix("snap/") }
+        try await mac.engine.writeSnapshot()
+        let logs = Set(vault.store.names("log"))
+        #expect(!logs.isEmpty)
+        for _ in 0..<5 {
+            try await mac.sync()
+            vault.clock.advance(days: 10)
+        }
+        #expect(logs.isSubset(of: vault.store.names("log")))
+        vault.store.keepHere()
+        for _ in 0..<5 {
+            try await mac.sync()
+            vault.clock.advance(days: 10)
+        }
+        #expect(logs.isDisjoint(with: vault.store.names("log")))
+    }
 }
 
 /// Which device wrote what, and what an entity's ID says.

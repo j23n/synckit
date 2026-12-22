@@ -96,7 +96,8 @@ extension SyncEngine {
 
     private func deleteOldObjects(_ logs: [LogName], _ session: Session) async throws {
         let ring = session.ring, others = ring.devices.map(\.id).filter { $0 != device }, removed = session.lastLogs
-        guard let newest = state.newestSnapshot else { return }
+        // Not this device's own that isn't safe in the store yet.
+        guard let newest = state.snapshots.filter({ $0.name != state.writing?.name }).min(by: SyncState.SnapshotInfo.isNewer) else { return }
         let covers = newest.covers
         let isOld = now.timeIntervalSince(state.keyringSince ?? now) > Self.leftoverAge
         let twice = Set(Dictionary(grouping: logs) { "\($0.device)/\($0.number)" }.filter { $1.count > 1 }.keys)

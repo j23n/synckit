@@ -178,20 +178,23 @@ final class TestDevice: @unchecked Sendable {
     }
 
     /// Starts the app again.
-    func restart() throws { engine = try Self.make(name, folder, store, secrets, clock) }
+    func restart() async throws {
+        await engine.close()
+        engine = try Self.make(name, folder, store, secrets, clock)
+    }
 
     /// A copy of everything in the device's folder, as a backup has it.
     func backup() async throws -> URL {
-        try restart()
+        try await restart()
         let copy = try temporaryFolder().appendingPathComponent("backup")
         try FileManager.default.copyItem(at: folder, to: copy)
         return copy
     }
 
-    func restore(_ backup: URL) throws {
+    func restore(_ backup: URL) async throws {
         folder = try temporaryFolder().appendingPathComponent("restored")
         try FileManager.default.copyItem(at: backup, to: folder)
-        try restart()
+        try await restart()
     }
 
     var id: String { get async { await engine.device } }
@@ -231,7 +234,11 @@ final class TestDevice: @unchecked Sendable {
     }
 
     @discardableResult
-    func sync() async throws -> SyncReport { try await engine.sync() }
+    func sync() async throws -> SyncReport {
+        let report = try await engine.sync()
+        try await engine.handled(report)
+        return report
+    }
 
     /// A file of `size` bytes that differ by `seed`.
     func file(_ size: Int, seed: UInt8 = 1) throws -> URL {

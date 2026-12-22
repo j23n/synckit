@@ -14,6 +14,11 @@ enum Wire {
         try PropertyListDecoder().decode(type, from: data)
     }
 
+    /// Whether a number of logs, versions or parts from another device is one
+    /// it's safe to count with.
+    static func isCount(_ number: Int) -> Bool { (0...1 << 40).contains(number) }
+    static func areCounts(_ numbers: [String: Int]) -> Bool { numbers.count < 1 << 16 && numbers.values.allSatisfy(isCount) }
+
     enum CompressionError: Error { case failed(Int32), tooLarge }
 
     /// The original size as four bytes, big-endian, then a zlib stream.

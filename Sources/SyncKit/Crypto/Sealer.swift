@@ -30,6 +30,13 @@ public enum SyncError: Error, Equatable, Sendable {
     /// The entity was deleted, and may already be erased on other devices.
     /// Bring it back as a copy under a new ID.
     case deleted(EntityID)
+    /// The entity's document has become too big to sync.
+    case tooLarge(EntityID)
+    /// Another engine, perhaps in another process, has the folder open.
+    case inUse
+    /// This device doesn't have the content of a blob that hasn't gone up, or
+    /// its file was changed. Attach the file again.
+    case contentLost(BlobReference)
     /// The blob isn't in the store yet: the device that added it is still
     /// uploading it, or the store doesn't show it yet.
     case notUploadedYet(BlobReference)

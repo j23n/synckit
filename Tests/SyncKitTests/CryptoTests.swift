@@ -103,7 +103,7 @@ private let app = "com.example.notes"
     private func winner(after chain: [Keyring], _ siblings: [Keyring], acks: [(String, Keyring)] = [], following: Keyring? = nil) -> Data? {
         let byDevice = Dictionary(grouping: acks, by: \.0).mapValues { Set($0.map(\.1.id.hex)) }
         let tree = KeyringTree((chain + siblings).map(\.checked), acks: byDevice)
-        guard case .follow(let version)? = tree.outcome(following: following?.id) else { return nil }
+        guard case .follow(let version, _)? = tree.outcome(following: following?.id) else { return nil }
         return version.id
     }
 
@@ -151,12 +151,11 @@ private let app = "com.example.notes"
         // More followed C, but A never changes sides without the code.
         let crossed = [(ids[0], later), (ids[1], forged), (ids[2], forged)]
         #expect(winner(after: chain, [step, later, forged], acks: crossed) == forged.id)
-        #expect(winner(after: chain, [step, later, forged], acks: crossed, following: later) == nil)
+        #expect(winner(after: chain, [step, later, forged], acks: crossed, following: later) == later.id)
         #expect(winner(after: chain, [step, later, forged], acks: crossed, following: forged) == forged.id)
 
         // The same for someone with a recovery code that was replaced.
-        let changed = try step.child(signer: ids[0], keys: keys[0], now: Date(), newKey: SymmetricKey(size: .bits256), proof: newRecovery,
-                                     approval: recovery) { payload, _ in
+        let changed = try step.child(signer: Keyring.recoveryID, keys: recovery, now: Date(), newKey: SymmetricKey(size: .bits256), proof: newRecovery) { payload, _ in
             payload.recovery = newRecovery.publicKeys
         }
         #expect(Keyring.isValidChild(changed.checked, of: step.checked))
@@ -169,48 +168,6 @@ private let app = "com.example.notes"
         #expect(!tree.isSettled(all.id))
         #expect(tree.isSettled(first.id))
         #expect(KeyringTree([first, all, step, later].map(\.checked), acks: [ids[0]: [later.id.hex], ids[1]: [later.id.hex]]).isSettled(all.id))
-    }
-
-    /// Changing the recovery code takes a device, the current code and the
-    /// new one.
-    @Test func theCodeChangesOnlyWithADeviceAndBothCodes() throws {
-        let device = UUID().uuidString.lowercased(), keys = try PrivateKeys.generate(enclave: false)
-        let recovery = try RecoveryCode().keys(app: app), new = try RecoveryCode().keys(app: app), other = try RecoveryCode().keys(app: app)
-        let first = try Keyring.create(app: app, device: device, keys: keys, details: .init(name: "A", kind: "mac"), recovery: recovery, now: Date())
-        func change(signer: String, _ signing: PrivateKeys, proof: PrivateKeys?, approval: PrivateKeys?, newKey: Bool = true) throws -> Bool {
-            let changed = try first.child(signer: signer, keys: signing, now: Date(), newKey: newKey ? SymmetricKey(size: .bits256) : nil,
-                                          proof: proof, approval: approval) { payload, _ in payload.recovery = new.publicKeys }
-            return Keyring.isValidChild(changed.checked, of: first.checked)
-        }
-        #expect(try change(signer: device, keys, proof: new, approval: recovery))
-        #expect(try !change(signer: Keyring.recoveryID, recovery, proof: new, approval: recovery))
-        #expect(try !change(signer: device, keys, proof: nil, approval: recovery))
-        #expect(try !change(signer: device, keys, proof: other, approval: recovery))
-        #expect(try !change(signer: device, keys, proof: new, approval: nil))
-        #expect(try !change(signer: device, keys, proof: new, approval: other))
-        #expect(try !change(signer: device, keys, proof: new, approval: recovery, newKey: false))
-    }
-
-    /// The vault was recovered, and the code changed after that. Whoever has
-    /// the old code can't write a version next to the recovery and win.
-    @Test func anOldCodeLosesNextToTheRecoveryItMade() throws {
-        let ids = (0..<3).map { _ in UUID().uuidString.lowercased() }
-        let keys = try (0..<3).map { _ in try PrivateKeys.generate(enclave: false) }
-        let recovery = try RecoveryCode().keys(app: app), new = try RecoveryCode().keys(app: app)
-        let first = try Keyring.create(app: app, device: ids[0], keys: keys[0], details: .init(name: "A", kind: "mac"), recovery: recovery, now: Date())
-        func recover(adding index: Int) throws -> Keyring {
-            try first.child(signer: Keyring.recoveryID, keys: recovery, now: Date(), newKey: SymmetricKey(size: .bits256)) { payload, _ in
-                payload.devices = [.init(id: ids[index], keys: keys[index].publicKeys, addedAt: Date())]
-                payload.removed = [.init(id: ids[0], keys: keys[0].publicKeys, lastLog: 0)]
-            }
-        }
-        // Repeated, because the lowest ID would win otherwise.
-        for _ in 0..<4 {
-            let recovered = try recover(adding: 1), byOldCode = try recover(adding: 2)
-            let changed = try recovered.child(signer: ids[1], keys: keys[1], now: Date(), newKey: SymmetricKey(size: .bits256), proof: new,
-                                              approval: recovery) { payload, _ in payload.recovery = new.publicKeys }
-            #expect(winner(after: [first], [recovered, changed, byOldCode]) == changed.id)
-        }
     }
 
     /// The store can't make a new version by re-encoding the wrapper.

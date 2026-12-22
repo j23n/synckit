@@ -2,7 +2,7 @@ import Foundation
 
 /// What sync remembers between runs besides the entities. Small, and saved
 /// whole in the same transaction as what it describes.
-struct SyncState: Codable, Sendable {
+struct SyncState: Codable, Sendable, Equatable {
     /// This device's ID.
     var device: String
 
@@ -15,9 +15,8 @@ struct SyncState: Codable, Sendable {
     var former: String?
     /// The keyring version this device follows.
     var keyring: Data?
-    /// The versions this device could open: their vault keys are kept for
-    /// reading, because something may have been written under one that lost.
-    var readKeyrings: [Data] = []
+    /// When this device began to follow it.
+    var keyringSince: Date?
     /// The IDs (hex) of every valid version this device has seen, also those
     /// that lost and those from before it was added. Objects may name them.
     var versions: Set<String> = []
@@ -33,6 +32,11 @@ struct SyncState: Codable, Sendable {
     var first: Data?
     /// When this device set up the vault.
     var setUpAt: Date?
+    /// Whether version 1 may not be in the store yet.
+    var mustCreateVault = false
+    /// Another device changed the recovery code, and the app hasn't handled
+    /// that yet.
+    var isCodeChanged = false
     /// The keyring changes this device wrote, each kept until its
     /// version can't lose any more.
     var pending: [PendingRecord] = []
@@ -55,6 +59,8 @@ struct SyncState: Codable, Sendable {
 
     /// A snapshot that is going up, to read back before older ones go.
     var writing: SnapshotInfo?
+    /// Whether others wait for a snapshot of this device.
+    var mustWriteSnapshot = false
     /// How far this device must read before it may edit: what the device
     /// that added it had read.
     var catchUp: [String: Int]?
@@ -69,26 +75,24 @@ struct SyncState: Codable, Sendable {
     /// The IDs this device had before. Logs it wrote under them that don't
     /// count may hold edits nobody else has.
     var formers: [Former] = []
-    /// Whether entities were erased since this device last wrote a snapshot.
-    var erased = false
     /// Devices that are out of the keyring and whose leftover blobs are gone
     /// from the store.
     var swept: Set<String> = []
 
     init(device: String = UUID().uuidString.lowercased()) { self.device = device }
 
-    struct SeenRecord: Codable, Sendable {
+    struct SeenRecord: Codable, Sendable, Equatable {
         var number: Int
         var body: SeenBody
     }
 
-    struct Replacing: Codable, Sendable {
+    struct Replacing: Codable, Sendable, Equatable {
         var id: String
         /// The last of its own logs that everyone can read.
         var lastLog: Int
     }
 
-    struct Rebuild: Codable, Sendable {
+    struct Rebuild: Codable, Sendable, Equatable {
         /// The ID this device had in the same vault, and the last of its logs
         /// that counts. Only edits that hadn't gone out by then are kept.
         /// Without it, this device comes from outside the vault, and
@@ -97,7 +101,7 @@ struct SyncState: Codable, Sendable {
     }
 
     /// An ID this device had before its database went back.
-    struct Former: Codable, Sendable {
+    struct Former: Codable, Sendable, Equatable {
         var id: String
         var lastLog: Int
         /// The operations read so far, by log name and place.
@@ -121,7 +125,7 @@ struct SyncState: Codable, Sendable {
         var name: String { "snap/\(device)/\(random)" }
         var index: String { name + "/index" }
         func part(_ number: Int) -> String { "\(name)/\(number)" }
-        var total: Int { covers.values.reduce(0, +) }
+        var total: Int { covers.values.reduce(0) { $0.addingReportingOverflow($1).partialValue } }
 
         /// Whether it has anything `applied` doesn't.
         func addsTo(_ applied: [String: Int], except device: String) -> Bool {
@@ -135,19 +139,9 @@ struct SyncState: Codable, Sendable {
     var newestSnapshot: SnapshotInfo? { snapshots.min(by: SnapshotInfo.isNewer) }
 }
 
-/// An operation from a log that was applied without it, because it builds on
-/// edits of a device whose addition lost. If that device is added again, its
-/// logs count after all, and the operation is applied once they're read.
-struct WaitingOperation: Codable, Sendable {
-    var writer: String
-    /// How far the operation's writer had read the logs that don't count.
-    var after: [String: Int]
-    var operation: Operation
-}
-
 /// A keyring change this device wrote, to write again on top of the winner
 /// if another version with the same number wins.
-enum PendingChange: Codable, Sendable {
+enum PendingChange: Codable, Sendable, Equatable {
     case add(Keyring.Device, Keyring.Details)
     /// Devices to remove, each with the last of its logs that this device
     /// had read.
@@ -155,21 +149,22 @@ enum PendingChange: Codable, Sendable {
     /// This device's old ID replaced by a new one, after its database went
     /// back. Signed with the old ID's keys.
     case replace(old: String, lastLog: Int, new: Keyring.Device)
-    /// A new recovery code, approved with the current one. Both codes wait in
-    /// the Keychain, under this ID, until the version can't
-    /// lose any more.
-    case recovery(String)
 
     var needsNewKey: Bool {
         switch self {
         case .add: false
-        case .remove, .replace, .recovery: true
+        case .remove, .replace: true
         }
     }
 }
 
 /// A keyring change this device wrote, and the name of the version it wrote.
-struct PendingRecord: Codable, Sendable {
+struct PendingRecord: Codable, Sendable, Equatable {
     var change: PendingChange
     var name: String
+    /// Set until the store has said that it took the version. One that never
+    /// shows up isn't written again: whoever made the change was told that it
+    /// failed.
+    var isUncertain = false
+    var since: Date
 }

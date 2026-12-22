@@ -33,9 +33,8 @@ extension SyncEngine {
     /// Applies other devices' logs in order. When one builds on a log that
     /// is gone, the snapshots have it.
     func readLogs(_ session: Session, into replica: Replica, _ report: inout SyncReport) async throws {
-        let ring = session.ring, lastLogs = session.lastLogs
+        let ring = session.ring, lastLogs = session.lastLogs.merging(session.former.map { [$0.id: $0.lastLog] } ?? [:]) { first, _ in first }
         if replica.state.applied.keys.allSatisfy({ $0 == replica.state.device }) { try await readSnapshots(session, into: replica, &report) }
-        try applyWaiting(session, into: replica, &report)
         var triedSnapshots = false
         while true {
             let listed = Dictionary(grouping: try await session.objects.list("log/").compactMap(Self.parseLog), by: \.device)
@@ -74,27 +73,28 @@ extension SyncEngine {
                         if let lastLog = lastLogs[other] { return (replica.state.applied[other] ?? 0) >= min(number, lastLog) }
                         return !ring.isCurrent(other) || (replica.state.applied[other] ?? 0) >= number
                     }
-                    guard isReady else { isBlocked = true; continue }
+                    let isLast = triedSnapshots && session.isLastReader
+                    guard isReady || isLast else { isBlocked = true; continue }
                     // It may build on a log that doesn't count after all.
-                    // Then its writer sends everything again once it knows
-                    // (``sendSurplus(_:)``), and until then what can't be
-                    // applied is left out. It waits here if the log may
-                    // still count.
-                    let uncounted = body.after.filter { other, number in !ring.isCurrent(other) && number > lastLogs[other] ?? 0 }
-                    let mayCount = uncounted.keys.contains { lastLogs[$0] == nil }
+                    // Then its writer sends everything again once it knows,
+                    // in a snapshot too (``sendSurplus(_:)``), and its log
+                    // waits for that.
+                    let isSentAgain = body.after.contains { other, number in (!ring.isCurrent(other) || lastLogs[other] != nil) && number > lastLogs[other] ?? 0 }
+                    let mayMiss = isLast || (isSentAgain && triedSnapshots && writer == session.removing)
                     do {
                         try replica.change { state in
                             for operation in body.operations {
                                 do {
                                     try receive(operation.entity, changes: operation.changes, heads: operation.heads,
-                                                tombstones: operation.tombstones ?? [], into: replica, &report)
-                                } catch SyncError.incomplete where !uncounted.isEmpty {
-                                    if mayCount { try replica.addWaiting(.init(writer: writer, after: uncounted, operation: operation)) }
-                                }
+                                                tombstones: operation.tombstones ?? [], into: replica)
+                                } catch SyncError.incomplete where mayMiss {}
                             }
                             state.applied[writer] = next
                         }
-                    } catch let error as DatabaseError { throw error } catch {
+                    } catch let error as DatabaseError { throw error } catch SyncError.incomplete where isSentAgain {
+                        isBlocked = true
+                        continue
+                    } catch {
                         // Signed, but Automerge can't apply it, or it builds
                         // on something that isn't there. A snapshot may help.
                         report.rejected.insert(log.name)
@@ -103,68 +103,33 @@ extension SyncEngine {
                     }
                     report.appliedLogs += 1
                     progressed = true
-                    // Before the next log, which may build on them.
-                    try applyWaiting(session, into: replica, &report)
                 }
             }
             guard isBlocked, !triedSnapshots else { return }
             triedSnapshots = true
             try await readSnapshots(session, into: replica, &report)
-            try applyWaiting(session, into: replica, &report)
         }
-    }
-
-    /// Applies the operations that waited for logs that didn't count. Forgets
-    /// them once those logs can't count any more, or once their writer, which
-    /// would send them again, is gone.
-    func applyWaiting(_ session: Session, into replica: Replica, _ report: inout SyncReport) throws {
-        var waiting = try replica.waiting(), progressed = true
-        while progressed, !waiting.isEmpty {
-            progressed = false
-            for (id, record) in waiting {
-                do {
-                    try replica.change { _ in
-                        try receive(record.operation.entity, changes: record.operation.changes, heads: record.operation.heads,
-                                    tombstones: record.operation.tombstones ?? [], into: replica, &report)
-                        try replica.forgetWaiting(id)
-                    }
-                    waiting.removeAll { $0.id == id }
-                    progressed = true
-                } catch SyncError.incomplete {} catch let error as DatabaseError { throw error } catch {
-                    // Automerge can't apply it. Stopping here would stop every
-                    // sync from now on.
-                    try replica.change { _ in try replica.forgetWaiting(id) }
-                    waiting.removeAll { $0.id == id }
-                }
-            }
-        }
-        guard !waiting.isEmpty else { return }
-        let applied = replica.state.applied, lastLogs = session.lastLogs
-        let mayStillCome = waiting.contains { _, record in
-            session.ring.isCurrent(record.writer) && record.after.contains { other, number in
-                if let lastLog = lastLogs[other] { return number <= lastLog && applied[other] ?? 0 < number }
-                return !session.ring.isCurrent(other) || applied[other] ?? 0 < number
-            }
-        }
-        if !mayStillCome { try replica.change { _ in for (id, _) in waiting { try replica.forgetWaiting(id) } } }
     }
 
     /// Edits that this device has read but that don't count go out again as
     /// its own: those of a removed device past its last log, and those of a
-    /// device whose addition lost to another change.
+    /// device whose addition lost to another change. A snapshot goes up too:
+    /// other devices can't read past a log of this one that builds on them.
     func sendSurplus(_ session: Session) throws {
         let lastLogs = session.lastLogs
         let surplus = state.applied.filter { writer, number in !session.ring.isCurrent(writer) && number > lastLogs[writer] ?? 0 }
         guard !surplus.isEmpty else { return }
         try main.change { state in
             for writer in surplus.keys { state.applied[writer] = lastLogs[writer] }
+            state.mustWriteSnapshot = true
             try main.sendEverythingAgain()
         }
     }
 
     /// Puts what hasn't gone out in this device's next logs, in parts of
     /// about 1 MB.
-    func writeLogs() throws {
+    func writeLogs() async throws {
+        editsInLogs = edits
         var remaining = try main.unsentIDs()[...]
         while !remaining.isEmpty {
             try main.change { state in
@@ -192,6 +157,8 @@ extension SyncEngine {
                                  body(LogBody(after: after, operations: operations)))
                 state.applied[state.device] = number
             }
+            // Edits and reads needn't wait for all of them.
+            await Task.yield()
         }
     }
 
@@ -242,9 +209,11 @@ extension SyncEngine {
         return groups
     }
 
-    /// The complete snapshots of devices that count, the newest first.
-    func indexes(_ session: Session, known: [SyncState.SnapshotInfo], _ report: inout SyncReport) async throws -> [SyncState.SnapshotInfo] {
-        var result: [SyncState.SnapshotInfo] = []
+    /// The complete snapshots of devices that count, the newest first, and the
+    /// erased names that those not in `known` list, by snapshot.
+    func indexes(_ session: Session, known: [SyncState.SnapshotInfo],
+                 _ report: inout SyncReport) async throws -> (snapshots: [SyncState.SnapshotInfo], erased: [String: [Data]]) {
+        var result: [SyncState.SnapshotInfo] = [], erased: [String: [Data]] = [:]
         for (key, names) in Self.groupSnapshots(try await session.objects.list("snap/")).sorted(by: { $0.key < $1.key }) where names.contains("index") {
             let parts = key.split(separator: "/").map(String.init), writer = parts[0]
             guard session.keys(of: writer) != nil else { continue }
@@ -253,10 +222,10 @@ extension SyncEngine {
                 info = .init(device: writer, random: parts[1], read: [:], covers: [:], parts: 0, at: now, dropped: [])
                 do {
                     let index = try await open(SnapshotIndex.self, info.index, by: writer, session)
-                    guard index.parts >= 0 else { throw SyncError.damaged(info.index) }
                     info.read = index.covers
                     info.parts = index.parts
                     info.dropped = index.dropped
+                    erased[info.name] = stride(from: 0, to: index.erased.count, by: 16).map { Data(index.erased.dropFirst($0).prefix(16)) }
                 } catch {
                     guard note(error, info.index, &report) else { throw error }
                     continue
@@ -269,35 +238,44 @@ extension SyncEngine {
             info.covers = session.counted(info.read)
             result.append(info)
         }
-        return result.sorted(by: SyncState.SnapshotInfo.isNewer)
+        result.sort(by: SyncState.SnapshotInfo.isNewer)
+        return (result, erased)
     }
 
     func readSnapshotIndexes(_ report: inout SyncReport) async throws {
         guard let session else { return }
         let found = try await indexes(session, known: state.snapshots, &report)
-        if found != state.snapshots { try main.change { $0.snapshots = found } }
+        guard found.snapshots != state.snapshots else { return }
+        try main.change { state in
+            state.snapshots = found.snapshots
+            // The newest last, because it stays the longest.
+            for info in found.snapshots.reversed() { if let names = found.erased[info.name] { try main.addErased(names, in: info.name) } }
+        }
     }
 
     /// Applies the snapshots that hold anything `replica` hasn't read, the
-    /// newest first, so that what was erased since the older ones is known
-    /// before they are read.
+    /// newest first.
     func readSnapshots(_ session: Session, into replica: Replica, _ report: inout SyncReport) async throws {
-        next: for info in try await indexes(session, known: state.snapshots, &report) where info.addsTo(replica.state.applied, except: replica.state.device) {
+        // What was erased comes first, because older ones may still hold it.
+        let found = try await indexes(session, known: replica === main ? state.snapshots : [], &report)
+        try replica.change { _ in for info in found.snapshots.reversed() { try replica.addErased(found.erased[info.name] ?? [], in: info.name) } }
+        next: for info in found.snapshots where info.addsTo(replica.state.applied, except: replica.state.device) {
             for number in stride(from: 1, through: info.parts, by: 1) {
                 let part: SnapshotPart
                 do { part = try await open(SnapshotPart.self, info.part(number), by: info.device, session) } catch {
                     guard note(error, info.part(number), &report) else { throw error }
                     continue next
                 }
-                try replica.change { _ in
-                    let before = Set(try replica.livingIDs(kind: nil))
-                    if let erased = part.erased {
-                        try replica.addErased(erased)
-                        report.changed.formUnion(before.subtracting(try replica.livingIDs(kind: nil)))
+                do {
+                    try replica.change { _ in
+                        for entity in part.entities {
+                            try receive(entity.entity, document: entity.document, tombstones: entity.tombstones ?? [], into: replica)
+                        }
                     }
-                    for entity in part.entities {
-                        try receive(entity.entity, document: entity.document, tombstones: entity.tombstones ?? [], into: replica, &report)
-                    }
+                } catch let error as DatabaseError { throw error } catch {
+                    // Automerge can't merge it. Leave the whole snapshot.
+                    report.rejected.insert(info.part(number))
+                    continue next
                 }
             }
             try replica.change { state in
@@ -308,38 +286,50 @@ extension SyncEngine {
     }
 
     /// Puts every entity in a new snapshot, in the outbox. Everything must
-    /// have gone into a log.
-    func writeSnapshot() throws {
-        try main.change { state in
-            state.writing = try makeSnapshot(of: main, by: state.device) { try main.enqueue($0, $1) }
-            state.erased = false
+    /// have gone into a log; an edit made meanwhile puts it off. Returns
+    /// whether there is one.
+    @discardableResult
+    func writeSnapshot() async throws -> Bool {
+        let info = try await makeSnapshot(of: main, by: device) { name, body in
+            try main.change { _ in try main.enqueue(name, body) }
+            await Task.yield()
         }
+        guard let info else {
+            try main.change { _ in try main.takeBack(prefix: "snap/") }
+            return false
+        }
+        try main.change { state in
+            state.writing = info
+            try main.listErased(in: info.name)
+        }
+        return true
     }
 
     /// Passes the objects of a snapshot of `replica` to `put`, the index
-    /// last.
-    func makeSnapshot(of replica: Replica, by device: String, put: (String, Data) throws -> Void) throws -> SyncState.SnapshotInfo {
+    /// last. `nil` when it has an edit that hasn't gone into a log.
+    func makeSnapshot(of replica: Replica, by device: String, put: (String, Data) async throws -> Void) async throws -> SyncState.SnapshotInfo? {
         var info = SyncState.SnapshotInfo(device: device, random: UUID().uuidString.lowercased(), read: replica.state.applied,
                                           covers: replica.state.applied, parts: 0, at: now, dropped: try replica.droppedBlobs().map(\.blob))
         var entities: [SnapshotEntity] = [], size = 0
-        func flush() throws {
-            let erased = info.parts == 0 ? try replica.erasedNames() : []
-            guard !entities.isEmpty || !erased.isEmpty else { return }
-            info.parts += 1
-            try put(info.part(info.parts), body(SnapshotPart(entities: entities, erased: erased.isEmpty ? nil : erased)))
-            entities = []
-            size = 0
-        }
         for id in try replica.allIDs() {
             guard let entity = try replica.entity(id) else { continue }
+            if replica === main, entity.isUnsent { return nil }
             let document = entity.document.save()
-            if size > 0, size + document.count > Self.partBytes { try flush() }
+            if size > 0, size + document.count > Self.partBytes {
+                info.parts += 1
+                try await put(info.part(info.parts), body(SnapshotPart(entities: entities)))
+                (entities, size) = ([], 0)
+            }
             let tombstones = entity.marks.map(\.tombstone)
             entities.append(SnapshotEntity(entity: id.description, document: document, tombstones: tombstones.isEmpty ? nil : tombstones))
             size += document.count + 200
         }
-        try flush()
-        try put(info.index, body(SnapshotIndex(covers: info.read, at: now, parts: info.parts, dropped: info.dropped)))
+        if !entities.isEmpty {
+            info.parts += 1
+            try await put(info.part(info.parts), body(SnapshotPart(entities: entities)))
+        }
+        let erased = try replica.erasedNames().reduce(into: Data()) { $0 += $1 }
+        try await put(info.index, body(SnapshotIndex(covers: info.read, at: now, parts: info.parts, dropped: info.dropped, erased: erased)))
         return info
     }
 
@@ -351,24 +341,33 @@ extension SyncEngine {
             let index = try await open(SnapshotIndex.self, written.index, by: device, session)
             guard index.covers == written.read, index.parts == written.parts else { throw SyncError.damaged(written.index) }
             for number in stride(from: 1, through: written.parts, by: 1) { _ = try await open(SnapshotPart.self, written.part(number), by: device, session) }
-        } catch ObjectStoreError.notFound {
-            // The store doesn't show it yet.
-            return
-        } catch is SyncError {
-            // What arrived isn't what was sent. Another one goes up later.
-            report.rejected.insert(written.index)
+        } catch {
+            var isMissing = false
+            if case ObjectStoreError.notFound = error { isMissing = true }
+            // The store may not show it yet, unless another device has
+            // deleted it because its own covers it.
+            let isCovered = state.snapshots.contains { $0.name != written.name && !written.addsTo($0.covers, except: "") }
+            if isMissing, !isCovered, now.timeIntervalSince(written.at) < Self.erasingPause { return }
+            guard isMissing || error is SyncError else { throw error }
+            // Or what arrived isn't what was sent. Another one goes up when
+            // it's due.
+            if !isMissing { report.rejected.insert(written.index) }
             try await delete(written, session)
             try main.change { state in
                 state.writing = nil
-                state.erased = true
+                if isCovered { state.mustWriteSnapshot = false }
             }
             return
         }
         try main.change { state in
             state.snapshots = (state.snapshots.filter { $0.name != written.name } + [written]).sorted(by: SyncState.SnapshotInfo.isNewer)
             state.writing = nil
+            state.mustWriteSnapshot = false
         }
-        for old in state.snapshots where old.name != written.name && !old.addsTo(written.covers, except: "") {
+        // Of two that cover the same, only one device deletes the other's.
+        for old in state.snapshots where SyncState.SnapshotInfo.isNewer(written, old) && !old.addsTo(written.covers, except: "") {
+            // It lists an erased name that the new one doesn't.
+            if try main.isListing(old.name) { continue }
             try await delete(old, session)
             try main.change { $0.snapshots.removeAll { $0.name == old.name } }
         }

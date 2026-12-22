@@ -36,12 +36,13 @@ try await engine.start(savedCode: code)
 // From then on: after an edit, when the store changes, and now and then.
 let report = try await engine.sync()
 for id in report.changed { /* work your own tables out again */ }
+try await engine.handled(report)   // until then, every report has them again
 try await engine.uploadBlobs()
 ```
 
-**Adding a device.** The device in the vault shows a `PairingCode` and calls `joinRequest(for:offeredAt:)` every few seconds. The new one calls `requestToJoin(with:)`, then `continueJoining(with:)` every few seconds. Both show a number. When the person says they match, the new device calls `confirmJoining(with:)` and the other one `approve(_:for:offeredAt:)`.
+**Adding a device.** The device in the vault shows a `PairingCode` and calls `joinRequest(for:offeredAt:)` every few seconds. The new one calls `requestToJoin(with:keepingEdits:)`, which asks whether what's on it goes into the vault, then `continueJoining(with:)` every few seconds. Both show a number. When the person says they match, the new device calls `confirmJoining(with:)` and the other one `approve(_:for:offeredAt:)`.
 
-**What the app must show:** devices from `devices()` with a way to remove one, `quietDevices`, objects that stay in `rejected`, `isLeftOut`, `otherVault`, and the errors `keyringStalemate`, `removed`, `needsNewerApp` and `wentBackwards`. Each is documented where it's declared.
+**What the app must show:** devices from `devices()` with a way to remove one, `quietDevices`, objects that stay in `rejected`, `isLeftOut`, `isKeyringDisputed`, `recoveryCodeChanged`, `otherVault`, and the errors `keyringStalemate`, `removed`, `needsNewerApp`, `wentBackwards` and `contentLost`. Each is documented where it's declared.
 
 ## Three kinds of app
 
@@ -51,7 +52,7 @@ try await engine.uploadBlobs()
 | Many small records, such as a personal CRM | One per person, note and reminder, with random names, so each merges and is erased on its own. A link is an entity too. | Avatars and attachments |
 | A photo library | One per photo for its metadata, and one per album. An album holds its photos as a map by photo ID, so that adding two at once keeps both. | `original` and `thumbnail` per photo. A phone fetches originals when they're opened and can `evict` them. |
 
-All entities are on every device, so a library's metadata has to fit. Every edit to an entity stays in its document's history.
+All entities are on every device, so a library's metadata has to fit. Only one engine at a time can open a folder, so a widget reads what the app wrote for it. Every edit to an entity stays in its document's history.
 
 ## Build and test
 

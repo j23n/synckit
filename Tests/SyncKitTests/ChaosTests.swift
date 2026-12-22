@@ -16,9 +16,29 @@ import Testing
         let store: LaggingStore
         /// The values this device wrote that others may not have yet.
         var unsent: Set<String> = []
-        var backup: (folder: URL, unsent: Set<String>)?
+        /// What the app shows: it reads again only what the engine reports as
+        /// changed, and what it edited itself.
+        var shown: [String: String] = [:]
+        private var syncs = 0
+        var backup: (folder: URL, unsent: Set<String>, shown: [String: String])?
 
         init(_ device: TestDevice, _ store: LaggingStore) { (self.device, self.store) = (device, store) }
+
+        func show(_ ids: EntityID...) async throws { try await show(ids) }
+
+        func show(_ ids: some Sequence<EntityID>) async throws {
+            let living = Set(try await device.engine.entities())
+            for id in ids { shown[id.description] = living.contains(id) ? try await device.engine.read(id) { render(.ROOT, .Map, $0) } : nil }
+        }
+
+        func sync() async throws -> SyncReport {
+            let report = try await device.engine.sync()
+            try await show(report.changed)
+            // Now and then the app stops before it says so.
+            syncs += 1
+            if syncs % 4 > 0 { try await device.engine.handled(report) }
+            return report
+        }
     }
 
     @Test(arguments: first..<first + rounds) func nothingIsLost(seed: Int) async throws {
@@ -38,7 +58,7 @@ import Testing
             for _ in 0..<3 {
                 let written = member.unsent
                 do {
-                    let report = try await member.device.sync()
+                    let report = try await member.sync()
                     #expect(report.rejected.allSatisfy { $0.hasPrefix("log/") }, "\(report.rejected)")
                     if try await member.device.engine.main.unsentIDs().isEmpty, try await member.device.engine.main.nextOutgoing() == nil {
                         sent.formUnion(written)
@@ -79,17 +99,23 @@ import Testing
             switch Int.random(in: 0..<20, using: &random) {
             case 0..<6 where isEditing:
                 try await device.set("person:\(step % 3)", "v\(step)", "\(step)")
+                try await chosen.show(entityID("person:\(step % 3)"))
                 chosen.unsent.insert("person:\(step % 3)/v\(step)")
             case 6 where isEditing:
                 let photo = EntityID.random(kind: "photo")!
                 photos.append(photo)
                 try await device.engine.attach(device.file(50 + step), to: photo, as: "original")
+                try await chosen.show(photo)
             case 7 where isEditing:
-                if let photo = photos.randomElement(using: &random) { try await device.engine.delete(photo) }
+                if let photo = photos.randomElement(using: &random) {
+                    try await device.engine.delete(photo)
+                    try await chosen.show(photo)
+                }
             case 8 where members.count < 4:
                 joined += 1
                 let new = try member("Device \(joined)", vault, &random)
                 try await new.device.set("person:0", "from\(joined)", "x")
+                try await new.show(entityID("person:0"))
                 new.unsent.insert("person:0/from\(joined)")
                 let ready = await members.asyncFilter { await $0.device.engine.phase == .on }
                 members.append(new)
@@ -100,14 +126,15 @@ import Testing
                     members.removeAll { $0 === chosen }
                     // What the Mac hadn't read of it may be lost.
                     for value in Array(sent) where try await has(value) != true { sent.remove(value) }
-                } catch SyncError.wentBackwards, ObjectStoreError.notFound, SyncError.notSetUp {}
+                } catch SyncError.wentBackwards, SyncError.removed, ObjectStoreError.notFound, SyncError.notSetUp {}
             case 10:
-                chosen.backup = (try await device.backup(), chosen.unsent)
+                chosen.backup = (try await device.backup(), chosen.unsent, chosen.shown)
             case 11:
                 guard let backup = chosen.backup else { continue }
                 chosen.backup = nil
                 // A backup from before it joined isn't in the vault.
-                try device.restore(backup.folder)
+                try await device.restore(backup.folder)
+                chosen.shown = backup.shown
                 guard await device.engine.phase != .off else {
                     // It has another ID since, and the keys of the old one
                     // are gone.
@@ -119,9 +146,9 @@ import Testing
                 chosen.unsent = backup.unsent
             case 12:
                 chosen.store.stop(after: Int.random(in: 0..<6, using: &random))
-                do { try await device.sync() } catch {}
+                do { _ = try await chosen.sync() } catch {}
                 chosen.store.stop(after: nil)
-                try device.restart()
+                try await device.restart()
             case 13: vault.clock.advance(days: 1.5)
             default:
                 try await sync(chosen)
@@ -129,11 +156,11 @@ import Testing
             }
         }
         for member in members { member.store.stopLagging() }
-        do { try await mac.device.sync() } catch SyncError.removed { return }
+        do { _ = try await mac.sync() } catch SyncError.removed { return }
         for round in 0..<9 {
             for member in members {
                 var isIn = true
-                do { isIn = try await !member.device.sync().isLeftOut } catch SyncError.removed, SyncError.notSetUp { isIn = false }
+                do { isIn = try await !member.sync().isLeftOut } catch SyncError.removed, SyncError.notSetUp { isIn = false }
                 // The device that added it was removed itself, or doesn't
                 // remember: the person adds it again.
                 if !isIn, round == 2 { try await join(member, via: mac) }
@@ -143,7 +170,10 @@ import Testing
             if round == 3 {
                 // IDs nobody has any more, such as from before a backup.
                 var ids = Set<String>()
-                for member in members { ids.insert(await member.device.id) }
+                for member in members {
+                    let state = await member.device.engine.state
+                    ids.formUnion([state.device, state.replacing?.id].compactMap { $0 })
+                }
                 for ghost in await mac.device.engine.devices().map(\.id) where !ids.contains(ghost) { try await mac.device.engine.remove(ghost) }
             }
             vault.clock.advance(days: round == 6 ? 31 : 1.5)
@@ -157,7 +187,8 @@ import Testing
         #expect(Set(vault.store.names("blob").map { $0.split(separator: "/").dropFirst(2).prefix(2).joined(separator: "/") })
             .isSubset(of: Set(referred.map { $0.split(separator: "/").prefix(2).joined(separator: "/") })), "seed \(seed) left blobs")
         #expect(await mac.device.engine.devices().count == members.count)
-        for member in members { #expect(try await member.device.sync().rejected.isEmpty, "seed \(seed)") }
+        for member in members { #expect(try await member.sync().rejected.isEmpty, "seed \(seed)") }
+        for member in members { #expect(try await member.device.contents() == member.shown, "seed \(seed)") }
     }
 
     private func member(_ name: String, _ vault: TestVault, _ random: inout Seeded) throws -> Member {

@@ -63,6 +63,8 @@ public actor SyncEngine {
     var keyringCache: [String: Keyring.Checked] = [:]
     /// The new device's side of pairing, while it lasts.
     var joining: Joining?
+    /// The code this device joined with, for a call that was still going on.
+    var joinedWith: PairingCode?
     /// The offering device's side of pairing, by place.
     var offers: [String: Offering] = [:]
 
@@ -72,7 +74,20 @@ public actor SyncEngine {
 
     /// The blob that is going up now, which isn't collected meanwhile.
     var uploading: BlobReference?
-    var downloads: [BlobReference: Task<URL, any Error>] = [:]
+    var downloads: [BlobReference: Download] = [:]
+    /// The files that are being attached and that no entity refers to yet.
+    var attaching: Set<String> = []
+    /// How many edits were made since the app started, and how many of them
+    /// the last logs written have.
+    var edits = 0
+    var editsInLogs = 0
+
+    struct Download {
+        var id = UUID()
+        var task: Task<URL, any Error>
+        var waiting = 0
+        var isCancelled = false
+    }
 
     struct Joining: Sendable {
         var code: PairingCode
@@ -91,6 +106,8 @@ public actor SyncEngine {
         var offer: Data
         /// The ID of the keyring version it names.
         var keyring: Data
+        /// The device the person approved.
+        var approved: String?
     }
 
     var state: SyncState { main.state }
@@ -99,9 +116,12 @@ public actor SyncEngine {
 
     /// - Parameters:
     ///   - folder: where SyncKit keeps this device's copy. Not in a synced
-    ///     folder; it's kept out of backups.
+    ///     folder or an App Group's; it's kept out of backups. Only one engine
+    ///     can have it open.
     ///   - store: where the sealed objects go.
-    ///   - secrets: the Keychain in an app.
+    ///   - secrets: the Keychain in an app. It must throw while it's locked:
+    ///     when it says that there are no keys, this device gives up its place
+    ///     in the vault.
     ///   - deviceName, deviceKind: how the person's other devices list this
     ///     one, such as `mac`, `iphone` or `ipad`.
     ///   - usesEnclave: whether signing keys are made in the Secure Enclave
@@ -119,7 +139,7 @@ public actor SyncEngine {
         main = try Replica(url: folder.appendingPathComponent("sync.sqlite"))
         if let object = main.state.keyring {
             keys = try secrets.read(Self.keyName(main.state.device)).map { try PrivateKeys(serialized: $0) }
-            keyring = try Self.open(Keyring.decode(object), for: main.state, secrets)?.adding(readKeys: Self.readKeys(main.state, secrets))
+            keyring = try Self.open(Keyring.decode(object), for: main.state, secrets)?.adding(readKeys: Self.readKeys(main, secrets))
             if keyring == nil {
                 // The folder came to another device without the keys, which
                 // never leave theirs: keep the entities, and join again as a
@@ -133,8 +153,12 @@ public actor SyncEngine {
                 }
             }
         }
-        try Self.sweepBlobs(folder: folder, main)
+        try Self.sweepBlobs(folder: folder, main, besides: [])
     }
+
+    /// Lets go of the folder, so that another engine can open it. Don't use
+    /// this one afterwards.
+    public func close() { main.close() }
 
     private static func prepare(_ folder: URL) throws {
         try FileManager.default.createDirectory(at: folder.appendingPathComponent("blobs"), withIntermediateDirectories: true)
@@ -175,13 +199,22 @@ public actor SyncEngine {
     }
 
     /// Sends and fetches everything new but blobs. A second call while one is
-    /// running waits for that one instead of starting again.
+    /// running waits for that one, and starts again only if that one was too
+    /// early for the latest edit.
     @discardableResult
     public func sync() async throws -> SyncReport {
-        if let running { return try await running.value }
-        let task = Task { try await exclusively { try await run() } }
+        if let running {
+            let edits = edits, report = try await running.value
+            guard edits > editsInLogs, phase == .on, !report.isWaitingForKeyring else { return report }
+            // Someone else waiting may have started it already.
+            if let running = self.running { return try await running.value }
+        }
+        let task = Task {
+            // Here, so that it's gone before anyone who waits goes on.
+            defer { running = nil }
+            return try await exclusively { try await run() }
+        }
         running = task
-        defer { running = nil }
         return try await task.value
     }
 
@@ -189,28 +222,37 @@ public actor SyncEngine {
     /// under a name this device was about to write, or a trace of a log it
     /// doesn't remember, this device starts over and goes on.
     func run() async throws -> SyncReport {
-        for _ in 0..<3 {
-            do { return try await runOnce() } catch SyncError.replaced { try main.change { $0.mustStartOver = true } }
+        var report: SyncReport?
+        for _ in 0..<3 where report == nil {
+            do { report = try await runOnce() } catch SyncError.replaced { try main.change { $0.mustStartOver = true } }
         }
-        return try await runOnce()
+        var result: SyncReport
+        if let report { result = report } else { result = try await runOnce() }
+        try fill(&result)
+        return result
     }
 
     private func runOnce() async throws -> SyncReport {
         guard !state.removed else { throw SyncError.removed }
         guard state.keyring != nil else { throw SyncError.notSetUp }
         var report = SyncReport()
+        if state.mustCreateVault, let vault = state.vault, let first = state.first, let name = try? Keyring.decode(first).name {
+            do { try await VaultStore(base: store, vault: vault).create(name, first) } catch ObjectStoreError.alreadyExists {}
+            try main.change { $0.mustCreateVault = false }
+        }
         try await readKeyring(&report)
         guard !report.isLeftOut else {
-            report.isWaitingForKeyring = true
+            report.isWaiting = true
             return report
         }
         try await readMarkers(&report)
         try await readSnapshotIndexes(&report)
-        try await startOverIfNeeded()
+        try await startOverIfNeeded(&report)
+        guard !report.isWaiting else { return report }
         if state.rebuild != nil { try await rebuild(&report) }
         guard let session else { throw SyncError.notSetUp }
         guard session.ring.isCurrent(device) else {
-            report.isWaitingForKeyring = true
+            report.isWaiting = true
             return report
         }
         try await readLogs(session, into: main, &report)
@@ -221,7 +263,7 @@ public actor SyncEngine {
         }
         guard !report.isWaitingForKeyring, state.catchUp == nil else { return report }
         try acknowledge()
-        try writeLogs()
+        try await writeLogs()
         try writeMarker()
         try await upload(&report)
         try await cleanUp(&report)
@@ -242,6 +284,13 @@ public actor SyncEngine {
         /// This device's old ID and the last of its logs that counts, while
         /// it reads its own from before it started over.
         var former: SyncState.Replacing?
+        /// A device that is about to be removed. What builds on logs that
+        /// don't count is left out of its logs, so that the rest isn't lost
+        /// with it. Who has those logs sends it again.
+        var removing: String?
+        /// Whether nobody else will read the logs after this device, so that
+        /// whatever can't be read is left out.
+        var isLastReader = false
 
         /// Whether `applied` reaches as far as `expected`, as far as those
         /// logs count.
@@ -308,7 +357,10 @@ public actor SyncEngine {
 
     func open<T: Decodable>(_ type: T.Type, _ name: String, by writer: String, _ session: Session) async throws -> T {
         let envelope = try await openEnvelope(name, by: writer, session)
-        do { return try Wire.decode(type, from: Wire.decompress(envelope.body)) } catch { throw SyncError.damaged(name) }
+        guard let value = try? Wire.decode(type, from: Wire.decompress(envelope.body)), (value as? any Counting)?.isSound != false else {
+            throw SyncError.damaged(name)
+        }
+        return value
     }
 
     /// Files a problem with an object in the report. Returns `false` for an
@@ -316,7 +368,7 @@ public actor SyncEngine {
     func note(_ error: any Error, _ name: String, _ report: inout SyncReport) -> Bool {
         switch error {
         case ObjectStoreError.notFound: return true
-        case SyncError.unknownKeyring: report.isWaitingForKeyring = true
+        case SyncError.unknownKeyring: report.waitingFor.insert(name.split(separator: "/").dropFirst().first.map(String.init) ?? name)
         case is SyncError: report.rejected.insert(name)
         default: return false
         }

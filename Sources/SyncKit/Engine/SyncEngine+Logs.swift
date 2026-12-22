@@ -207,11 +207,11 @@ extension SyncEngine {
             guard session.keys(of: writer) != nil else { continue }
             var info: SyncState.SnapshotInfo
             if let old = known.first(where: { $0.device == writer && $0.random == parts[1] }) { info = old } else {
-                info = .init(device: writer, random: parts[1], covers: [:], parts: 0, at: now, dropped: [])
+                info = .init(device: writer, random: parts[1], read: [:], covers: [:], parts: 0, at: now, dropped: [])
                 do {
                     let index = try await open(SnapshotIndex.self, info.index, by: writer, session)
                     guard index.parts >= 0 else { throw SyncError.damaged(info.index) }
-                    info.covers = index.covers
+                    info.read = index.covers
                     info.parts = index.parts
                     info.dropped = index.dropped
                 } catch {
@@ -222,7 +222,8 @@ extension SyncEngine {
             // Parts go up before the index and are deleted before it. One
             // that misses a part is on its way out.
             guard info.parts == 0 || (1...info.parts).allSatisfy({ names.contains(String($0)) }) else { continue }
-            if let former = session.former, writer == former.id, info.covers[writer] ?? 0 > former.lastLog { continue }
+            if let former = session.former, writer == former.id, info.read[writer] ?? 0 > former.lastLog { continue }
+            info.covers = session.counted(info.read)
             result.append(info)
         }
         return result.sorted(by: SyncState.SnapshotInfo.isNewer)
@@ -257,7 +258,7 @@ extension SyncEngine {
                 }
             }
             try replica.change { state in
-                for (writer, number) in info.covers where writer != state.device { state.applied[writer] = max(number, state.applied[writer] ?? 0) }
+                for (writer, number) in info.read where writer != state.device { state.applied[writer] = max(number, state.applied[writer] ?? 0) }
                 for blob in info.dropped where BlobReference(blob) != nil { try replica.drop(blob) }
             }
         }
@@ -275,8 +276,8 @@ extension SyncEngine {
     /// Passes the objects of a snapshot of `replica` to `put`, the index
     /// last.
     func makeSnapshot(of replica: Replica, by device: String, put: (String, Data) throws -> Void) throws -> SyncState.SnapshotInfo {
-        var info = SyncState.SnapshotInfo(device: device, random: UUID().uuidString.lowercased(), covers: replica.state.applied, parts: 0, at: now,
-                                          dropped: try replica.droppedBlobs().map(\.blob))
+        var info = SyncState.SnapshotInfo(device: device, random: UUID().uuidString.lowercased(), read: replica.state.applied,
+                                          covers: replica.state.applied, parts: 0, at: now, dropped: try replica.droppedBlobs().map(\.blob))
         var entities: [SnapshotEntity] = [], size = 0
         func flush() throws {
             let erased = info.parts == 0 ? try replica.erasedNames() : []
@@ -295,7 +296,7 @@ extension SyncEngine {
             size += document.count + 200
         }
         try flush()
-        try put(info.index, body(SnapshotIndex(covers: info.covers, at: now, parts: info.parts, dropped: info.dropped)))
+        try put(info.index, body(SnapshotIndex(covers: info.read, at: now, parts: info.parts, dropped: info.dropped)))
         return info
     }
 
@@ -305,7 +306,7 @@ extension SyncEngine {
         guard let written = state.writing else { return }
         do {
             let index = try await open(SnapshotIndex.self, written.index, by: device, session)
-            guard index.covers == written.covers, index.parts == written.parts else { throw SyncError.damaged(written.index) }
+            guard index.covers == written.read, index.parts == written.parts else { throw SyncError.damaged(written.index) }
             for number in stride(from: 1, through: written.parts, by: 1) { _ = try await open(SnapshotPart.self, written.part(number), by: device, session) }
         } catch ObjectStoreError.notFound {
             // The store doesn't show it yet.

@@ -108,6 +108,10 @@ struct SyncState: Codable, Sendable {
     struct SnapshotInfo: Codable, Sendable, Equatable {
         var device: String
         var random: String
+        /// How far it had read each device's logs, as its index says.
+        var read: [String: Int]
+        /// The same without logs that don't count, under the keyring version
+        /// this device followed when it last looked.
         var covers: [String: Int]
         var parts: Int
         /// When this device first saw it.

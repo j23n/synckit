@@ -263,7 +263,7 @@ A sync is one pass through these steps. Each step is saved in one transaction wi
 
 Blobs go up and down in calls of their own, so a long video never holds up an edit.
 
-**A snapshot is due** when there is none, when it's the only way to pass on a removed device's logs, when logs that followed the newest one are gone, after 64 logs that it doesn't cover (64 for each of its parts, up to 16), after 30 days if anything isn't covered, and a day after the last one if something was erased. Its writer reads it back before it deletes the ones it covers. The newest snapshot is the one whose `covers` adds up to the most, then the one with the lowest name.
+**A snapshot is due** when there is none, when it's the only way to pass on a removed device's logs, when logs that followed the newest one are gone, after 64 logs that it doesn't cover (64 for each of its parts, up to 16), after 30 days if anything isn't covered, and a day after the last one if something was erased. Its writer reads it back before it deletes the ones it covers. A device that compares `covers` leaves out the logs that don't count: those of a removed device past its `lastLog`, or of a device whose addition lost. Otherwise a snapshot from before a removal would seem to hold something the later ones lack, and stay for good with everything erased since. The newest snapshot is the one whose `covers` adds up to the most, then the one with the lowest name.
 
 **What's deleted:**
 

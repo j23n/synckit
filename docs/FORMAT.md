@@ -101,7 +101,9 @@ Chunk `k`, from 1, is the object `blob/<writer>/<random>/<k>`. A blob of more th
 - A device may drop its copy of a blob, unless the keyring is disputed, once all of it has gone up and another device, if there is one, has read what refers to it. The store then may hold the only copy.
 - A device that was left out or removed and comes back sends its blobs again, because the others may have taken them for leftovers.
 
-**Collecting.** When nothing on a device refers to a blob any more, the device notes it as dropped, with how far it had read. Once that is settled in the sense of "Erasing", it deletes the blob's objects. Snapshots list dropped blobs, so that a device that starts from one deletes them too if the others stop. Never refer to a blob again after its last reference went: it may be gone.
+**Collecting.** When nothing on a device refers to a blob any more, the device notes it as dropped, with how far it had read. Once that is settled in the sense of "Erasing", it deletes the blob's objects. Snapshots list dropped blobs, so that a device that starts from one deletes them too if the others stop.
+
+**Referring to a dropped blob again**, as an undo does, works while some device still has the blob's file. Another device may delete the objects before it knows. So each device that had noted the blob as dropped watches it until every device has read the new reference, settled as above. When it has the file and objects are missing, it uploads the blob again. Until then it doesn't drop its own copy. Once the deletion was settled, the files are gone too, and the reference leads nowhere.
 
 ### What doesn't sync
 
@@ -419,7 +421,7 @@ Deleted objects may stay with the store for a while; iCloud Drive keeps some for
 - **An edit that builds on a removed device's last edits** can't be read by the others until the device that wrote it syncs again. If that one is removed or lost before, the edit is lost too.
 - **A stopped recovery** leaves a snapshot nobody reads.
 - **A device that's lost for good** and never removed holds up erasing. So does the old ID of a device that joined again as a new one. The person removes it from the list.
-- **Undo** can't bring back a blob that was collected.
+- **Undo** can't bring back a blob that was collected on every device that had its file.
 - **Size.** Every device has every entity, and every snapshot holds all of them. A document of 100 MB or more is refused. Blobs go up one chunk at a time.
 
 ## Differences from the first design

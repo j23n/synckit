@@ -126,6 +126,12 @@ extension SyncEngine {
             guard log.number >= next else { continue }
             stuck[log.device] = state.stuck[log.device].flatMap { $0.number == next ? $0 : nil } ?? .init(number: next, since: now)
         }
+        // A new device may need logs that are gone, from a snapshot that is
+        // damaged.
+        for (writer, number) in state.catchUp ?? [:] where writer != device && session.ring.isCurrent(writer) && stuck[writer] == nil {
+            let next = (state.applied[writer] ?? 0) + 1
+            if number >= next { stuck[writer] = state.stuck[writer].flatMap { $0.number == next ? $0 : nil } ?? .init(number: next, since: now) }
+        }
         report.behind = Set(stuck.keys)
         if stuck != state.stuck { try main.change { $0.stuck = stuck } }
     }
@@ -182,15 +188,28 @@ extension SyncEngine {
 
     // MARK: Read markers
 
+    /// Writes a read marker when there's something new, and once a week.
+    ///
+    /// Whoever reads that this device has read a log takes it that all it had
+    /// edited before has arrived. So while it holds edits back, or hasn't read
+    /// what the vault has, it says nothing new about that.
     func writeMarker() throws {
         guard let keyring else { return }
+        let isBehind = try state.catchUp != nil || (!state.heldFor.isEmpty && !main.unsentIDs().isEmpty)
+        let applied = isBehind ? state.lastSeen?.applied ?? [:] : state.applied
         let late = state.stuck.filter { now.timeIntervalSince($0.value.since) > Self.patience }.mapValues(\.number), missing = late.isEmpty ? nil : late
-        let lacking = state.lacking.filter { now.timeIntervalSince($0.value) > Self.patience }.keys.sorted().prefix(SeenBody.mostMissingBlobs)
-        let missingBlobs = lacking.isEmpty ? nil : Array(lacking)
-        guard state.lastSeen?.applied != state.applied || state.lastSeen?.keyring != keyring.id || state.lastSeen?.missing != missing
-            || state.lastSeen?.missingBlobs != missingBlobs else { return }
+        let lacking = state.lacking.filter { now.timeIntervalSince($0.value) > Self.patience }.keys.sorted(), most = SeenBody.mostMissingBlobs
+        // Others each time, because nobody may have the first ones any more.
+        let start = lacking.count > most ? state.seenNumber * most % lacking.count : 0
+        let missingBlobs = lacking.isEmpty ? nil : Array((lacking[start...] + lacking[..<start]).prefix(most)).sorted()
+        let isDue = now.timeIntervalSince(state.lastSeen?.at ?? now) > Self.markerAge || (lacking.count > most && now.timeIntervalSince(state.lastSeen?.at ?? now) > Self.patience)
+        let isSameBlobs = lacking.count > most ? state.lastSeen?.missingBlobs != nil : state.lastSeen?.missingBlobs == missingBlobs
+        // A new device says only what it lacks.
+        if state.catchUp != nil, missing == nil { return }
+        guard isDue || state.lastSeen?.applied != applied || state.lastSeen?.keyring != keyring.id || state.lastSeen?.missing != missing
+            || !isSameBlobs else { return }
         try main.change { state in
-            let marker = SeenBody(applied: state.applied, missing: missing, missingBlobs: missingBlobs, keyring: keyring.id, at: now, formats: [SyncFormat.version])
+            let marker = SeenBody(applied: applied, missing: missing, missingBlobs: missingBlobs, keyring: keyring.id, at: now, formats: [SyncFormat.version])
             state.seenNumber += 1
             state.lastSeen = marker
             try main.enqueue("seen/\(state.device)/\(state.seenNumber)", body(marker))
@@ -371,9 +390,7 @@ extension SyncEngine {
             guard index.covers == written.read, index.parts == written.parts else { throw SyncError.damaged(written.index) }
             for number in stride(from: 1, through: written.parts, by: 1) { _ = try await open(SnapshotPart.self, written.part(number), by: device, session) }
             // Only the copy on this device was read, if it isn't up yet.
-            for name in [written.index] + (0..<written.parts).map({ written.part($0 + 1) }) {
-                guard try await session.objects.isStored(name) else { return }
-            }
+            guard try await isStored(written, session.objects) else { return }
         } catch {
             var isMissing = false
             if case ObjectStoreError.notFound = error { isMissing = true }

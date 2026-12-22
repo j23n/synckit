@@ -217,7 +217,15 @@ private struct Thief {
             await #expect(throws: SyncError.needsNewerApp) { try await mac.sync() }
             await #expect(throws: SyncError.needsNewerApp) { try await fresh.engine.recover(with: vault.code, keepingEdits: false) }
         }
-        try await fresh.engine.recover(with: vault.code, keepingEdits: false, acceptingLosses: trick == .newerFormat)
+        // It might be the Mac's, damaged.
+        var side: String?
+        if trick == .someoneElsesSignature {
+            await #expect(throws: SyncError.keyringIncomplete) { try await fresh.engine.recover(with: vault.code, keepingEdits: false) }
+            let sides = try await fresh.engine.keyringSides(with: vault.code)
+            #expect(sides.count == 1)
+            side = sides.first?.id
+        }
+        try await fresh.engine.recover(with: vault.code, keepingEdits: false, side: side, acceptingLosses: trick == .newerFormat)
         #expect(try await fresh.value("person:ada", "name") == "Ada")
         #expect(await fresh.engine.devices().count == 1)
         await #expect(throws: SyncError.removed) { try await mac.sync() }

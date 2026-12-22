@@ -76,13 +76,13 @@ private let app = "com.example.notes"
         #expect(winner(after: [first, second], [removal, addition]) == removal.id)
         #expect(winner(after: [first, second], [addition, removal]) == removal.id)
         // A removal without a new vault key isn't valid.
-        let sameKey = try second.child(signer: deviceA, keys: keysA, now: Date()) { payload, _ in
+        let sameKey = try second.child(signer: deviceA, keys: keysA, now: Date(), mayBeInvalid: true) { payload, _ in
             payload.devices.removeAll { $0.id == deviceB }
             payload.removed.append(.init(id: deviceB, keys: keysB.publicKeys, lastLog: 0))
         }
         #expect(!Keyring.isValidChild(sameKey.checked, of: second.checked))
         // A version signed by a device that isn't in the parent isn't valid.
-        let forged = try first.child(signer: deviceB, keys: keysB, now: Date()) { _, _ in }
+        let forged = try first.child(signer: deviceB, keys: keysB, now: Date(), mayBeInvalid: true) { _, _ in }
         #expect(!Keyring.isValidChild(forged.checked, of: first.checked))
 
         // Two siblings that remove each other's signers: only the recovery code settles it.
@@ -185,7 +185,8 @@ private let app = "com.example.notes"
         let first = try Keyring.create(app: app, device: ids[0], keys: keys[0], details: .init(name: "A", kind: "mac"),
                                        recovery: RecoveryCode().keys(app: app), now: Date())
         func child(of parent: Keyring, newKey: Bool = true, _ change: (inout Keyring.Payload) -> Void) throws -> Keyring {
-            try parent.child(signer: ids[0], keys: keys[0], now: Date(), newKey: newKey ? SymmetricKey(size: .bits256) : nil) { payload, _ in change(&payload) }
+            try parent.child(signer: ids[0], keys: keys[0], now: Date(), newKey: newKey ? SymmetricKey(size: .bits256) : nil,
+                             mayBeInvalid: true) { payload, _ in change(&payload) }
         }
         let both = try child(of: first, newKey: false) { $0.devices.append(.init(id: ids[1], keys: keys[1].publicKeys, addedAt: Date())) }
         let removed = try child(of: both) { payload in

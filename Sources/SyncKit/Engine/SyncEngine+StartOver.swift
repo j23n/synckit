@@ -70,31 +70,50 @@ extension SyncEngine {
             let id = UUID().uuidString.lowercased()
             let lastLog = try await lastReadableLog(session)
             try secrets.write(Self.keyName(id), PrivateKeys.generate(enclave: usesEnclave).serialize())
-            try main.change { $0.replacing = .init(id: id, lastLog: lastLog) }
+            try main.change { $0.replacing = .init(id: id, lastLog: lastLog, since: now) }
         }
-        guard let replacing = state.replacing, let stored = try secrets.read(Self.keyName(replacing.id)) else { return }
+        guard var replacing = state.replacing, let stored = try secrets.read(Self.keyName(replacing.id)) else { return }
         if session.ring.isCurrent(device) {
-            // The old ID's logs and snapshots stop counting with the version
-            // that replaces it, so a snapshot under the new ID, with all that
-            // those have, goes up first.
-            let fresh = try freshReplica(replacing.id)
-            defer { discard(fresh) }
-            var reading = SyncReport(), expected = [device: replacing.lastLog], asOther = session
-            for snapshot in state.snapshots where snapshot.device == device { expected.merge(snapshot.covers) { max($0, $1) } }
-            asOther.former = replacing
-            asOther.former?.id = device
-            try await readLogs(asOther, into: fresh, &reading)
-            guard session.reaches(fresh.state.applied, expected) else {
+            // The snapshot would give away what this device holds back.
+            guard state.heldFor.isEmpty else {
                 report.isWaiting = true
                 return
             }
             let keys = try PrivateKeys(serialized: stored), objects = session.objects
-            let new = Keyring.Device(id: replacing.id, keys: keys.publicKeys, addedAt: now)
-            // It names the version before, because the next may never be
-            // written, and the others wait for a version that's named.
-            _ = try await makeSnapshot(of: fresh, by: replacing.id) { name, body in
-                try await objects.create(name, Self.seal(body, name: name, keys, session.ring))
+            if replacing.snapshot == nil {
+                // The old ID's logs and snapshots stop counting with the version
+                // that replaces it, so a snapshot under the new ID, with all that
+                // those have, goes up first.
+                let fresh = try freshReplica(replacing.id)
+                defer { discard(fresh) }
+                var reading = SyncReport(), expected = [device: replacing.lastLog], asOther = session
+                for snapshot in state.snapshots where snapshot.device == device { expected.merge(snapshot.covers) { max($0, $1) } }
+                asOther.former = replacing
+                asOther.former?.id = device
+                try await readLogs(asOther, into: fresh, &reading)
+                if !session.reaches(fresh.state.applied, expected) {
+                    guard hasWaited(replacing) else {
+                        report.isWaiting = true
+                        return
+                    }
+                    // The store has lost some of it. This device sends all it has
+                    // again anyway.
+                    replacing.lastLog = min(replacing.lastLog, fresh.state.applied[device] ?? 0)
+                }
+                // It names the version before, because the next may never be
+                // written, and the others wait for a version that's named.
+                replacing.snapshot = try await makeSnapshot(of: fresh, by: replacing.id) { name, body in
+                    try await objects.create(name, Self.seal(body, name: name, keys, session.ring))
+                }
+                try main.change { $0.replacing = replacing }
             }
+            // Once the old ID is out, the snapshot is all there is of what it
+            // wrote.
+            guard let snapshot = replacing.snapshot, try await isStored(snapshot, objects) else {
+                report.isWaiting = true
+                return
+            }
+            let new = Keyring.Device(id: replacing.id, keys: keys.publicKeys, addedAt: now)
             try await writeKeyring(.replace(old: device, lastLog: replacing.lastLog, new: new))
         }
         guard let keyring, keyring.isCurrent(replacing.id), let old = keyring.removed.first(where: { $0.id == device }) else { return }
@@ -103,6 +122,16 @@ extension SyncEngine {
             state.formers.append(.init(id: old.id, lastLog: old.lastLog, since: now))
         }
     }
+
+    func isStored(_ snapshot: SyncState.SnapshotInfo, _ objects: any ObjectStore) async throws -> Bool {
+        for name in (0..<snapshot.parts).map({ snapshot.part($0 + 1) }) + [snapshot.index] {
+            guard try await objects.isStored(name) else { return false }
+        }
+        return true
+    }
+
+    /// Whether the store has had long enough to show everything.
+    private func hasWaited(_ replacing: SyncState.Replacing) -> Bool { now.timeIntervalSince(replacing.since ?? now) > Self.startsOverAfter }
 
     // MARK: Reading everything again
 
@@ -136,7 +165,8 @@ extension SyncEngine {
         // this device or the one that added it had read.
         var expected = state.catchUp ?? [:]
         if rebuild.former != nil { expected.merge(state.applied) { max($0, $1) } }
-        guard session.reaches(fresh.state.applied, expected), !reading.isWaitingForKeyring else {
+        let mayGoOn = rebuild.former != nil && state.catchUp == nil && state.replacing.map(hasWaited) == true
+        guard mayGoOn || (session.reaches(fresh.state.applied, expected) && !reading.isWaitingForKeyring) else {
             report.isWaiting = true
             return
         }
@@ -150,7 +180,7 @@ extension SyncEngine {
             state.seenNumber = 0
             state.lastSeen = nil
             state.snapshots = []
-            state.writing = nil
+            state.writing = state.replacing?.snapshot
             state.catchUp = nil
             state.replacing = nil
             state.mustStartOver = false

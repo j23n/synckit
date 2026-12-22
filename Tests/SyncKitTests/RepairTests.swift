@@ -81,8 +81,11 @@ private func names(_ device: TestDevice) async -> Set<String> { Set(await device
         try await phone.sync()
         #expect(try await phone.value("person:ada", "secret") == nil)
 
-        // Someone else's edits come in meanwhile.
+        // Someone else's edits come in meanwhile. The Studio asks as well.
         try await studio.set("person:ada", "note", "From the Studio")
+        #expect(try await studio.sync().heldFor == [stolen])
+        #expect(try await pad.value("person:ada", "note") == nil)
+        try await studio.engine.trust(stolen)
         try await studio.sync()
         try await pad.sync()
         #expect(try await pad.value("person:ada", "note") == "From the Studio")

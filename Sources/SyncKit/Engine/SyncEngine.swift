@@ -45,6 +45,14 @@ public actor SyncEngine {
     /// puts it back, and how often it reads them all to see if they're whole.
     static let putBackAfter: TimeInterval = 3600
     static let keyringCheckedEvery: TimeInterval = 7 * 86400
+    /// How often a device reads its own snapshot back.
+    static let snapshotCheckedEvery: TimeInterval = 7 * 86400
+    /// After this, a device writes a read marker though nothing is new, so
+    /// that it doesn't count as quiet.
+    static let markerAge: TimeInterval = 7 * 86400
+    /// How long a device that starts over waits for what the store may have
+    /// lost.
+    static let startsOverAfter: TimeInterval = 7 * 86400
     /// After this long without a read marker, a device shows as quiet.
     static let quietAfter: TimeInterval = 14 * 86400
 
@@ -320,7 +328,14 @@ public actor SyncEngine {
         if let catchUp = state.catchUp, session.reaches(state.applied, catchUp) {
             try main.change { $0.catchUp = nil }
         }
-        guard !report.isWaitingForKeyring, state.catchUp == nil else { return report }
+        guard !report.isWaitingForKeyring, state.catchUp == nil else {
+            // What it needs may be damaged in the store. The others have it.
+            if state.catchUp != nil, state.rebuild == nil {
+                try writeMarker()
+                try await upload(&report)
+            }
+            return report
+        }
         try acknowledge()
         if state.heldFor.isEmpty { try await writeLogs() }
         try writeMarker()
@@ -340,6 +355,8 @@ public actor SyncEngine {
         var objects: any ObjectStore
         /// The IDs of the keyring versions an object may name.
         var versions: Set<String>
+        /// Those of them whose format this app doesn't know.
+        var newerVersions: Set<String> = []
         /// This device's old ID and the last of its logs that counts, while
         /// it reads its own from before it started over.
         var former: SyncState.Replacing?
@@ -384,6 +401,7 @@ public actor SyncEngine {
     var session: Session? {
         guard let keyring, let vault = state.vault else { return nil }
         return Session(ring: keyring, objects: VaultStore(base: store, vault: vault), versions: state.versions.union([keyring.id.hex]),
+                       newerVersions: state.newerVersions,
                        former: state.rebuild?.former)
     }
 
@@ -412,6 +430,8 @@ public actor SyncEngine {
         let plain = try await session.ring.sealer.open(openSignature(name, by: writer, session), name: name)
         guard let envelope = try? Wire.decode(Envelope.self, from: plain) else { throw SyncError.damaged(name) }
         guard session.versions.contains(envelope.keyring.hex) else { throw SyncError.unknownKeyring(name) }
+        // Its body follows other rules, also when that version lost.
+        guard !session.newerVersions.contains(envelope.keyring.hex) else { throw SyncError.needsNewerApp }
         return envelope
     }
 
@@ -430,6 +450,7 @@ public actor SyncEngine {
         case ObjectStoreError.notFound: return true
         case ObjectStoreError.unavailable: report.unavailable.insert(name)
         case SyncError.unknownKeyring: report.waitingFor.insert(name.split(separator: "/").dropFirst().first.map(String.init) ?? name)
+        case SyncError.needsNewerApp: report.needsNewerApp = true
         case is SyncError: report.rejected.insert(name)
         default: return false
         }

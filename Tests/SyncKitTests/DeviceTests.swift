@@ -539,6 +539,11 @@ import Testing
         }
         for version in forged { vault.store.all["keys/\(version.vault)/\(version.version)/\(version.id.hex)"] = version.object }
         try await vault.settle(devices)
+        // The phone can't tell whether the person removed the Mac.
+        if forgery != .addsADevice {
+            #expect(try await phone.sync().heldFor == [macID])
+            try await phone.engine.trust(macID)
+        }
         try await phone.set("person:ada", "note", "Written after the change")
         try await vault.settle(devices)
         try await expectSame(devices)

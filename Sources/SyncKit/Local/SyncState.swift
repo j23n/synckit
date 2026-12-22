@@ -27,11 +27,8 @@ struct SyncState: Codable, Sendable, Equatable {
     /// When this device last read all versions in the store, to see whether
     /// they're whole.
     var keyringCheckedAt: Date?
-    /// Devices that this one saw removed and that are listed again, because
-    /// the removal lost.
-    var returned: Set<String> = []
-    /// The devices that this one sends nothing for: those above, and those that
-    /// another side removed.
+    /// Devices in the vault that someone removed in a version that isn't
+    /// followed. This one sends nothing meanwhile.
     var heldFor: Set<String> = []
     /// Devices like that which the person said may stay.
     var trusted: Set<String> = []
@@ -42,6 +39,8 @@ struct SyncState: Codable, Sendable, Equatable {
     /// The IDs (hex) of every valid version this device has seen, also those
     /// that lost and those from before it was added. Objects may name them.
     var versions: Set<String> = []
+    /// Those of them whose format this app doesn't know.
+    var newerVersions: Set<String> = []
     /// Every device that any of those versions lists.
     var everyDevice: Set<String> = []
     /// Whether the version followed lacks this device, which waits to be added
@@ -78,6 +77,8 @@ struct SyncState: Codable, Sendable, Equatable {
     var lacking: [String: Date] = [:]
     /// By device, its last marker whose missing blobs this one has dealt with.
     var answered: [String: Int] = [:]
+    /// When this device last read its own snapshot back.
+    var snapshotCheckedAt: Date?
     /// Since when logs that the newest snapshot doesn't cover are gone.
     var gapSince: Date?
     var seenNumber = 0
@@ -127,6 +128,10 @@ struct SyncState: Codable, Sendable, Equatable {
         var id: String
         /// The last of its own logs that everyone can read.
         var lastLog: Int
+        /// The snapshot under the new ID, once it's written.
+        var snapshot: SnapshotInfo?
+        /// When it began.
+        var since: Date?
     }
 
     struct Rebuild: Codable, Sendable, Equatable {

@@ -13,6 +13,7 @@ extension SyncEngine {
             other != device && now.timeIntervalSince(state.seen[other]?.body.at ?? ring.devices.first { $0.id == other }?.addedAt ?? now) > Self.quietAfter
         })
         if state.writing != nil { try await finishSnapshot(session, &report) }
+        try await checkSnapshot(session, &report)
 
         // An edit made meanwhile waits for the next sync, and so does this.
         if try main.unsentIDs().isEmpty {
@@ -30,6 +31,21 @@ extension SyncEngine {
             }
         }
         if !state.isDisputed { try await deleteOldObjects(logs, session) }
+    }
+
+    /// Reads this device's snapshot back once a week, if it's the newest, and
+    /// writes another when it was damaged. The logs it covers are gone.
+    private func checkSnapshot(_ session: Session, _ report: inout SyncReport) async throws {
+        guard state.writing == nil, let newest = state.newestSnapshot, newest.device == device,
+              now.timeIntervalSince(max(state.snapshotCheckedAt ?? .distantPast, newest.at)) > Self.snapshotCheckedEvery else { return }
+        do {
+            _ = try await open(SnapshotIndex.self, newest.index, by: device, session)
+            for number in stride(from: 1, through: newest.parts, by: 1) { _ = try await open(SnapshotPart.self, newest.part(number), by: device, session) }
+        } catch is SyncError {
+            report.rejected.insert(newest.index)
+            try main.change { $0.mustWriteSnapshot = true }
+        } catch is ObjectStoreError { return } // Another time.
+        try main.change { $0.snapshotCheckedAt = now }
     }
 
     /// Whether every device knows what this one knew when it had read as far
@@ -69,7 +85,8 @@ extension SyncEngine {
         for (reader, record) in state.seen where session.ring.isCurrent(reader) {
             for (writer, number) in record.body.missing ?? [:] where session.ring.isCurrent(writer) && state.applied[writer] ?? 0 >= number {
                 let mayWait = writer != device && now.timeIntervalSince(record.body.at) < Self.patience
-                if !mayWait, !state.snapshots.contains(where: { $0.covers[writer] ?? 0 >= number }) { return true }
+                // One that was there before didn't help.
+                if !mayWait, !state.snapshots.contains(where: { $0.covers[writer] ?? 0 >= number && $0.at > record.body.at }) { return true }
             }
         }
         let listed = Dictionary(grouping: logs, by: \.device).mapValues { Set($0.map(\.number)) }

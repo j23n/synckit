@@ -4,8 +4,219 @@ import Foundation
 import Testing
 @testable import SyncKit
 
-/// Stores that lose or damage objects.
+/// Stores that lose, damage or hold back objects, and devices that stop in
+/// the middle of a recovery.
 @Suite struct LossTests {
+    // MARK: Recovery
+
+    /// The app stops anywhere in a recovery, and the person starts again.
+    @Test(arguments: [false, true]) func aRecoveryThatStoppedStartsAgain(afterwards: Bool) async throws {
+        for writes in 0..<12 {
+            let vault = TestVault()
+            _ = try await vault.devices("Mac")
+            let fresh = try vault.device("New")
+            vault.store.stop(after: writes, afterwards: afterwards)
+            let first = try? await fresh.engine.recover(with: vault.code, keepingEdits: false)
+            vault.store.stop(after: nil)
+            if first != nil { return }
+            try await fresh.restart()
+            guard await fresh.engine.phase == .off else { continue }
+            try await fresh.engine.recover(with: vault.code, keepingEdits: false, acceptingLosses: true)
+            let ring = try #require(await fresh.engine.keyring)
+            #expect(Set(ring.devices.map(\.id)).isDisjoint(with: ring.removed.map(\.id)), "\(writes) writes")
+            try await fresh.set("person:ada", "note", "after")
+            try await fresh.sync()
+            let last = try vault.device("Last")
+            try await last.engine.recover(with: vault.code, keepingEdits: false, acceptingLosses: true)
+            #expect(try await last.value("person:ada", "note") == "after", "\(writes) writes")
+        }
+    }
+
+    /// The version arrives, but the call fails, and the person tries again at
+    /// once.
+    @Test func aRecoveryThatTimedOutStartsAgain() async throws {
+        let vault = TestVault()
+        _ = try await vault.devices("Mac")
+        let store = HookStore(vault.store), fresh = try TestDevice("New", store, vault.clock)
+        store.on(created: { name in if name.hasPrefix("keys/") { throw ObjectStoreError.unavailable(name) } })
+        await #expect(throws: ObjectStoreError.self) { try await fresh.engine.recover(with: vault.code, keepingEdits: false) }
+        store.on()
+        try await fresh.engine.recover(with: vault.code, keepingEdits: false, acceptingLosses: true)
+        try await fresh.set("person:ada", "note", "after")
+        try await fresh.sync()
+        let last = try vault.device("Last")
+        try await last.engine.recover(with: vault.code, keepingEdits: false, acceptingLosses: true)
+        #expect(try await last.value("person:ada", "note") == "after")
+    }
+
+    /// iCloud Drive keeps new files here until it has uploaded them. If the
+    /// new device broke before, the vault would be empty.
+    @Test func recoveringWaitsForItsSnapshot() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone")
+        try await devices[0].set("person:ada", "note", "x")
+        try await vault.settle(devices)
+        let old = Set(vault.store.all.keys), fresh = try vault.device("New")
+        vault.store.keepHere { !old.contains($0) }
+        let recovery = Task { _ = try await fresh.engine.recover(with: vault.code, keepingEdits: false) }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(old.isSubset(of: vault.store.all.keys))
+        #expect(vault.store.names("keys").allSatisfy(old.contains))
+        for device in devices { try await device.sync() }
+        vault.store.keepHere()
+        try await recovery.value
+        #expect(try await fresh.value("person:ada", "note") == "x")
+    }
+
+    /// The same for a device that starts over.
+    @Test func startingOverWaitsForItsSnapshot() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac"), mac = devices[0], id = await mac.id
+        let backup = try await mac.backup()
+        try await mac.set("person:ada", "note", "x")
+        try await mac.sync()
+        try await mac.restore(backup)
+        let old = Set(vault.store.all.keys)
+        vault.store.keepHere { !old.contains($0) }
+        for _ in 0..<3 { try await mac.sync() }
+        #expect(old.isSubset(of: vault.store.all.keys))
+        #expect(await mac.id == id)
+        vault.store.keepHere()
+        for _ in 0..<3 { try await mac.sync() }
+        #expect(await mac.id != id)
+        #expect(try await mac.value("person:ada", "note") == "x")
+    }
+
+    /// One version is gone, and the store can't hand over the next.
+    @Test(arguments: [true, false]) func recoveringStopsAtAVersionItCantFetch(isListed: Bool) async throws {
+        let vault = TestVault()
+        _ = try await vault.devices("Mac", "iPhone", "iPad")
+        func number(_ name: String) -> Substring? { name.split(separator: "/").dropFirst(2).first }
+        vault.store.all[try #require(vault.store.names("keys").first { number($0) == "2" })] = nil
+        let store = HookStore(vault.store), fresh = try TestDevice("New", store, vault.clock), before = vault.store.names("keys")
+        store.on(get: { name in
+            if name.hasPrefix("keys/"), name.split(separator: "/")[2] == "3" { throw isListed ? ObjectStoreError.unavailable(name) : .notFound(name) }
+        })
+        await #expect(throws: (any Error).self) { try await fresh.engine.recover(with: vault.code, keepingEdits: false, acceptingLosses: true) }
+        #expect(vault.store.names("keys") == before)
+    }
+
+    @Test func noConnectionIsntAWrongCode() async throws {
+        let vault = TestVault()
+        _ = try await vault.devices("Mac")
+        let store = HookStore(vault.store), fresh = try TestDevice("New", store, vault.clock), first = Once()
+        store.on(get: { name in if name.hasPrefix("keys/"), !first.take() { throw ObjectStoreError.unavailable(name) } })
+        await #expect(throws: ObjectStoreError.self) { try await fresh.engine.recover(with: vault.code, keepingEdits: false) }
+    }
+
+    enum Damage: CaseIterable { case junk, signature, missing }
+
+    /// Version 2 of 3 is damaged. Recovery says so, a device puts it back
+    /// within two weeks, and then a new device can join.
+    @Test(arguments: Damage.allCases) func aDamagedVersionIsPutBack(_ damage: Damage) async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPad", "Studio")
+        let name = try #require(vault.store.names("keys").first { $0.split(separator: "/")[2] == "2" }), whole = try #require(vault.store.all[name])
+        switch damage {
+        case .junk: vault.store.all[name] = Data("junk".utf8)
+        case .missing: vault.store.all[name] = nil
+        case .signature:
+            var signed = try Wire.decode(Keyring.Signed.self, from: whole)
+            signed.signatures.mldsa[100] ^= 1
+            vault.store.all[name] = try Wire.encode(signed)
+        }
+        let fresh = try vault.device("New")
+        await #expect(throws: SyncError.keyringIncomplete) { try await fresh.engine.recover(with: vault.code, keepingEdits: false) }
+        for _ in 0..<2 {
+            vault.clock.advance(days: 8)
+            try await vault.settle(devices, rounds: 1)
+        }
+        #expect(vault.store.all[name] == whole)
+        try await vault.pair(fresh, via: devices[0])
+        try await expectSame(devices + [fresh])
+    }
+
+    // MARK: Snapshots and markers
+
+    /// The logs that a damaged snapshot covers are gone. The Mac has all of it.
+    @Test func aDamagedSnapshotIsReplaced() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone"), mac = devices[0]
+        try await mac.set("person:ada", "note", "x")
+        try await vault.settle(devices)
+        try await mac.engine.writeSnapshot()
+        try await vault.settle(devices, rounds: 4)
+        #expect(vault.store.names("log").isEmpty)
+        for name in vault.store.names("snap") where !name.hasSuffix("index") { vault.store.all[name]?[200] ^= 1 }
+        let new = try vault.device("New")
+        try await vault.pair(new, via: mac)
+        for _ in 0..<10 {
+            vault.clock.advance(days: 1)
+            try await vault.settle(devices + [new], rounds: 1)
+        }
+        try await expectSame(devices + [new])
+        let last = try vault.device("Last")
+        try await last.engine.recover(with: vault.code, keepingEdits: false)
+        #expect(try await last.value("person:ada", "note") == "x")
+    }
+
+    /// The Mac goes back to a backup, and its snapshot in the store is damaged
+    /// or gone. It has all of it itself.
+    @Test(arguments: [true, false], [false, true]) func startingOverGoesOnWithoutTheSnapshot(isGone: Bool, isAlone: Bool) async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1]
+        try await phone.set("person:ada", "phone", "1")
+        try await vault.settle(devices)
+        if isAlone { try await mac.engine.remove(await phone.id) }
+        let all = isAlone ? [mac] : devices
+        try await mac.engine.writeSnapshot()
+        try await vault.settle(all)
+        let backup = try await mac.backup()
+        try await mac.set("person:ada", "note", "x")
+        try await vault.settle(all)
+        try await mac.restore(backup)
+        for name in vault.store.names("snap") where !name.hasSuffix("index") {
+            if isGone { vault.store.all[name] = nil } else { vault.store.all[name]?[200] ^= 1 }
+        }
+        var isWaiting = true
+        for _ in 0..<14 {
+            isWaiting = try await mac.sync().isWaiting
+            if !isAlone { try await phone.sync() }
+            vault.clock.advance(days: 1.5)
+        }
+        #expect(!isWaiting)
+        try await mac.set("person:ada", "later", "y")
+        try await vault.settle(all)
+        try await expectSame(all)
+        #expect(try await mac.value("person:ada", "phone") == "1")
+    }
+
+    @Test func aDeviceThatOnlySyncsIsntQuiet() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone")
+        for _ in 0..<20 {
+            vault.clock.advance(days: 1)
+            for device in devices { #expect(try await device.sync().quietDevices.isEmpty) }
+        }
+    }
+
+    /// The Mac's app is newer and raised the format, but that version lost.
+    /// What the Mac wrote under it still follows other rules.
+    @Test func aNewerFormatsLogIsntRead() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPad"), mac = devices[0], pad = devices[1], id = await mac.id
+        let ring = try #require(await mac.engine.keyring), keys = try #require(await mac.engine.keys), before = try #require(await pad.engine.state.applied[id])
+        try await vault.pair(try vault.device("New"), via: pad)
+        let winner = try #require(await pad.engine.keyring)
+        var raised = ring
+        repeat { raised = try ring.child(signer: id, keys: keys, now: vault.clock.now) { payload, _ in payload.format = 2 } } while raised.id.hex < winner.id.hex
+        struct FutureLog: Encodable {
+            struct Operation: Encodable { var entity = "person:ada", future = "x" }
+            var after: [String: Int] = [:], operations = [Operation()]
+        }
+        let name = "log/\(id)/\(before + 1)/\(UUID().uuidString.lowercased())", objects = VaultStore(base: vault.store, vault: ring.vault)
+        try await objects.create(raised.name, raised.object)
+        try await objects.create(name, SyncEngine.seal(Wire.compress(Wire.encode(FutureLog())), name: name, keys, raised))
+        let report = try await pad.sync()
+        #expect(report.needsNewerApp)
+        #expect(await pad.engine.state.applied[id] == before)
+    }
+
+    // MARK: Blobs
+
     private func withPhoto(_ store: HookStore, _ vault: TestVault) async throws -> (mac: TestDevice, photo: BlobReference) {
         let mac = try TestDevice("Mac", store, vault.clock)
         try await mac.engine.start(savedCode: vault.code)
@@ -43,6 +254,30 @@ import Testing
         try await mac.engine.uploadBlobs()
         #expect(mac.engine.isOnDevice(photo))
         #expect(try await phone.blob(photo) == content(1000, seed: 1))
+    }
+
+    /// Nobody has 256 of the photos any more. The one that the Mac has is
+    /// asked for all the same.
+    @Test func manyLostFilesDontHideOne() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1]
+        var photos: [BlobReference] = []
+        for number in 0..<256 {
+            let lost = try #require(BlobReference("00000000-0000-4000-8000-000000000000/\(UUID().uuidString.lowercased())/5/\(String(repeating: "a", count: 64))"))
+            try await mac.set("album:\(number)", "blob.cover", lost.description)
+            photos.append(lost)
+        }
+        let photo = try await mac.engine.attach(mac.file(10), to: entityID("album:a"), as: "cover")
+        try await mac.sync()
+        try await mac.engine.uploadBlobs()
+        try await vault.settle(devices)
+        for name in vault.store.names("blob") { vault.store.all[name] = nil }
+        for photo in photos + [photo] { _ = try? await phone.engine.download(photo) }
+        for _ in 0..<5 {
+            vault.clock.advance(days: 1.5)
+            try await vault.settle([phone, mac])
+            _ = try? await mac.engine.uploadBlobs()
+        }
+        #expect(try await phone.blob(photo) == content(10, seed: 1))
     }
 
     /// Otherwise nobody would know of the file once this device went back to

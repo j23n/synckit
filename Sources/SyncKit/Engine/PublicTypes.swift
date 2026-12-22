@@ -77,6 +77,9 @@ public struct SyncReport: Sendable, Equatable {
     /// something may be wrong with it: removing it ends the wait.
     public internal(set) var waitingFor: Set<String> = []
     var isWaiting = false
+    /// Whether another device wrote something that only a newer version of the
+    /// app can read. Ask the person to update it. Nothing is lost meanwhile.
+    public internal(set) var needsNewerApp = false
     /// The last of the changes in this report.
     var lastChange = 0
     /// The keyring doesn't have this device: another change made at the same
@@ -94,10 +97,11 @@ public struct SyncReport: Sendable, Equatable {
     /// deleted from the store.
     public var isKeyringDisputed = false
     /// Devices that someone removed and that are in the vault all the same:
-    /// the one that removed them was itself removed, or devices removed each
-    /// other. This device sends no edits meanwhile, because they could read
-    /// them. Ask the person about each, then call ``SyncEngine/remove(_:)`` or
-    /// ``SyncEngine/trust(_:)``.
+    /// the one that removed them was itself removed, devices removed each
+    /// other, or a change of the recovery code crossed it. This device sends
+    /// no edits meanwhile, because they could read them. Ask the person about
+    /// each, then call ``SyncEngine/remove(_:)`` or ``SyncEngine/trust(_:)``.
+    /// Other devices may ask as well.
     public var heldFor: Set<String> = []
     /// Another device changed the recovery code: one saved here is void.
     public var recoveryCodeChanged = false

@@ -147,8 +147,8 @@ import Testing
     }
 
     /// Whoever saw the stolen device removed never follows a version that has
-    /// it, whatever it and the devices it adds write, or removes it there at
-    /// once, or sends nothing until the person has decided.
+    /// it, whatever it and the devices it adds write, or sends nothing until
+    /// it's removed there too or the person has decided.
     @Test func aStolenDeviceNeverComesBack() throws {
         var removals = 0
         for seed in Self.seeds {
@@ -159,21 +159,9 @@ import Testing
                 guard before.payload.removed.contains(where: { $0.id == thief }) else { continue }
                 // It may have to wait for the code, but goes nowhere else.
                 guard case .follow(let choice)? = world.tree(nil).outcome(following: before.id) else { continue }
-                // Unless the person removed, on another device, the one that
-                // removed it, or the one that added that one. Then the engine
-                // sends nothing either (`SyncState.returned`).
-                let ids = world.tree(nil).lineage(of: before.id), lineage = world.versions.filter { ids.contains($0.id) }.sorted { $0.version < $1.version }
-                let removal = lineage.first { version in version.payload.removed.contains { $0.id == thief } }
-                let isUndone = !lineage.contains { version in
-                    version.id == removal?.id && choice.version.payload.devices.contains { $0.id == version.payload.signer }
-                } && world.versions.contains { other in
-                    !stolen.contains(other.payload.signer) && !lineage.contains { $0.id == other.id }
-                        && lineage.contains { version in other.payload.removed.contains { $0.id == version.payload.signer } }
-                }
-                guard !isUndone else { continue }
                 removals += 1
-                let isRemovedAgain = choice.lostRemovals.contains { $0.device.id == thief && ($0.wasFollowed || $0.counts) }
-                #expect(isRemovedAgain || choice.doubted.contains(thief) || !choice.version.payload.devices.contains { $0.id == thief }, "seed \(seed)")
+                let isListed = choice.version.payload.devices.contains { $0.id == thief }
+                #expect(!isListed || choice.doubted(by: world.owners[index].id).contains(thief), "seed \(seed)")
             }
         }
         #expect(removals > Self.seeds.count / 6)

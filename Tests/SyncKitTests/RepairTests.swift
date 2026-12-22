@@ -298,16 +298,75 @@ private func names(_ device: TestDevice) async -> Set<String> { Set(await device
         #expect(try await mac.sync().isWaitingForKeyring == false)
     }
 
+    /// The store loses or damages a part of a photo. The Mac has the file.
+    @Test(arguments: [true, false], [1000, BlobReference.chunkSize + 1000]) func aLostChunkGoesUpAgain(isLost: Bool, size: Int) async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1]
+        let photo = try #require(EntityID.random(kind: "photo")), reference = try await mac.engine.attach(mac.file(size), to: photo, as: "original")
+        try await mac.engine.uploadBlobs()
+        try await vault.settle(devices)
+        for name in vault.store.names("blob") { if isLost { vault.store.all[name] = nil } else { vault.store.all[name]?[100] ^= 1 } }
+        await #expect(throws: SyncError.self) { try await phone.engine.download(reference) }
+        for _ in 0..<2 {
+            vault.clock.advance(days: 1.5)
+            try await vault.settle([phone, mac], rounds: 1)
+            try await mac.engine.uploadBlobs()
+        }
+        #expect(try await phone.blob(reference) == content(size, seed: 1))
+        #expect(await phone.engine.state.lacking.isEmpty)
+        // It asks no longer.
+        vault.clock.advance(days: 1.5)
+        try await vault.settle([phone, mac])
+        #expect(await mac.engine.state.seen[await phone.id]?.body.missingBlobs == nil)
+    }
+
+    /// Something else is under the name of a chunk before it goes up. Nobody
+    /// takes it for the chunk.
+    @Test(arguments: [0, 1]) func junkUnderAChunksNameIsReplaced(number: Int) async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], size = BlobReference.chunkSize + 1000
+        let photo = try #require(EntityID.random(kind: "photo")), reference = try await mac.engine.attach(mac.file(size), to: photo, as: "original")
+        let root = try #require(await mac.engine.state.vault)
+        vault.store.all["blob/\(root)/" + reference.objectName(number).dropFirst(5)] = Data([1, 2, 3])
+        try await vault.settle(devices)
+        try await mac.engine.uploadBlobs()
+        try await vault.settle(devices)
+        #expect(try await mac.engine.evict(reference) == false)
+        try await mac.engine.uploadBlobs()
+        try await vault.settle(devices)
+        #expect(try await mac.engine.evict(reference))
+        #expect(try await devices[1].blob(reference) == content(size, seed: 1))
+        #expect(try await mac.blob(reference) == content(size, seed: 1))
+    }
+
+    /// The file is damaged, and its upload would start again, but the store
+    /// has all of it.
+    @Test func aDamagedFileComesBackFromTheStore() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone"), mac = devices[0]
+        let reference = try await mac.engine.attach(mac.file(1000), to: entityID("album:a"), as: "p")
+        try await vault.settle(devices)
+        try await mac.engine.uploadBlobs()
+        try await mac.engine.sendOnceMore(reference)
+        let file = SyncEngine.blobFile(mac.folder, reference.fileName)
+        var data = try Data(contentsOf: file)
+        data[50] ^= 1
+        try data.write(to: file)
+        await #expect(throws: SyncError.contentLost(reference)) { _ = try await mac.engine.read(reference) }
+        try await mac.engine.uploadBlobs()
+        #expect(try await mac.engine.evict(reference))
+        #expect(try await mac.blob(reference) == content(1000, seed: 1))
+    }
+
     /// iCloud Drive has a file on this device before it's in iCloud. Nothing
     /// that is safe there goes for something that isn't.
     @Test func nothingGoesForWhatIsOnlyHere() async throws {
-        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone"), mac = devices[0]
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], photo = entityID("album:a")
+        let reference = try await mac.engine.attach(mac.file(1000), to: photo, as: "p")
         for number in 0..<3 {
             try await mac.set("person:ada", "note", "\(number)")
             try await mac.sync()
         }
         try await vault.settle(devices)
-        vault.store.keepHere { $0.hasPrefix("snap/") }
+        vault.store.keepHere { $0.hasPrefix("snap/") || $0.hasPrefix("blob/") }
+        try await mac.engine.uploadBlobs()
         try await mac.engine.writeSnapshot()
         let logs = Set(vault.store.names("log"))
         #expect(!logs.isEmpty)
@@ -316,12 +375,14 @@ private func names(_ device: TestDevice) async -> Set<String> { Set(await device
             vault.clock.advance(days: 10)
         }
         #expect(logs.isSubset(of: vault.store.names("log")))
+        #expect(try await mac.engine.evict(reference) == false)
         vault.store.keepHere()
         for _ in 0..<5 {
             try await mac.sync()
             vault.clock.advance(days: 10)
         }
         #expect(logs.isDisjoint(with: vault.store.names("log")))
+        #expect(try await mac.engine.evict(reference))
     }
 }
 
@@ -414,4 +475,9 @@ private func names(_ device: TestDevice) async -> Set<String> { Set(await device
         try await vault.settle(devices)
         for device in devices { #expect(abs(try #require(await device.engine.recoveryCodeSavedAt).timeIntervalSince(changed)) < 1) }
     }
+}
+
+extension SyncEngine {
+    /// Puts a blob in line though it's in the store.
+    fileprivate func sendOnceMore(_ reference: BlobReference) throws { try main.change { _ in try main.addUpload(reference.description) } }
 }

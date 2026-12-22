@@ -98,8 +98,11 @@ Chunk `k`, from 1, is the object `blob/<writer>/<random>/<k>`. A blob of more th
 - A blob never changes. Changing a file adds a new one.
 - Copying a reference's text to another entity refers to the same blob.
 - When two devices set the same field at once, both values count as references until someone sets the field again.
-- A device checks a chunk against its hash before it sends it. A blob whose content is damaged or gone stays unsent, and the app hears of it.
-- A device may drop its copy of a blob, unless the keyring is disputed, once all of it has gone up and another device, if there is one, has read what refers to it. The store then may hold the only copy.
+- `size` is at most 2^40.
+- A device checks a chunk against its hash before it sends it. A blob whose content is damaged or gone stays unsent, and the app hears of it, unless the store has all of it.
+- When a chunk's name is taken, the device reads the object and replaces it if it isn't the chunk. It doesn't read chunks that were there before the upload began: it notes that nobody has checked them.
+- A device may drop its copy of a blob, unless the keyring is disputed or it holds edits back, once all of it has gone up, the store has all of it safe ("The store"), and another device, if there is one, has read what refers to it. It first reads the chunks that nobody has checked. The store then may hold the only copy.
+- **Repair.** A device that couldn't fetch a blob for a day, because the store lost or damaged some of it, lists it in `missingBlobs` in its read marker, up to 256 of them. A device with the file reads every chunk back, deletes those that are damaged, and uploads what's missing. It does so once for each marker.
 - A device that was left out or removed and comes back sends its blobs again, because the others may have taken them for leftovers.
 
 **Collecting.** When nothing on a device refers to a blob any more, the device notes it as dropped, with how far it had read. Once that is settled in the sense of "Erasing", it deletes the blob's objects. Snapshots list dropped blobs, so that a device that starts from one deletes them too if the others stop.

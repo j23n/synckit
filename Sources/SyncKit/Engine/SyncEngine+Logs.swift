@@ -185,9 +185,12 @@ extension SyncEngine {
     func writeMarker() throws {
         guard let keyring else { return }
         let late = state.stuck.filter { now.timeIntervalSince($0.value.since) > Self.patience }.mapValues(\.number), missing = late.isEmpty ? nil : late
-        guard state.lastSeen?.applied != state.applied || state.lastSeen?.keyring != keyring.id || state.lastSeen?.missing != missing else { return }
+        let lacking = state.lacking.filter { now.timeIntervalSince($0.value) > Self.patience }.keys.sorted().prefix(SeenBody.mostMissingBlobs)
+        let missingBlobs = lacking.isEmpty ? nil : Array(lacking)
+        guard state.lastSeen?.applied != state.applied || state.lastSeen?.keyring != keyring.id || state.lastSeen?.missing != missing
+            || state.lastSeen?.missingBlobs != missingBlobs else { return }
         try main.change { state in
-            let marker = SeenBody(applied: state.applied, missing: missing, keyring: keyring.id, at: now, formats: [SyncFormat.version])
+            let marker = SeenBody(applied: state.applied, missing: missing, missingBlobs: missingBlobs, keyring: keyring.id, at: now, formats: [SyncFormat.version])
             state.seenNumber += 1
             state.lastSeen = marker
             try main.enqueue("seen/\(state.device)/\(state.seenNumber)", body(marker))

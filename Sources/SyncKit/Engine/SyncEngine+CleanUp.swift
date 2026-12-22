@@ -20,6 +20,7 @@ extension SyncEngine {
             if !state.isDisputed { try eraseSettled(session) }
         }
         if !state.isDisputed { try await collectBlobs(session) }
+        try await sendMissingBlobs(session)
 
         let logs = try await session.objects.list("log/").compactMap(Self.parseLog)
         if state.heldFor.isEmpty, try main.unsentIDs().isEmpty, try needsSnapshot(logs, session) {

@@ -96,6 +96,9 @@ final class Replica: @unchecked Sendable {
             // Blobs still to go up, their next chunk, and their chunks' hashes
             // if they're known.
             "uploads (blob TEXT PRIMARY KEY, next INTEGER, hashes BLOB)",
+            // Blobs of which the store already had some objects when they were
+            // to go up, and nobody has looked whether those are whole.
+            "unchecked (blob TEXT PRIMARY KEY) WITHOUT ROWID",
         ] { try database.run("CREATE TABLE IF NOT EXISTS " + table) }
         try database.run("CREATE INDEX IF NOT EXISTS unsent ON entities (id) WHERE unsent = 1")
         try database.run("CREATE INDEX IF NOT EXISTS dead ON entities (id) WHERE dead = 1")
@@ -354,6 +357,10 @@ final class Replica: @unchecked Sendable {
         guard let sent = row?[0].int, row?[1].int == 0 else { return nil }
         return sent
     }
+    func setUnchecked(_ blob: String, _ isUnchecked: Bool) throws {
+        try database.run(isUnchecked ? "INSERT OR IGNORE INTO unchecked VALUES (?)" : "DELETE FROM unchecked WHERE blob = ?", .text(blob))
+    }
+    func isUnchecked(_ blob: String) throws -> Bool { try !database.run("SELECT 1 FROM unchecked WHERE blob = ?", .text(blob)).isEmpty }
     func removeAllUploads() throws { try database.run("DELETE FROM uploads") }
     func isUploading(_ blob: String) throws -> Bool { try !database.run("SELECT 1 FROM uploads WHERE blob = ?", .text(blob)).isEmpty }
 

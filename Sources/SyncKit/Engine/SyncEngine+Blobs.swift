@@ -149,9 +149,27 @@ extension SyncEngine {
     /// hold the only copy. Returns `false`, and keeps it, until all of it has
     /// gone up and another device, if there is one, has read what refers to
     /// it: until then nobody else would keep it in the store. Nor while another
-    /// device may still delete it from there.
+    /// device may still delete it from there, or the store hasn't finished
+    /// uploading it (``ObjectStore/isStored(_:)``).
     @discardableResult
-    public func evict(_ reference: BlobReference) throws -> Bool {
+    public func evict(_ reference: BlobReference) async throws -> Bool {
+        guard try mayEvict(reference), let session else { return false }
+        for name in reference.objectNames { guard try await session.objects.isStored(name) else { return false } }
+        if try main.isUnchecked(reference.description) {
+            guard try await damagedObjects(of: reference, session).isEmpty else {
+                // Goes up again.
+                try await sendAgain(reference, session)
+                return false
+            }
+            try main.change { _ in try main.setUnchecked(reference.description, false) }
+        }
+        // Much may have changed meanwhile.
+        guard try mayEvict(reference) else { return false }
+        try? FileManager.default.removeItem(at: file(reference.fileName).url)
+        return true
+    }
+
+    private func mayEvict(_ reference: BlobReference) throws -> Bool {
         let blob = reference.description
         guard phase == .on, !state.isLeftOut, !state.isDisputed, state.rebuild == nil, state.replacing == nil, let session, session.ring.isCurrent(device),
               try main.upload(blob) == nil, try !main.isRestored(blob), let log = try main.lastLog(referringTo: blob) else { return false }
@@ -160,8 +178,54 @@ extension SyncEngine {
             guard let marker = state.seen[other]?.body else { return false }
             return marker.keyring == session.ring.id && marker.applied[device] ?? 0 >= log
         }) else { return false }
-        try? FileManager.default.removeItem(at: file(reference.fileName).url)
         return true
+    }
+
+    /// The objects of a blob that the store lacks or that don't hold what the
+    /// reference says. Reads all of them.
+    private func damagedObjects(of reference: BlobReference, _ session: Session) async throws -> [String] {
+        func content(_ number: Int) async throws -> Data? {
+            let name = reference.objectName(number)
+            do { return try await session.ring.sealer.open(session.objects.get(name), name: name) } catch is SyncError { return nil } catch ObjectStoreError.notFound { return nil }
+        }
+        var result: [String] = [], hashes: Data?
+        if reference.chunks > 1 {
+            let list = try await content(0) ?? Data(), parts = stride(from: 0, to: list.count, by: 32).map { Data(list.dropFirst($0).prefix(32)) }
+            if parts.count == reference.chunks, BlobReference.hash(parts) == reference.hash { hashes = list } else {
+                result.append(reference.objectName(0))
+                hashes = try main.upload(reference.description)?.hashes
+                if hashes == nil, isOnDevice(reference) { hashes = try await Self.hashes(of: reference, in: file(reference.fileName)) }
+            }
+        }
+        for number in 1...reference.chunks {
+            try Task.checkCancellation()
+            let hash = try await content(number).map { Data(SHA256.hash(data: $0)) }
+            let isRight = reference.chunks == 1 ? hash.map { BlobReference.hash([$0]) == reference.hash } == true
+                : hash != nil && hash == hashes?.dropFirst((number - 1) * 32).prefix(32)
+            if !isRight { result.append(reference.objectName(number)) }
+        }
+        return result
+    }
+
+    /// Deletes what is damaged in the store and puts the blob in line again.
+    private func sendAgain(_ reference: BlobReference, _ session: Session) async throws {
+        let damaged = try await damagedObjects(of: reference, session)
+        guard !damaged.isEmpty, isOnDevice(reference), try main.isReferenced(reference.description) else { return }
+        for name in damaged { try await session.objects.delete(name) }
+        try main.change { _ in if try main.isReferenced(reference.description) { try main.addUpload(reference.description) } }
+    }
+
+    /// Sends blobs again that another device couldn't fetch, if they're here.
+    func sendMissingBlobs(_ session: Session) async throws {
+        guard state.heldFor.isEmpty else { return }
+        for (reader, record) in state.seen.sorted(by: { $0.key < $1.key }) where session.ring.isCurrent(reader) && state.answered[reader] != record.number {
+            for reference in (record.body.missingBlobs ?? []).compactMap({ BlobReference($0) }) where isOnDevice(reference) {
+                guard try main.isReferenced(reference.description), try !main.isUploading(reference.description) else { continue }
+                // Its own file may be damaged too.
+                do { try await sendAgain(reference, session) } catch SyncError.contentLost {}
+            }
+            try main.change { $0.answered[reader] = record.number }
+        }
     }
 
     // MARK: Going up and down
@@ -181,7 +245,12 @@ extension SyncEngine {
         for blob in try main.blobUploads() {
             guard let reference = BlobReference(blob) else { continue }
             uploading = reference
-            do { if try await upload(reference) { finished += 1 } } catch SyncError.contentLost { lost = lost ?? SyncError.contentLost(reference) }
+            do { if try await upload(reference) { finished += 1 } } catch SyncError.contentLost {
+                // All of it may be in the store already.
+                if let session, try await damagedObjects(of: reference, session).isEmpty {
+                    try main.change { _ in try main.finishUpload(blob) }
+                } else { lost = lost ?? SyncError.contentLost(reference) }
+            }
         }
         if let lost { throw lost }
         return finished
@@ -214,7 +283,11 @@ extension SyncEngine {
             inStore = Set(try await session.objects.list(String(first.prefix(through: first.lastIndex(of: "/") ?? first.startIndex))))
             guard try next() == expected else { return false }
             expected = reference.chunks > 1 ? 0 : 1
-            try main.change { _ in try main.setUpload(blob, next: expected, hashes: hashes) }
+            try main.change { _ in
+                try main.setUpload(blob, next: expected, hashes: hashes)
+                // To read them all would be as much work as sending them.
+                try main.setUnchecked(blob, !inStore.isEmpty)
+            }
         }
         while true {
             try Task.checkCancellation()
@@ -222,8 +295,16 @@ extension SyncEngine {
             if !inStore.contains(name) {
                 let content = try await expected == 0 ? hashes : Self.chunk(expected, of: reference, in: file(reference.fileName), hashes)
                 guard let session = uploadSession, try next() == expected else { return false }
-                // Sent just before the app stopped, if it exists.
-                do { try await session.objects.create(name, session.ring.sealer.seal(content, name: name)) } catch ObjectStoreError.alreadyExists {}
+                do { try await session.objects.create(name, session.ring.sealer.seal(content, name: name)) } catch ObjectStoreError.alreadyExists {
+                    // Sent just before the app stopped, unless someone else
+                    // put something there.
+                    var isSent = false
+                    do { isSent = try await session.ring.sealer.open(session.objects.get(name), name: name) == content } catch is SyncError {} catch ObjectStoreError.notFound {}
+                    if !isSent {
+                        try await session.objects.delete(name)
+                        try await session.objects.create(name, session.ring.sealer.seal(content, name: name))
+                    }
+                }
             }
             guard try next() == expected else { return false }
             expected += 1
@@ -279,6 +360,21 @@ extension SyncEngine {
     }
 
     private func fetch(_ reference: BlobReference) async throws {
+        let blob = reference.description
+        do { try await fetchAll(reference) } catch {
+            // After a day this device asks the others for it.
+            var isLacking = false
+            switch error {
+            case SyncError.notUploadedYet, SyncError.damaged, SyncError.untrusted: isLacking = try main.isReferenced(blob)
+            default: break
+            }
+            if isLacking, state.lacking[blob] == nil { try main.change { $0.lacking[blob] = now } }
+            throw error
+        }
+        if state.lacking[blob] != nil { try main.change { $0.lacking[blob] = nil } }
+    }
+
+    private func fetchAll(_ reference: BlobReference) async throws {
         guard let session else { throw SyncError.notSetUp }
         func get(_ number: Int) async throws -> Data {
             let name = reference.objectName(number)
@@ -339,8 +435,9 @@ extension SyncEngine {
             for name in reference.objectNames { try await session.objects.delete(name) }
             // An edit made meanwhile may refer to it again; then it stays
             // here, if it is here, and goes up again.
-            try main.change { _ in
+            try main.change { state in
                 if try !main.isReferenced(blob) {
+                    state.lacking[blob] = nil
                     removeFile(of: reference)
                     try main.forgetDropped(blob)
                 } else if isOnDevice(reference) {

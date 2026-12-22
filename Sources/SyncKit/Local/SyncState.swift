@@ -74,6 +74,10 @@ struct SyncState: Codable, Sendable, Equatable {
     /// The devices whose next log this device can't get past, though they
     /// wrote more.
     var stuck: [String: StuckRecord] = [:]
+    /// Blobs that the store doesn't have whole, by reference, and since when.
+    var lacking: [String: Date] = [:]
+    /// By device, its last marker whose missing blobs this one has dealt with.
+    var answered: [String: Int] = [:]
     /// Since when logs that the newest snapshot doesn't cover are gone.
     var gapSince: Date?
     var seenNumber = 0

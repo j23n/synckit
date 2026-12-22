@@ -21,6 +21,11 @@ struct SyncState: Codable, Sendable {
     /// The IDs (hex) of every valid version this device has seen, also those
     /// that lost and those from before it was added. Objects may name them.
     var versions: Set<String> = []
+    /// Every device that any of those versions lists.
+    var everyDevice: Set<String> = []
+    /// Whether the version followed lacks this device, which waits to be added
+    /// again.
+    var isLeftOut = false
     /// Acknowledgments that opened and verified: by device, the version IDs
     /// (hex) it follows or followed.
     var acks: [String: Set<String>] = [:]
@@ -66,7 +71,8 @@ struct SyncState: Codable, Sendable {
     var formers: [Former] = []
     /// Whether entities were erased since this device last wrote a snapshot.
     var erased = false
-    /// Removed devices whose leftover blobs are gone from the store.
+    /// Devices that are out of the keyring and whose leftover blobs are gone
+    /// from the store.
     var swept: Set<String> = []
 
     init(device: String = UUID().uuidString.lowercased()) { self.device = device }

@@ -129,10 +129,16 @@ extension SyncEngine {
             guard let opened else {
                 // It doesn't list this device. The one that added it writes
                 // its change again, and until then this device waits.
+                if !state.isLeftOut { try main.change { $0.isLeftOut = true } }
                 report.isLeftOut = true
                 return
             }
-            try main.change { $0.keyring = last.object }
+            try main.change { state in
+                state.keyring = last.object
+                // The others may have taken its blobs for leftovers.
+                if state.isLeftOut { try uploadEveryBlob() }
+                state.isLeftOut = false
+            }
             keyring = opened.adding(readKeys: readable.sealer.keys)
         }
         try await settlePending(tree, last)
@@ -147,6 +153,7 @@ extension SyncEngine {
         for version in versions where !state.versions.contains(version.id.hex) {
             try main.saveKeyring(version.payload.vault, version.name, version.object)
             state.versions.insert(version.id.hex)
+            state.everyDevice.formUnion(version.payload.devices.map(\.id))
             guard let ring = try? Self.open(version, for: state, secrets) else { continue }
             state.readKeyrings.append(version.object)
             keys.merge(ring.sealer.keys) { first, _ in first }

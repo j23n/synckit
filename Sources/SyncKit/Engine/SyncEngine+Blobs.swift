@@ -217,16 +217,18 @@ extension SyncEngine {
                 }
             }
         }
-        // Blobs of a removed device that only its logs past the last one that
-        // counts referred to.
+        // Blobs that only logs that don't count referred to: those of a removed
+        // device past its last one, or of a device whose addition lost.
+        let back = state.swept.filter(session.ring.isCurrent)
+        if !back.isEmpty { try main.change { $0.swept.subtract(back) } }
         guard now.timeIntervalSince(session.ring.payload.createdAt) > Self.leftoverAge else { return }
-        for removed in session.ring.removed.map(\.id) where !state.swept.contains(removed) {
+        for gone in state.everyDevice.subtracting(state.swept).sorted() where !session.ring.isCurrent(gone) {
             guard state.rebuild == nil, try main.unsentIDs().isEmpty, isSettled(state.applied, session) else { return }
             let known = Set(try (main.referencedBlobs() + main.droppedBlobs().map(\.blob)).compactMap { BlobReference($0)?.objectName(0).dropLast() })
-            for name in try await session.objects.list("blob/\(removed)/") where !known.contains(name.prefix(through: name.lastIndex(of: "/") ?? name.startIndex)) {
+            for name in try await session.objects.list("blob/\(gone)/") where !known.contains(name.prefix(through: name.lastIndex(of: "/") ?? name.startIndex)) {
                 try await session.objects.delete(name)
             }
-            try main.change { $0.swept.insert(removed) }
+            try main.change { $0.swept.insert(gone) }
         }
     }
 }

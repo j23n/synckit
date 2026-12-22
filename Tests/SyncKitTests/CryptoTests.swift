@@ -76,13 +76,13 @@ private let app = "com.example.notes"
         #expect(winner(after: [first, second], [removal, addition]) == removal.id)
         #expect(winner(after: [first, second], [addition, removal]) == removal.id)
         // A removal without a new vault key isn't valid.
-        let sameKey = try second.child(signer: deviceA, keys: keysA, now: Date()) { payload, _ in
+        let sameKey = try second.child(signer: deviceA, keys: keysA, now: Date(), mayBeInvalid: true) { payload, _ in
             payload.devices.removeAll { $0.id == deviceB }
             payload.removed.append(.init(id: deviceB, keys: keysB.publicKeys, lastLog: 0))
         }
         #expect(!Keyring.isValidChild(sameKey.checked, of: second.checked))
         // A version signed by a device that isn't in the parent isn't valid.
-        let forged = try first.child(signer: deviceB, keys: keysB, now: Date()) { _, _ in }
+        let forged = try first.child(signer: deviceB, keys: keysB, now: Date(), mayBeInvalid: true) { _, _ in }
         #expect(!Keyring.isValidChild(forged.checked, of: first.checked))
 
         // Two siblings that remove each other's signers: only the recovery code settles it.
@@ -100,15 +100,13 @@ private let app = "com.example.notes"
 
     /// The ID of the version that `siblings` settle on, or nil for a
     /// stalemate.
-    private func winner(after chain: [Keyring], _ siblings: [Keyring], acks: [(String, Keyring)] = [], following: Keyring? = nil) -> Data? {
-        let byDevice = Dictionary(grouping: acks, by: \.0).mapValues { Set($0.map(\.1.id.hex)) }
-        let tree = KeyringTree((chain + siblings).map(\.checked), acks: byDevice)
-        guard case .follow(let version, _)? = tree.outcome(following: following?.id) else { return nil }
-        return version.id
+    private func winner(after chain: [Keyring], _ siblings: [Keyring], following: Keyring? = nil) -> Data? {
+        guard case .follow(let choice)? = KeyringTree((chain + siblings).map(\.checked), acks: [:]).outcome(following: following?.id) else { return nil }
+        return choice.version.id
     }
 
-    /// Devices that removed each other, in a chain, stop everywhere. What
-    /// the others followed settles it, but nobody changes sides.
+    /// Devices that removed each other, in a chain, stop everywhere, and
+    /// nobody changes sides.
     @Test func removalsThatCrossAndOldDevices() throws {
         let ids = (0..<3).map { _ in UUID().uuidString.lowercased() }
         let keys = try (0..<3).map { _ in try PrivateKeys.generate(enclave: false) }
@@ -145,14 +143,10 @@ private let app = "com.example.notes"
         let harmless = try all.child(signer: ids[2], keys: keys[2], now: Date()) { _, _ in }
         #expect(winner(after: chain, [step, later, harmless]) == later.id)
         let forged = try removal(after: all, by: 2, of: 0, 1)
-        let acks = [(ids[0], step), (ids[1], later), (ids[2], forged)]
-        #expect(winner(after: chain, [step, later, forged], acks: acks) == later.id)
-        #expect(winner(after: chain, [step, later, forged], acks: [acks[0], acks[2]]) == nil)
-        // More followed C, but A never changes sides without the code.
-        let crossed = [(ids[0], later), (ids[1], forged), (ids[2], forged)]
-        #expect(winner(after: chain, [step, later, forged], acks: crossed) == forged.id)
-        #expect(winner(after: chain, [step, later, forged], acks: crossed, following: later) == later.id)
-        #expect(winner(after: chain, [step, later, forged], acks: crossed, following: forged) == forged.id)
+        #expect(winner(after: chain, [step, later, forged]) == nil)
+        #expect(winner(after: chain, [step, later, forged], following: later) == later.id)
+        #expect(winner(after: chain, [step, later, forged], following: forged) == forged.id)
+        #expect(KeyringTree((chain + [step, later, forged]).map(\.checked), acks: [:]).sides().map(\.id.hex) == [later, forged].map(\.id.hex).sorted())
 
         // The same for someone with a recovery code that was replaced.
         let changed = try step.child(signer: Keyring.recoveryID, keys: recovery, now: Date(), newKey: SymmetricKey(size: .bits256), proof: newRecovery) { payload, _ in
@@ -160,8 +154,8 @@ private let app = "com.example.notes"
         }
         #expect(Keyring.isValidChild(changed.checked, of: step.checked))
         let byOldCode = try removal(after: all, by: nil, of: 0, 1, 2)
-        #expect(winner(after: chain, [step, changed, byOldCode], acks: [(ids[0], changed)]) == changed.id)
-        #expect(winner(after: chain, [step, byOldCode], acks: [(ids[0], step)]) == byOldCode.id)
+        #expect(winner(after: chain, [step, changed, byOldCode]) == changed.id)
+        #expect(winner(after: chain, [step, byOldCode]) == byOldCode.id)
 
         let tree = KeyringTree([first, all, step, later].map(\.checked), acks: [ids[0]: [later.id.hex], ids[1]: [step.id.hex]])
         #expect(!tree.isSettled(later.id))
@@ -178,9 +172,7 @@ private let app = "com.example.notes"
                                        recovery: RecoveryCode().keys(app: app), now: Date())
         var signed = first.checked.signed
         signed.signatures.p256 = try keys.sign(Keyring.message(signed.payload)).p256
-        let encoder = PropertyListEncoder()
-        encoder.outputFormat = .xml
-        let rewrapped = try Keyring.decode(encoder.encode(signed))
+        let rewrapped = try Keyring.decode(Wire.encode(signed))
         #expect(rewrapped.object != first.object)
         #expect(rewrapped.id == first.id)
         #expect(Keyring.isValidFirst(rewrapped, app: app))
@@ -193,7 +185,8 @@ private let app = "com.example.notes"
         let first = try Keyring.create(app: app, device: ids[0], keys: keys[0], details: .init(name: "A", kind: "mac"),
                                        recovery: RecoveryCode().keys(app: app), now: Date())
         func child(of parent: Keyring, newKey: Bool = true, _ change: (inout Keyring.Payload) -> Void) throws -> Keyring {
-            try parent.child(signer: ids[0], keys: keys[0], now: Date(), newKey: newKey ? SymmetricKey(size: .bits256) : nil) { payload, _ in change(&payload) }
+            try parent.child(signer: ids[0], keys: keys[0], now: Date(), newKey: newKey ? SymmetricKey(size: .bits256) : nil,
+                             mayBeInvalid: true) { payload, _ in change(&payload) }
         }
         let both = try child(of: first, newKey: false) { $0.devices.append(.init(id: ids[1], keys: keys[1].publicKeys, addedAt: Date())) }
         let removed = try child(of: both) { payload in

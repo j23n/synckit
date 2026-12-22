@@ -10,7 +10,7 @@ extension SyncEngine {
     /// store knows of a log of its own that it doesn't, or two of its own
     /// logs share a number. Anyone who can write to the store can put
     /// something under its names, so only what it signed counts.
-    private func wentBack(_ session: Session, _ report: inout SyncReport) async throws -> Bool {
+    private func wentBack(_ session: Session) async throws -> Bool {
         if state.mustStartOver { return true }
         let known = state.applied[device] ?? 0
         let own = try await session.objects.list("log/\(device)/").compactMap(Self.parseLog)
@@ -19,43 +19,45 @@ extension SyncEngine {
         // A read marker or log of its own that it doesn't remember writing,
         // if it really is this device's.
         for number in try await session.objects.list("seen/\(device)/").compactMap({ Self.parseMarker($0)?.number }) where number > state.seenNumber {
-            if try await isMine("seen/\(device)/\(number)", session, &report) { return true }
+            if try await isMine("seen/\(device)/\(number)", session) { return true }
         }
         for log in own where log.number > known {
-            if try await isMine(log.name, session, &report) { return true }
+            if try await isMine(log.name, session) { return true }
         }
         for logs in Dictionary(grouping: own, by: \.number).values where logs.count > 1 {
-            if try await mine(logs, session, &report).count > 1 { return true }
+            var signed = 0
+            for log in logs where try await isMine(log.name, session) { signed += 1 }
+            if signed > 1 { return true }
         }
         return false
     }
 
-    /// Whether this device signed an object. When it can't be opened yet,
-    /// the report says that something is missing, so that this device writes
-    /// nothing before it can tell.
-    private func isMine(_ name: String, _ session: Session, _ report: inout SyncReport) async throws -> Bool {
+    /// Whether this device signed an object, readable or not.
+    private func isMine(_ name: String, _ session: Session) async throws -> Bool {
         do {
-            _ = try await openEnvelope(name, by: device, session)
+            _ = try await openSignature(name, by: device, session)
             return true
-        } catch {
-            guard note(error, name, &report) else { throw error }
-            return false
-        }
-    }
-
-    private func mine(_ logs: [LogName], _ session: Session, _ report: inout SyncReport) async throws -> [LogName] {
-        var result: [LogName] = []
-        for log in logs where try await isMine(log.name, session, &report) { result.append(log) }
-        return result
+        } catch is SyncError { return false } catch ObjectStoreError.notFound { return false }
     }
 
     /// The last of this device's logs that everyone can read: those a
     /// snapshot covers, and the ones after them, up to a number that is
     /// missing or was used twice.
-    private func lastReadableLog(_ session: Session, _ report: inout SyncReport) async throws -> Int {
+    private func lastReadableLog(_ session: Session) async throws -> Int {
         var last = state.snapshots.compactMap { $0.covers[device] }.max() ?? 0
         let own = Dictionary(grouping: try await session.objects.list("log/\(device)/").compactMap(Self.parseLog), by: \.number)
-        while let logs = own[last + 1], try await mine(logs, session, &report).count == 1 { last += 1 }
+        while let logs = own[last + 1] {
+            var readable = 0, signed = 0
+            for log in logs where try await isMine(log.name, session) {
+                signed += 1
+                do {
+                    _ = try await openEnvelope(log.name, by: device, session)
+                    readable += 1
+                } catch is SyncError {} catch ObjectStoreError.notFound {}
+            }
+            guard readable == 1, signed == 1 else { break }
+            last += 1
+        }
         return last
     }
 
@@ -64,35 +66,54 @@ extension SyncEngine {
     func startOverIfNeeded(_ report: inout SyncReport) async throws {
         guard state.rebuild == nil, let session else { return }
         if state.replacing == nil {
-            guard session.ring.isCurrent(device), try await wentBack(session, &report) else { return }
+            guard session.ring.isCurrent(device), try await wentBack(session) else { return }
             let id = UUID().uuidString.lowercased()
-            let lastLog = try await lastReadableLog(session, &report)
+            let lastLog = try await lastReadableLog(session)
             try secrets.write(Self.keyName(id), PrivateKeys.generate(enclave: usesEnclave).serialize())
-            try main.change { $0.replacing = .init(id: id, lastLog: lastLog) }
+            try main.change { $0.replacing = .init(id: id, lastLog: lastLog, since: now) }
         }
-        guard let replacing = state.replacing, let stored = try secrets.read(Self.keyName(replacing.id)) else { return }
+        guard var replacing = state.replacing, let stored = try secrets.read(Self.keyName(replacing.id)) else { return }
         if session.ring.isCurrent(device) {
-            // The old ID's logs and snapshots stop counting with the version
-            // that replaces it, so a snapshot under the new ID, with all that
-            // those have, goes up first.
-            let fresh = try freshReplica(replacing.id)
-            defer { discard(fresh) }
-            var reading = SyncReport(), expected = [device: replacing.lastLog], asOther = session
-            for snapshot in state.snapshots where snapshot.device == device { expected.merge(snapshot.covers) { max($0, $1) } }
-            asOther.former = replacing
-            asOther.former?.id = device
-            try await readLogs(asOther, into: fresh, &reading)
-            guard session.reaches(fresh.state.applied, expected) else {
+            // The snapshot would give away what this device holds back.
+            guard state.heldFor.isEmpty else {
                 report.isWaiting = true
                 return
             }
             let keys = try PrivateKeys(serialized: stored), objects = session.objects
-            let new = Keyring.Device(id: replacing.id, keys: keys.publicKeys, addedAt: now)
-            // It names the version before, because the next may never be
-            // written, and the others wait for a version that's named.
-            _ = try await makeSnapshot(of: fresh, by: replacing.id) { name, body in
-                try await objects.create(name, Self.seal(body, name: name, as: replacing.id, keys, session.ring))
+            if replacing.snapshot == nil {
+                // The old ID's logs and snapshots stop counting with the version
+                // that replaces it, so a snapshot under the new ID, with all that
+                // those have, goes up first.
+                let fresh = try freshReplica(replacing.id)
+                defer { discard(fresh) }
+                var reading = SyncReport(), expected = [device: replacing.lastLog], asOther = session
+                for snapshot in state.snapshots where snapshot.device == device { expected.merge(snapshot.covers) { max($0, $1) } }
+                asOther.former = replacing
+                asOther.former?.id = device
+                try await readLogs(asOther, into: fresh, &reading)
+                if !session.reaches(fresh.state.applied, expected) {
+                    guard hasWaited(replacing) else {
+                        report.isWaiting = true
+                        return
+                    }
+                    // The store has lost some of it. This device sends all it has
+                    // again anyway.
+                    replacing.lastLog = min(replacing.lastLog, fresh.state.applied[device] ?? 0)
+                }
+                // It names the version before, because the next may never be
+                // written, and the others wait for a version that's named.
+                replacing.snapshot = try await makeSnapshot(of: fresh, by: replacing.id) { name, body in
+                    try await objects.create(name, Self.seal(body, name: name, keys, session.ring))
+                }
+                try main.change { $0.replacing = replacing }
             }
+            // Once the old ID is out, the snapshot is all there is of what it
+            // wrote.
+            guard let snapshot = replacing.snapshot, try await isStored(snapshot, objects) else {
+                report.isWaiting = true
+                return
+            }
+            let new = Keyring.Device(id: replacing.id, keys: keys.publicKeys, addedAt: now)
             try await writeKeyring(.replace(old: device, lastLog: replacing.lastLog, new: new))
         }
         guard let keyring, keyring.isCurrent(replacing.id), let old = keyring.removed.first(where: { $0.id == device }) else { return }
@@ -102,10 +123,22 @@ extension SyncEngine {
         }
     }
 
+    func isStored(_ snapshot: SyncState.SnapshotInfo, _ objects: any ObjectStore) async throws -> Bool {
+        for name in (0..<snapshot.parts).map({ snapshot.part($0 + 1) }) + [snapshot.index] {
+            guard try await objects.isStored(name) else { return false }
+        }
+        return true
+    }
+
+    /// Whether the store has had long enough to show everything.
+    private func hasWaited(_ replacing: SyncState.Replacing) -> Bool { now.timeIntervalSince(replacing.since ?? now) > Self.startsOverAfter }
+
     // MARK: Reading everything again
 
+    static func rebuildFile(_ folder: URL) -> URL { folder.appendingPathComponent("rebuild.sqlite") }
+
     func freshReplica(_ id: String) throws -> Replica {
-        let url = folder.appendingPathComponent("rebuild.sqlite")
+        let url = Self.rebuildFile(folder)
         Replica.remove(at: url)
         let fresh = try Replica(url: url) { _ in main.key }
         try fresh.change { $0.device = id }
@@ -132,21 +165,22 @@ extension SyncEngine {
         // this device or the one that added it had read.
         var expected = state.catchUp ?? [:]
         if rebuild.former != nil { expected.merge(state.applied) { max($0, $1) } }
-        guard session.reaches(fresh.state.applied, expected), !reading.isWaitingForKeyring else {
+        let mayGoOn = rebuild.former != nil && state.catchUp == nil && state.replacing.map(hasWaited) == true
+        guard mayGoOn || (session.reaches(fresh.state.applied, expected) && !reading.isWaitingForKeyring) else {
             report.isWaiting = true
             return
         }
 
         guard let stored = try secrets.read(Self.keyName(id)) else { throw SyncError.damaged("device keys") }
         let newKeys = try PrivateKeys(serialized: stored)
-        try install(fresh, keeping: rebuild.former.map { .unsent(after: fresh.state.applied[$0.id] ?? 0) } ?? .everything) { state in
+        try install(fresh, keeping: rebuild.former == nil ? .withAllBlobs : .withNewBlobs) { state in
             state.device = id
             state.applied = [:]
             state.seen = [:]
             state.seenNumber = 0
             state.lastSeen = nil
             state.snapshots = []
-            state.writing = nil
+            state.writing = state.replacing?.snapshot
             state.catchUp = nil
             state.replacing = nil
             state.mustStartOver = false
@@ -170,7 +204,9 @@ extension SyncEngine {
             for (number, same) in logs.sorted(by: { $0.key < $1.key }) where number > former.lastLog || same.count > 1 {
                 for log in same.sorted(by: { $0.name < $1.name }) where !former.done.contains(log.name) {
                     let body: LogBody
-                    do { body = try await open(LogBody.self, log.name, by: former.id, session) } catch {
+                    // One under a keyring version that this device doesn't know
+                    // any more holds up nothing. It may show later.
+                    do { body = try await open(LogBody.self, log.name, by: former.id, session) } catch SyncError.unknownKeyring { continue } catch {
                         guard note(error, log.name, &report) else { throw error }
                         continue
                     }
@@ -191,12 +227,15 @@ extension SyncEngine {
         }
     }
 
-    /// Which of this device's own entities go into what was read again.
+    /// What becomes of this device's own entities when the vault's are read
+    /// again. Kept whole, because the vault may lack edits that this device
+    /// had sent, such as when it lost the logs or their writer lost its place.
     enum Kept {
         case nothing
-        /// Those with edits that aren't in its logs up to a number.
-        case unsent(after: Int)
-        case everything
+        /// The vault had them before. Only blobs that it doesn't know go up.
+        case withNewBlobs
+        /// They come from outside the vault.
+        case withAllBlobs
     }
 
     /// Replaces the entities with those of `fresh`, merged with the kept ones,
@@ -204,12 +243,7 @@ extension SyncEngine {
     func install(_ fresh: Replica, keeping: Kept, _ change: (inout SyncState) throws -> Void) throws {
         var before: [EntityID: Set<String>] = [:]
         try main.change { state in
-            let kept: [EntityID] = switch keeping {
-            case .nothing: []
-            case .unsent(let number): try main.ids(sentAfter: number)
-            case .everything: try main.allIDs()
-            }
-            let mine = try kept.compactMap { try main.entity($0) }
+            let mine = keeping == .nothing ? [] : try main.allIDs().compactMap { try main.entity($0) }
             for id in try main.livingIDs(kind: nil) { before[id] = try main.entity(id).map { Set($0.heads.map(\.debugDescription)) } }
             let dropped = try (main.droppedBlobs() + main.restoredBlobs() + fresh.restoredBlobs()).map(\.blob)
             try change(&state)
@@ -231,12 +265,12 @@ extension SyncEngine {
             for blob in dropped where try main.isReferenced(blob) { try main.restore(blob) }
             switch keeping {
             case .nothing: try main.removeAllUploads()
-            case .unsent:
+            case .withNewBlobs:
                 // Nobody else knew of these, and may have taken what went up
                 // for leftovers.
                 let known = Set(try fresh.referencedBlobs())
                 try upload { !known.contains($0.description) }
-            case .everything: try upload { _ in true }
+            case .withAllBlobs: try upload { _ in true }
             }
             for id in try main.livingIDs(kind: nil) {
                 let heads = try main.entity(id).map { Set($0.heads.map(\.debugDescription)) }
@@ -244,7 +278,7 @@ extension SyncEngine {
             }
             for id in before.keys { try main.noteChange(id) }
         }
-        actor = ActorId()
-        try Self.sweepBlobs(folder: folder, main, besides: attaching)
+        actor = Self.newActor(device)
+        Self.sweepBlobs(folder: folder, main, besides: attaching)
     }
 }

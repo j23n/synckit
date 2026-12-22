@@ -1,18 +1,37 @@
 import Crypto
 import Foundation
 
-/// The signed envelope inside every sealed object but a blob's (docs/FORMAT.md,
+/// What every signed object holds under its encryption (docs/FORMAT.md,
 /// "Sealed objects").
 struct Envelope: Codable, Sendable {
-    var signer: String
     /// The ID of the keyring version the signer follows.
     var keyring: Data
-    var signatures: Signatures
     /// The compressed, encoded value.
     var body: Data
+}
 
-    static func message(name: String, keyring: Data, body: Data) -> Data {
-        SyncFormat.label("object\0") + Data("\(name)\0".utf8) + keyring + body
+/// A sealed object followed by the signatures of the device that its name
+/// names. They're outside the encryption, so a reader can tell what that device
+/// wrote before it has the key.
+enum SignedObject {
+    static func message(_ sealed: Data, name: String, vault: String) -> Data {
+        SyncFormat.label("object\0") + Data("\(vault)\0\(name)\0".utf8) + sealed
+    }
+
+    static func sign(_ sealed: Data, name: String, vault: String, keys: PrivateKeys) throws -> Data {
+        let signatures = try keys.sign(message(sealed, name: name, vault: vault))
+        guard signatures.mldsa.count == Signatures.mldsaSize, signatures.p256.count == Signatures.p256Size else { throw SyncError.damaged(name) }
+        return sealed + signatures.mldsa + signatures.p256
+    }
+
+    /// The sealed part, once both signatures hold.
+    static func open(_ object: Data, name: String, vault: String, signer: PublicKeys) throws -> Data {
+        let object = Data(object), size = object.count - Signatures.mldsaSize - Signatures.p256Size
+        guard size > 0 else { throw SyncError.damaged(name) }
+        let sealed = Data(object.prefix(size)), rest = object.dropFirst(size)
+        let signatures = Signatures(mldsa: Data(rest.prefix(Signatures.mldsaSize)), p256: Data(rest.suffix(Signatures.p256Size)))
+        guard signer.verify(signatures, over: message(sealed, name: name, vault: vault)) else { throw SyncError.untrusted(name) }
+        return sealed
     }
 }
 
@@ -20,7 +39,7 @@ struct Envelope: Codable, Sendable {
 protocol Counting { var isSound: Bool { get } }
 extension LogBody: Counting { var isSound: Bool { Wire.areCounts(after) } }
 extension SnapshotIndex: Counting { var isSound: Bool { Wire.areCounts(covers) && (0...1 << 20).contains(parts) && erased.count.isMultiple(of: 16) } }
-extension SeenBody: Counting { var isSound: Bool { Wire.areCounts(applied) } }
+extension SeenBody: Counting { var isSound: Bool { Wire.areCounts(applied) && Wire.areCounts(missing ?? [:]) && (missingBlobs ?? []).count <= Self.mostMissingBlobs } }
 extension PairReply: Counting { var isSound: Bool { Wire.areCounts(applied) && Wire.isCount(version) } }
 
 /// Says that someone deleted an entity, having seen it at `heads`.
@@ -59,7 +78,8 @@ struct SnapshotIndex: Codable, Sendable {
     /// References to blobs that no document refers to any more but that may
     /// still be in the store.
     var dropped: [String]
-    /// The random names of every erased entity, 16 bytes each, joined.
+    /// The names of every erased entity (``EntityID/erasedName``), 16 bytes
+    /// each, joined.
     var erased: Data
 }
 
@@ -75,8 +95,17 @@ struct SnapshotEntity: Codable, Sendable {
 }
 
 struct SeenBody: Codable, Sendable, Equatable {
+    static let mostMissingBlobs = 256
+
     /// How far the writer has read every log, its own included.
     var applied: [String: Int]
+    /// By device, a log that the writer hasn't got past in a day, because it
+    /// or one it builds on is damaged or gone. Someone who has it answers with
+    /// a snapshot.
+    var missing: [String: Int]?
+    /// Blobs that the writer couldn't fetch for a day, because the store lost
+    /// or damaged some of them. Someone who has the file sends them again.
+    var missingBlobs: [String]?
     /// The ID of the keyring version the writer follows.
     var keyring: Data
     var at: Date

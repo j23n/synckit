@@ -13,13 +13,34 @@ struct SyncState: Codable, Sendable, Equatable {
     /// The ID this copy had in the vault, when that ID's keys are gone. Its
     /// edits since are another ID's.
     var former: String?
+    /// Whether this device has asked to join a vault under its ID.
+    var hasOfferedID = false
+    /// The IDs this device had in the same vault before it joined again or
+    /// recovered it. Their keys may open versions that nobody else can.
+    var oldIDs: [String] = []
     /// The keyring version this device follows.
     var keyring: Data?
     /// When this device began to follow it.
     var keyringSince: Date?
+    /// Since when the store hasn't shown some version of the keyring.
+    var keyringMissingSince: Date?
+    /// When this device last read all versions in the store, to see whether
+    /// they're whole.
+    var keyringCheckedAt: Date?
+    /// Devices in the vault that someone removed in a version that isn't
+    /// followed. This one sends nothing meanwhile.
+    var heldFor: Set<String> = []
+    /// Devices like that which the person said may stay.
+    var trusted: Set<String> = []
+    /// Whether devices removed each other and the recovery code hasn't
+    /// settled it. Nothing is deleted meanwhile, because the other side may
+    /// win.
+    var isDisputed = false
     /// The IDs (hex) of every valid version this device has seen, also those
     /// that lost and those from before it was added. Objects may name them.
     var versions: Set<String> = []
+    /// Those of them whose format this app doesn't know.
+    var newerVersions: Set<String> = []
     /// Every device that any of those versions lists.
     var everyDevice: Set<String> = []
     /// Whether the version followed lacks this device, which waits to be added
@@ -49,6 +70,17 @@ struct SyncState: Codable, Sendable, Equatable {
     var applied: [String: Int] = [:]
     /// The latest read marker of each other device.
     var seen: [String: SeenRecord] = [:]
+    /// The devices whose next log this device can't get past, though they
+    /// wrote more.
+    var stuck: [String: StuckRecord] = [:]
+    /// Blobs that the store doesn't have whole, by reference, and since when.
+    var lacking: [String: Date] = [:]
+    /// By device, its last marker whose missing blobs this one has dealt with.
+    var answered: [String: Int] = [:]
+    /// When this device last read its own snapshot back.
+    var snapshotCheckedAt: Date?
+    /// Since when logs that the newest snapshot doesn't cover are gone.
+    var gapSince: Date?
     var seenNumber = 0
     var lastSeen: SeenBody?
     /// The complete snapshots of current devices.
@@ -81,6 +113,12 @@ struct SyncState: Codable, Sendable, Equatable {
 
     init(device: String = UUID().uuidString.lowercased()) { self.device = device }
 
+    struct StuckRecord: Codable, Sendable, Equatable {
+        /// The log it needs.
+        var number: Int
+        var since: Date
+    }
+
     struct SeenRecord: Codable, Sendable, Equatable {
         var number: Int
         var body: SeenBody
@@ -90,6 +128,10 @@ struct SyncState: Codable, Sendable, Equatable {
         var id: String
         /// The last of its own logs that everyone can read.
         var lastLog: Int
+        /// The snapshot under the new ID, once it's written.
+        var snapshot: SnapshotInfo?
+        /// When it began.
+        var since: Date?
     }
 
     struct Rebuild: Codable, Sendable, Equatable {
@@ -120,7 +162,6 @@ struct SyncState: Codable, Sendable, Equatable {
         var parts: Int
         /// When this device first saw it.
         var at: Date
-        var dropped: [String]
 
         var name: String { "snap/\(device)/\(random)" }
         var index: String { name + "/index" }

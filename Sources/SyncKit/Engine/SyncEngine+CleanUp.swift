@@ -13,22 +13,39 @@ extension SyncEngine {
             other != device && now.timeIntervalSince(state.seen[other]?.body.at ?? ring.devices.first { $0.id == other }?.addedAt ?? now) > Self.quietAfter
         })
         if state.writing != nil { try await finishSnapshot(session, &report) }
+        try await checkSnapshot(session, &report)
 
         // An edit made meanwhile waits for the next sync, and so does this.
         if try main.unsentIDs().isEmpty {
             try main.change { state in try main.noteWhatDied(state.applied) }
-            try eraseSettled(session)
+            if !state.isDisputed { try eraseSettled(session) }
         }
-        try await collectBlobs(session)
+        if !state.isDisputed { try await collectBlobs(session) }
+        try await sendMissingBlobs(session)
 
         let logs = try await session.objects.list("log/").compactMap(Self.parseLog)
-        if try main.unsentIDs().isEmpty, try needsSnapshot(logs, session) {
+        if state.heldFor.isEmpty, try main.unsentIDs().isEmpty, try needsSnapshot(logs, session) {
             if try await writeSnapshot() {
                 try await upload(&report)
                 try await finishSnapshot(session, &report)
             }
         }
-        try await deleteOldObjects(logs, session)
+        if !state.isDisputed { try await deleteOldObjects(logs, session) }
+    }
+
+    /// Reads this device's snapshot back once a week, if it's the newest, and
+    /// writes another when it was damaged. The logs it covers are gone.
+    private func checkSnapshot(_ session: Session, _ report: inout SyncReport) async throws {
+        guard state.writing == nil, let newest = state.newestSnapshot, newest.device == device,
+              now.timeIntervalSince(max(state.snapshotCheckedAt ?? .distantPast, newest.at)) > Self.snapshotCheckedEvery else { return }
+        do {
+            _ = try await open(SnapshotIndex.self, newest.index, by: device, session)
+            for number in stride(from: 1, through: newest.parts, by: 1) { _ = try await open(SnapshotPart.self, newest.part(number), by: device, session) }
+        } catch is SyncError {
+            report.rejected.insert(newest.index)
+            try main.change { $0.mustWriteSnapshot = true }
+        } catch is ObjectStoreError { return } // Another time.
+        try main.change { $0.snapshotCheckedAt = now }
     }
 
     /// Whether every device knows what this one knew when it had read as far
@@ -41,15 +58,20 @@ extension SyncEngine {
             // device that still has edits of a removed one to pass on.
             guard let marker = state.seen[other.id]?.body, marker.keyring == session.ring.id,
                   state.applied[other.id] ?? 0 >= marker.applied[other.id] ?? 0 else { return false }
-            return noted.allSatisfy { marker.applied[$0.key] ?? 0 >= min($0.value, lastLogs[$0.key] ?? $0.value) }
+            // What a device wrote that was never added after all, because its
+            // addition lost, doesn't count.
+            return noted.allSatisfy { writer, number in
+                (!session.ring.isCurrent(writer) && lastLogs[writer] == nil) || marker.applied[writer] ?? 0 >= min(number, lastLogs[writer] ?? number)
+            }
         }
     }
 
     private func eraseSettled(_ session: Session) throws {
-        for id in try main.deadIDs() where id.isRandom {
-            guard let noted = try main.noted(id), isSettled(noted, session) else { continue }
-            try main.change { _ in try main.erase(id) }
+        let settled = try main.deadIDs().filter { id in
+            guard id.isRandom, let noted = try main.noted(id) else { return false }
+            return isSettled(noted, session)
         }
+        if !settled.isEmpty { try main.change { _ in for id in settled { try main.erase(id) } } }
     }
 
     private func needsSnapshot(_ logs: [LogName], _ session: Session) throws -> Bool {
@@ -58,12 +80,29 @@ extension SyncEngine {
         if state.mustWriteSnapshot { return true }
         // What a removed device wrote counts only through a snapshot.
         if session.ring.removed.contains(where: { newest.covers[$0.id] ?? 0 < $0.lastLog && state.applied[$0.id] ?? 0 >= $0.lastLog }) { return true }
+        // A device can't get past a log that this one has read. Whoever wrote
+        // it answers at once, and the others after a day.
+        for (reader, record) in state.seen where session.ring.isCurrent(reader) {
+            for (writer, number) in record.body.missing ?? [:] where session.ring.isCurrent(writer) && state.applied[writer] ?? 0 >= number {
+                let mayWait = writer != device && now.timeIntervalSince(record.body.at) < Self.patience
+                // One that was there before didn't help.
+                if !mayWait, !state.snapshots.contains(where: { $0.covers[writer] ?? 0 >= number && $0.at > record.body.at }) { return true }
+            }
+        }
         let listed = Dictionary(grouping: logs, by: \.device).mapValues { Set($0.map(\.number)) }
         // Logs after the newest snapshot are gone, because one that covered
         // them no longer counts.
         for device in session.ring.devices.map(\.id) {
             let covered = newest.covers[device] ?? 0
             if state.applied[device] ?? 0 > covered, listed[device]?.contains(covered + 1) != true { return true }
+        }
+        // Any other may just not show yet.
+        let hasGap = session.ring.devices.map(\.id).contains { device in
+            let numbers = listed[device] ?? []
+            return stride(from: (newest.covers[device] ?? 0) + 1, through: state.applied[device] ?? 0, by: 1).contains { !numbers.contains($0) }
+        }
+        if hasGap, let since = state.gapSince { if now.timeIntervalSince(since) > Self.patience { return true } } else if hasGap != (state.gapSince != nil) {
+            try main.change { $0.gapSince = hasGap ? now : nil }
         }
         let uncovered = session.ring.devices.reduce(0) { $0 + max(0, (state.applied[$1.id] ?? 0) - (newest.covers[$1.id] ?? 0)) }
         // A big snapshot is worth more logs.
@@ -75,7 +114,8 @@ extension SyncEngine {
 
     private func deleteOldObjects(_ logs: [LogName], _ session: Session) async throws {
         let ring = session.ring, others = ring.devices.map(\.id).filter { $0 != device }, removed = session.lastLogs
-        guard let newest = state.newestSnapshot else { return }
+        // Not this device's own that isn't safe in the store yet.
+        guard let newest = state.snapshots.filter({ $0.name != state.writing?.name }).min(by: SyncState.SnapshotInfo.isNewer) else { return }
         let covers = newest.covers
         let isOld = now.timeIntervalSince(state.keyringSince ?? now) > Self.leftoverAge
         let twice = Set(Dictionary(grouping: logs) { "\($0.device)/\($0.number)" }.filter { $1.count > 1 }.keys)

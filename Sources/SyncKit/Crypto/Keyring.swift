@@ -47,8 +47,12 @@ struct Keyring: Sendable {
         var vaultKeys: [SealedVaultKey]
         /// Older vault keys, sealed with the current one.
         var earlier: [EarlierKey]
-        /// Device names, sealed because the store has no need for them.
+        /// Names of devices, also of those removed, sealed because the store
+        /// has no need for them.
         var details: Data
+        /// Versions on another side where the recovery code was changed, which
+        /// the person gave up when they made this change ("Forks").
+        var settles: [Data]?
     }
 
     struct Signed: Codable, Sendable {
@@ -74,6 +78,10 @@ struct Keyring: Sendable {
     let checked: Checked
     let sealer: Sealer
     let details: [String: Details]
+    /// Keys of versions that weren't followed, by key ID, with the devices
+    /// that those versions removed. A later version passes such a key on only
+    /// when it lists none of them.
+    var withheld: [Data: Set<String>] = [:]
 
     var payload: Payload { checked.payload }
     var object: Data { checked.object }
@@ -89,15 +97,17 @@ struct Keyring: Sendable {
     static func id(_ payload: Data) -> Data { Data(SHA256.hash(data: payload)) }
     private static let hpkeInfo = SyncFormat.label("vault-key")
     static func message(_ payload: Data) -> Data { SyncFormat.label("keyring\0") + payload }
+    /// What a recovery key signs to prove a version, so that nobody can make
+    /// a proof out of an ordinary signature by the same key.
+    static func proofMessage(_ payload: Data) -> Data { SyncFormat.label("recovery-proof\0") + payload }
     private static func context(_ vault: String, _ recipient: String, _ keyID: Data) -> Data {
         Data("\(vault)|\(recipient)|\(keyID.hex)".utf8)
     }
 
-
     /// `keys/<version>/<ID>` read back as its parts; `nil` for other names.
     static func parse(_ name: String) -> (version: Int, id: String)? {
         let parts = name.split(separator: "/", omittingEmptySubsequences: false)
-        guard parts.count == 3, parts[0] == "keys", let version = Int(parts[1]), version > 0, parts[2].count == 64,
+        guard parts.count == 3, parts[0] == "keys", let version = SyncEngine.number(String(parts[1])), parts[2].count == 64,
               parts[2].allSatisfy({ $0.isHexDigit && !$0.isUppercase }) else { return nil }
         return (version, String(parts[2]))
     }
@@ -127,45 +137,54 @@ struct Keyring: Sendable {
     }
 
     /// The child of this version, signed by `signer`. With `newKey`, the
-    /// child uses that vault key and seals the others under it, with
-    /// `earlierKeys` too: those of a version of this device's that lost.
-    func child(signer: String, keys: PrivateKeys, now: Date, newKey: SymmetricKey? = nil, earlierKeys: [SymmetricKey] = [],
-               proof: PrivateKeys? = nil, _ change: (inout Payload, inout [String: Details]) -> Void) throws -> Keyring {
+    /// child uses that vault key. It gives its devices every other key that
+    /// this one can read with, those of versions that lost included.
+    func child(signer: String, keys: PrivateKeys, now: Date, newKey: SymmetricKey? = nil,
+               proof: PrivateKeys? = nil, mayBeInvalid: Bool = false, _ change: (inout Payload, inout [String: Details]) -> Void) throws -> Keyring {
         var payload = payload, details = details, sealer = sealer
-        for key in earlierKeys { sealer.add(key) }
         payload.version += 1
         payload.parent = id
         payload.signer = signer
         payload.createdAt = now
+        payload.settles = nil
         change(&payload, &details)
         if let newKey {
             sealer.add(newKey)
             sealer.current = Sealer.keyID(newKey, vault: vault)
             payload.keyID = sealer.current
-            payload.vaultKeys = []
         }
-        return try Self.make(payload, sealer: sealer, details: details, keys: keys, proof: proof)
+        let devices = Set(payload.devices.map(\.id))
+        var next = try Self.make(payload, sealer: sealer, details: details, keys: keys, proof: proof,
+                                 withholding: Set(withheld.filter { !$0.value.isDisjoint(with: devices) }.keys))
+        next.withheld = withheld
+        guard mayBeInvalid || Self.isValidChild(next.checked, of: checked) else { throw SyncError.damaged(next.name) }
+        return next
     }
 
     private static func make(_ base: Payload, sealer: Sealer, details: [String: Details], keys: PrivateKeys,
-                             proof: PrivateKeys?) throws -> Keyring {
+                             proof: PrivateKeys?, withholding: Set<Data> = []) throws -> Keyring {
         var payload = base
         let vaultKey = try sealer.currentKey
         let recipients = payload.devices.map { ($0.id, $0.keys) } + [(recoveryID, payload.recovery)]
-        // A recipient keeps its sealed key. A change that replaces a device's
-        // keys drops its entry, and a new vault key drops them all.
-        let kept = payload.vaultKeys.filter { entry in recipients.contains { $0.0 == entry.recipient } }
-        payload.vaultKeys = try kept + recipients.filter { recipient in !kept.contains { $0.recipient == recipient.0 } }.map { id, publicKeys in
-            SealedVaultKey(recipient: id, key: try SealedKey.seal(
-                vaultKey, to: publicKeys, info: hpkeInfo, authenticating: context(payload.vault, id, payload.keyID)))
+        // Sealed again each time: a stolen device may have written an entry
+        // that doesn't open, and only its recipient can tell.
+        payload.vaultKeys = try recipients.map { id, publicKeys in
+            let context = context(payload.vault, id, payload.keyID)
+            do {
+                return SealedVaultKey(recipient: id, key: try SealedKey.seal(vaultKey, to: publicKeys, info: hpkeInfo, authenticating: context))
+            } catch where id != recoveryID {
+                // A device in the vault may add one with a key that nobody
+                // can seal to. That must not stop every later change.
+                return SealedVaultKey(recipient: id, key: SealedKey(encapsulated: Data(), ciphertext: Data()))
+            }
         }
-        payload.earlier = try sealer.keys.filter { $0.key != sealer.current }.sorted { $0.key.hex < $1.key.hex }.map {
+        payload.earlier = try sealer.keys.filter { $0.key != sealer.current && !withholding.contains($0.key) }.sorted { $0.key.hex < $1.key.hex }.map {
             EarlierKey(keyID: $0.key, key: try sealer.seal($0.value.withUnsafeBytes { Data($0) }, name: "earlier/\($0.key.hex)", padded: false))
         }
         payload.details = try sealer.seal(Wire.encode(details), name: "details/\(payload.version)")
         let bytes = try Wire.encode(payload)
         let signed = Signed(payload: bytes, signatures: try keys.sign(message(bytes)),
-                            recoveryProof: try proof?.sign(message(bytes)))
+                            recoveryProof: try proof?.sign(proofMessage(bytes)))
         let object = try Wire.encode(signed)
         return Keyring(checked: Checked(payload: payload, signed: signed, object: object), sealer: sealer, details: details)
     }
@@ -174,6 +193,7 @@ struct Keyring: Sendable {
 
     static func decode(_ object: Data) throws -> Checked {
         do {
+            guard object.count <= 16_000_000 else { throw SyncError.damaged("keys") }
             let signed = try Wire.decode(Signed.self, from: object)
             let payload = try Wire.decode(Payload.self, from: signed.payload)
             guard Wire.isCount(payload.version), payload.removed.allSatisfy({ Wire.isCount($0.lastLog) }) else { throw SyncError.damaged("keys") }
@@ -189,7 +209,7 @@ struct Keyring: Sendable {
               payload.devices.count == 1, let device = payload.devices.first, device.id == payload.signer,
               isDeviceID(device.id), isSealedToAll(payload), let proof = child.signed.recoveryProof else { return false }
         let message = message(child.signed.payload)
-        return device.keys.verify(child.signed.signatures, over: message) && payload.recovery.verify(proof, over: message)
+        return device.keys.verify(child.signed.signatures, over: message) && payload.recovery.verify(proof, over: proofMessage(child.signed.payload))
     }
 
     /// Whether `child` is a valid child of `parent` (docs/FORMAT.md, "Checking
@@ -214,9 +234,17 @@ struct Keyring: Sendable {
         let changesRecovery = c.recovery != p.recovery
         if !newlyRemoved.isEmpty || changesRecovery, c.keyID == p.keyID { return false }
         if changesRecovery {
-            guard c.signer == recoveryID, let proof = child.signed.recoveryProof, c.recovery.verify(proof, over: message(child.signed.payload)) else { return false }
+            guard c.signer == recoveryID, let proof = child.signed.recoveryProof, c.recovery.verify(proof, over: proofMessage(child.signed.payload)) else { return false }
         }
         return true
+    }
+
+    /// Whether the signer that a version names signed it, valid or not.
+    static func isSigned(_ child: Checked, onTopOf parent: Checked) -> Bool {
+        let c = child.payload, p = parent.payload, message = message(child.signed.payload)
+        let signer = c.signer == recoveryID ? p.recovery : p.devices.first { $0.id == c.signer }?.keys
+        guard signer?.verify(child.signed.signatures, over: message) == true else { return false }
+        return c.recovery == p.recovery || child.signed.recoveryProof.map { c.recovery.verify($0, over: proofMessage(child.signed.payload)) } == true
     }
 
     /// Whether each device and the recovery key has the vault key once.
@@ -250,17 +278,18 @@ struct Keyring: Sendable {
         return Keyring(checked: checked, sealer: sealer, details: details)
     }
 
-    /// Whether every device that opens this version gets `key`.
-    func holds(_ key: SymmetricKey) -> Bool {
-        let id = Sealer.keyID(key, vault: vault)
-        return payload.keyID == id || payload.earlier.contains { $0.keyID == id }
-    }
+    /// Whether every device that opens this version gets that vault key.
+    func holds(_ keyID: Data) -> Bool { payload.keyID == keyID || payload.earlier.contains { $0.keyID == keyID } }
 
     /// The same version with more keys for reading: those of versions that
     /// lost.
     func adding(readKeys: [Data: SymmetricKey]) -> Keyring {
         var sealer = sealer
         for (id, key) in readKeys where sealer.keys[id] == nil { sealer.keys[id] = key }
-        return Keyring(checked: checked, sealer: sealer, details: details)
+        return Keyring(checked: checked, sealer: sealer, details: details, withheld: withheld)
     }
+
+    /// Another version, for whoever has the keys of this one but can't open
+    /// that.
+    func goingOn(from version: Checked) -> Keyring { Keyring(checked: version, sealer: sealer, details: details) }
 }

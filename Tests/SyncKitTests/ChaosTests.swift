@@ -64,7 +64,7 @@ import Testing
                         sent.formUnion(written)
                         member.unsent.subtract(written)
                     }
-                } catch SyncError.wentBackwards, SyncError.removed, SyncError.notSetUp, ObjectStoreError.notFound {}
+                } catch SyncError.removed, SyncError.notSetUp, SyncError.notReady, ObjectStoreError.notFound {}
             }
         }
         func join(_ new: Member, via existing: Member) async throws {
@@ -79,7 +79,7 @@ import Testing
                     do {
                         try await existing.device.engine.approve(request, for: code, offeredAt: offered)
                         approved = true
-                    } catch SyncError.wentBackwards, ObjectStoreError.notFound, SyncError.notSetUp {
+                    } catch ObjectStoreError.notFound, SyncError.notSetUp, SyncError.notReady {
                     } catch SyncError.removed, SyncError.codeExpired {
                         // Whoever it asked was removed meanwhile, or follows
                         // another keyring version now.
@@ -126,7 +126,7 @@ import Testing
                     members.removeAll { $0 === chosen }
                     // What the Mac hadn't read of it may be lost.
                     for value in Array(sent) where try await has(value) != true { sent.remove(value) }
-                } catch SyncError.wentBackwards, SyncError.removed, ObjectStoreError.notFound, SyncError.notSetUp {}
+                } catch SyncError.removed, ObjectStoreError.notFound, SyncError.notSetUp, SyncError.notReady {}
             case 10:
                 chosen.backup = (try await device.backup(), chosen.unsent, chosen.shown)
             case 11:

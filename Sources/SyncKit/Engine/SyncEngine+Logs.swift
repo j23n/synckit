@@ -48,23 +48,28 @@ extension SyncEngine {
                     let next = (replica.state.applied[writer] ?? 0) + 1
                     if let former = session.former, writer == former.id, next > former.lastLog { continue }
                     let candidates = logs.filter { $0.number == next }
-                    if candidates.isEmpty, logs.contains(where: { $0.number > next }) { isBlocked = true }
                     var found: [(log: LogName, body: LogBody)] = [], isUnsure = false
                     for log in candidates {
                         do { found.append((log, try await open(LogBody.self, log.name, by: writer, session))) } catch {
                             guard note(error, log.name, &report) else { throw error }
                             // Junk under the device's name changes nothing, but
                             // this may be its log once the store shows more.
-                            if case ObjectStoreError.notFound = error { (isBlocked, isUnsure) = (true, true) }
-                            if case SyncError.unknownKeyring = error { isUnsure = true }
+                            switch error {
+                            case SyncError.damaged, SyncError.untrusted: break
+                            default: isUnsure = true
+                            }
                         }
                     }
                     // Without its next log, that device's log stops here,
                     // because later ones build on it.
-                    guard !isUnsure, let (log, body) = found.first else { continue }
+                    guard !isUnsure, let (log, body) = found.first else {
+                        if logs.contains(where: { $0.number >= next }) { isBlocked = true }
+                        continue
+                    }
                     guard found.count == 1 else {
                         // That device's database went back. It starts over.
                         report.rejected.insert("log/\(writer)/\(next)")
+                        isBlocked = true
                         continue
                     }
                     // Its writer read a log of this device's that this device
@@ -113,6 +118,24 @@ extension SyncEngine {
         }
     }
 
+    /// Notes the devices whose logs go on past what could be read.
+    func noteWhereStuck(_ session: Session, _ report: inout SyncReport) async throws {
+        var stuck: [String: SyncState.StuckRecord] = [:]
+        for log in try await session.objects.list("log/").compactMap(Self.parseLog) where log.device != device && session.ring.isCurrent(log.device) {
+            let next = (state.applied[log.device] ?? 0) + 1
+            guard log.number >= next else { continue }
+            stuck[log.device] = state.stuck[log.device].flatMap { $0.number == next ? $0 : nil } ?? .init(number: next, since: now)
+        }
+        // A new device may need logs that are gone, from a snapshot that is
+        // damaged.
+        for (writer, number) in state.catchUp ?? [:] where writer != device && session.ring.isCurrent(writer) && stuck[writer] == nil {
+            let next = (state.applied[writer] ?? 0) + 1
+            if number >= next { stuck[writer] = state.stuck[writer].flatMap { $0.number == next ? $0 : nil } ?? .init(number: next, since: now) }
+        }
+        report.behind = Set(stuck.keys)
+        if stuck != state.stuck { try main.change { $0.stuck = stuck } }
+    }
+
     /// Edits that this device has read but that don't count go out again as
     /// its own: those of a removed device past its last log, and those of a
     /// device whose addition lost to another change. A snapshot goes up too:
@@ -131,7 +154,6 @@ extension SyncEngine {
     /// Puts what hasn't gone out in this device's next logs, in parts of
     /// about 1 MB.
     func writeLogs() async throws {
-        editsInLogs = edits
         var remaining = try main.unsentIDs()[...]
         while !remaining.isEmpty {
             try main.change { state in
@@ -166,10 +188,28 @@ extension SyncEngine {
 
     // MARK: Read markers
 
+    /// Writes a read marker when there's something new, and once a week.
+    ///
+    /// Whoever reads that this device has read a log takes it that all it had
+    /// edited before has arrived. So while it holds edits back, or hasn't read
+    /// what the vault has, it says nothing new about that.
     func writeMarker() throws {
-        guard let keyring, state.lastSeen?.applied != state.applied || state.lastSeen?.keyring != keyring.id else { return }
+        guard let keyring else { return }
+        let isBehind = try state.catchUp != nil || (!state.heldFor.isEmpty && !main.unsentIDs().isEmpty)
+        let applied = isBehind ? state.lastSeen?.applied ?? [:] : state.applied
+        let late = state.stuck.filter { now.timeIntervalSince($0.value.since) > Self.patience }.mapValues(\.number), missing = late.isEmpty ? nil : late
+        let lacking = state.lacking.filter { now.timeIntervalSince($0.value) > Self.patience }.keys.sorted(), most = SeenBody.mostMissingBlobs
+        // Others each time, because nobody may have the first ones any more.
+        let start = lacking.count > most ? state.seenNumber * most % lacking.count : 0
+        let missingBlobs = lacking.isEmpty ? nil : Array((lacking[start...] + lacking[..<start]).prefix(most)).sorted()
+        let isDue = now.timeIntervalSince(state.lastSeen?.at ?? now) > Self.markerAge || (lacking.count > most && now.timeIntervalSince(state.lastSeen?.at ?? now) > Self.patience)
+        let isSameBlobs = lacking.count > most ? state.lastSeen?.missingBlobs != nil : state.lastSeen?.missingBlobs == missingBlobs
+        // A new device says only what it lacks.
+        if state.catchUp != nil, missing == nil { return }
+        guard isDue || state.lastSeen?.applied != applied || state.lastSeen?.keyring != keyring.id || state.lastSeen?.missing != missing
+            || !isSameBlobs else { return }
         try main.change { state in
-            let marker = SeenBody(applied: state.applied, keyring: keyring.id, at: now, formats: [SyncFormat.version])
+            let marker = SeenBody(applied: applied, missing: missing, missingBlobs: missingBlobs, keyring: keyring.id, at: now, formats: [SyncFormat.version])
             state.seenNumber += 1
             state.lastSeen = marker
             try main.enqueue("seen/\(state.device)/\(state.seenNumber)", body(marker))
@@ -222,12 +262,11 @@ extension SyncEngine {
             guard session.keys(of: writer) != nil else { continue }
             var info: SyncState.SnapshotInfo
             if let old = known.first(where: { $0.device == writer && $0.random == parts[1] }) { info = old } else {
-                info = .init(device: writer, random: parts[1], read: [:], covers: [:], parts: 0, at: now, dropped: [])
+                info = .init(device: writer, random: parts[1], read: [:], covers: [:], parts: 0, at: now)
                 do {
                     let index = try await open(SnapshotIndex.self, info.index, by: writer, session)
                     info.read = index.covers
                     info.parts = index.parts
-                    info.dropped = index.dropped
                     erased[info.name] = stride(from: 0, to: index.erased.count, by: 16).map { Data(index.erased.dropFirst($0).prefix(16)) }
                 } catch {
                     guard note(error, info.index, &report) else { throw error }
@@ -263,6 +302,11 @@ extension SyncEngine {
         let found = try await indexes(session, known: replica === main ? state.snapshots : [], &report)
         try replica.change { _ in for info in found.snapshots.reversed() { try replica.addErased(found.erased[info.name] ?? [], in: info.name) } }
         next: for info in found.snapshots where info.addsTo(replica.state.applied, except: replica.state.device) {
+            let dropped: [String]
+            do { dropped = try await open(SnapshotIndex.self, info.index, by: info.device, session).dropped } catch {
+                guard note(error, info.index, &report) else { throw error }
+                continue next
+            }
             for number in stride(from: 1, through: info.parts, by: 1) {
                 let part: SnapshotPart
                 do { part = try await open(SnapshotPart.self, info.part(number), by: info.device, session) } catch {
@@ -283,7 +327,7 @@ extension SyncEngine {
             }
             try replica.change { state in
                 for (writer, number) in info.read where writer != state.device { state.applied[writer] = max(number, state.applied[writer] ?? 0) }
-                for blob in info.dropped where BlobReference(blob) != nil { try replica.drop(blob) }
+                for blob in dropped where BlobReference(blob) != nil { try replica.drop(blob) }
             }
         }
     }
@@ -312,7 +356,7 @@ extension SyncEngine {
     /// last. `nil` when it has an edit that hasn't gone into a log.
     func makeSnapshot(of replica: Replica, by device: String, put: (String, Data) async throws -> Void) async throws -> SyncState.SnapshotInfo? {
         var info = SyncState.SnapshotInfo(device: device, random: UUID().uuidString.lowercased(), read: replica.state.applied,
-                                          covers: replica.state.applied, parts: 0, at: now, dropped: try replica.droppedBlobs().map(\.blob))
+                                          covers: replica.state.applied, parts: 0, at: now)
         var entities: [SnapshotEntity] = [], size = 0
         for id in try replica.allIDs() {
             guard let entity = try replica.entity(id) else { continue }
@@ -331,8 +375,9 @@ extension SyncEngine {
             info.parts += 1
             try await put(info.part(info.parts), body(SnapshotPart(entities: entities)))
         }
+        let dropped = try replica.droppedBlobs().map(\.blob)
         let erased = try replica.erasedNames().reduce(into: Data()) { $0 += $1 }
-        try await put(info.index, body(SnapshotIndex(covers: info.read, at: now, parts: info.parts, dropped: info.dropped, erased: erased)))
+        try await put(info.index, body(SnapshotIndex(covers: info.read, at: now, parts: info.parts, dropped: dropped, erased: erased)))
         return info
     }
 
@@ -344,6 +389,8 @@ extension SyncEngine {
             let index = try await open(SnapshotIndex.self, written.index, by: device, session)
             guard index.covers == written.read, index.parts == written.parts else { throw SyncError.damaged(written.index) }
             for number in stride(from: 1, through: written.parts, by: 1) { _ = try await open(SnapshotPart.self, written.part(number), by: device, session) }
+            // Only the copy on this device was read, if it isn't up yet.
+            guard try await isStored(written, session.objects) else { return }
         } catch {
             var isMissing = false
             if case ObjectStoreError.notFound = error { isMissing = true }
@@ -367,6 +414,7 @@ extension SyncEngine {
             state.writing = nil
             state.mustWriteSnapshot = false
         }
+        guard !state.isDisputed else { return }
         // Of two that cover the same, only one device deletes the other's.
         for old in state.snapshots where SyncState.SnapshotInfo.isNewer(written, old) && !old.addsTo(written.covers, except: "") {
             // It lists an erased name that the new one doesn't.

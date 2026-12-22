@@ -1,5 +1,8 @@
 import Crypto
 import Foundation
+#if canImport(Security)
+import Security
+#endif
 
 /// Holds this device's secrets: its keys in the vault, and the key to its own
 /// copy. In the app that is the Keychain, set so that nothing leaves the device
@@ -14,6 +17,8 @@ public protocol SecretStore: Sendable {
 /// Two signatures over the same bytes. Both must hold, so a forger would have
 /// to break ML-DSA and P-256.
 struct Signatures: Codable, Sendable, Equatable {
+    static let mldsaSize = 3309, p256Size = 64
+
     var mldsa: Data
     var p256: Data
 }
@@ -65,8 +70,11 @@ struct PrivateKeys: Sendable {
     static func generate(enclave: Bool = true) throws -> PrivateKeys {
         let agreement = try XWingMLKEM768X25519.PrivateKey()
         #if canImport(CryptoKit)
-        if enclave, SecureEnclave.isAvailable, let mldsa = try? SecureEnclave.MLDSA65.PrivateKey(),
-           let p256 = try? SecureEnclave.P256.Signing.PrivateKey() {
+        // Sync also runs in the background, while the device is locked.
+        if enclave, SecureEnclave.isAvailable,
+           let access = SecAccessControlCreateWithFlags(nil, kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly, .privateKeyUsage, nil),
+           let mldsa = try? SecureEnclave.MLDSA65.PrivateKey(accessControl: access),
+           let p256 = try? SecureEnclave.P256.Signing.PrivateKey(accessControl: access) {
             return try PrivateKeys(Stored(
                 agreementSeed: agreement.seedRepresentation, mldsa: .enclave(mldsa.dataRepresentation),
                 p256: .enclave(p256.dataRepresentation)))

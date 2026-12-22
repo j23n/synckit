@@ -11,6 +11,11 @@ public struct SyncDevice: Identifiable, Sendable, Equatable {
     /// When it last said how far it had read; for this device, when it last
     /// synced.
     public let lastSynced: Date?
+
+    init(_ entry: Keyring.Device, _ details: Keyring.Details?, isThisDevice: Bool, lastSynced: Date? = nil) {
+        (id, name, kind, addedAt) = (entry.id, details?.name ?? "", details?.kind ?? "", entry.addedAt)
+        (self.isThisDevice, self.lastSynced) = (isThisDevice, lastSynced)
+    }
 }
 
 /// A new device's request, already proven to come from whoever has the code.
@@ -57,6 +62,13 @@ public struct SyncReport: Sendable, Equatable {
     /// and stop that device's log. One that stays here is worth telling the
     /// person about: something in the store is damaged or missing.
     public var rejected: Set<String> = []
+    /// Objects that the store lists but couldn't hand over. They hold up only
+    /// what the same device wrote after them, and are tried again.
+    public var unavailable: Set<String> = []
+    /// Devices that wrote more than this one can read yet. Normal for a
+    /// moment. After a day this device asks the others for what it misses, so
+    /// one that stays here for days is worth telling the person about.
+    public var behind: Set<String> = []
     /// The store holds objects written under a keyring version it doesn't
     /// show. This device sends nothing until it does. Normal for a moment
     /// after another device was added or removed.
@@ -65,6 +77,9 @@ public struct SyncReport: Sendable, Equatable {
     /// something may be wrong with it: removing it ends the wait.
     public internal(set) var waitingFor: Set<String> = []
     var isWaiting = false
+    /// Whether another device wrote something that only a newer version of the
+    /// app can read. Ask the person to update it. Nothing is lost meanwhile.
+    public internal(set) var needsNewerApp = false
     /// The last of the changes in this report.
     var lastChange = 0
     /// The keyring doesn't have this device: another change made at the same
@@ -72,12 +87,22 @@ public struct SyncReport: Sendable, Equatable {
     /// again when it syncs. If that one was removed or lost, only adding this
     /// device again helps.
     public var isLeftOut = false
-    /// Someone this device saw removed wrote another keyring that could win,
-    /// or two devices removed each other. This device stays with the one it
-    /// follows and goes on, but others may follow the other one. Show the list
-    /// of devices. ``SyncEngine/recover(with:keeping:keepingEdits:acceptingLosses:)``
-    /// on this device settles it.
+    /// Two devices removed each other. This device stays with the list of
+    /// devices it follows and goes on, but others may follow the other one.
+    /// Show the list. ``SyncEngine/recover(with:keeping:keepingEdits:side:acceptingLosses:)``
+    /// on a device that the person still has settles it. Also when the recovery
+    /// code was changed on two devices at once: then add the devices with the
+    /// one code again from a device with the other, remove their old IDs, and
+    /// call ``SyncEngine/giveUpOtherSides()``. Until it's settled, nothing is
+    /// deleted from the store.
     public var isKeyringDisputed = false
+    /// Devices that someone removed and that are in the vault all the same:
+    /// the one that removed them was itself removed, devices removed each
+    /// other, or a change of the recovery code crossed it. This device sends
+    /// no edits meanwhile, because they could read them. Ask the person about
+    /// each, then call ``SyncEngine/remove(_:)`` or ``SyncEngine/trust(_:)``.
+    /// Other devices may ask as well.
+    public var heldFor: Set<String> = []
     /// Another device changed the recovery code: one saved here is void.
     public var recoveryCodeChanged = false
     /// Devices whose newest read marker is more than 14 days old. They hold
@@ -88,6 +113,18 @@ public struct SyncReport: Sendable, Equatable {
     public var otherVault: OtherVault?
 
     public init() {}
+}
+
+/// One side of a vault whose devices removed each other.
+public struct KeyringSide: Identifiable, Sendable, Equatable {
+    public let id: String
+    /// When its list of devices last changed.
+    public let changedAt: Date
+    public let devices: [SyncDevice]
+    /// The devices that every side has. Only these can be kept when there are
+    /// several sides: a stolen device may have added others to its own, with
+    /// any name.
+    public let onEverySide: Set<String>
 }
 
 /// Another vault for the same app, found soon after this device set one up.

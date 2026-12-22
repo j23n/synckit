@@ -20,8 +20,8 @@ private struct Thief {
 
     func write(_ name: String, _ body: some Encodable, namingKeyring named: Data? = nil) async throws {
         let body = try Wire.compress(Wire.encode(body)), named = named ?? ring.id
-        let envelope = Envelope(signer: id, keyring: named, signatures: try keys.sign(Envelope.message(name: name, keyring: named, body: body)), body: body)
-        try await store.create(name, ring.sealer.seal(Wire.encode(envelope), name: name))
+        let sealed = try ring.sealer.seal(Wire.encode(Envelope(keyring: named, body: body)), name: name)
+        try await store.create(name, SignedObject.sign(sealed, name: name, vault: ring.vault, keys: keys))
     }
 
     /// The version of the vault this thief's device could open.
@@ -67,7 +67,7 @@ private struct Thief {
         try await thief.store.create(forged.name, forged.object)
         if withHelper {
             forged = try forged.child(signer: helper, keys: helperKeys, now: Date(), newKey: SymmetricKey(size: .bits256)) { payload, details in
-                SyncEngine.remove(thief.id, 0, &payload, &details)
+                SyncEngine.remove(thief.id, 0, &payload)
             }
             try await thief.store.create(forged.name, forged.object)
         }
@@ -87,11 +87,18 @@ private struct Thief {
         try await vault.pair(pad, via: phone)
         try await expectSame([phone, pad])
         #expect(try await pad.value("person:ada", "secret") == "After the removal")
-        // The code settles it for good.
-        try await phone.engine.recover(with: vault.code, keeping: [await pad.id], keepingEdits: false)
+        // The code settles it for good. Where the sides look alike, it keeps
+        // only devices that both have.
+        let padID = await pad.id
+        if withHelper {
+            await #expect(throws: SyncError.notOnEverySide(padID)) { try await phone.engine.recover(with: vault.code, keeping: [padID], keepingEdits: false) }
+        }
+        try await phone.engine.recover(with: vault.code, keeping: withHelper ? [] : [padID], keepingEdits: false)
         #expect(try await phone.sync().isKeyringDisputed == false)
-        try await vault.settle([pad, phone])
-        try await expectSame([phone, pad])
+        let other = withHelper ? try vault.device("iPad again") : pad
+        if withHelper { try await vault.pair(other, via: phone) }
+        try await vault.settle([other, phone])
+        try await expectSame([phone, other])
     }
 
     /// Prepared with a version of its own before it's removed.
@@ -210,7 +217,15 @@ private struct Thief {
             await #expect(throws: SyncError.needsNewerApp) { try await mac.sync() }
             await #expect(throws: SyncError.needsNewerApp) { try await fresh.engine.recover(with: vault.code, keepingEdits: false) }
         }
-        try await fresh.engine.recover(with: vault.code, keepingEdits: false, acceptingLosses: trick == .newerFormat)
+        // It might be the Mac's, damaged.
+        var side: String?
+        if trick == .someoneElsesSignature {
+            await #expect(throws: SyncError.keyringIncomplete) { try await fresh.engine.recover(with: vault.code, keepingEdits: false) }
+            let sides = try await fresh.engine.keyringSides(with: vault.code)
+            #expect(sides.count == 1)
+            side = sides.first?.id
+        }
+        try await fresh.engine.recover(with: vault.code, keepingEdits: false, side: side, acceptingLosses: trick == .newerFormat)
         #expect(try await fresh.value("person:ada", "name") == "Ada")
         #expect(await fresh.engine.devices().count == 1)
         await #expect(throws: SyncError.removed) { try await mac.sync() }
@@ -324,21 +339,19 @@ private struct Thief {
         try await expectSame(devices)
     }
 
-    /// Something that names a key this device doesn't know may be its own from
-    /// before its database went back. It waits, but doesn't start over.
-    @Test func whatCantBeOpenedYetStartsNothing() async throws {
+    /// Under this device's next name, sealed with a key it doesn't know. If
+    /// it signed that, its database went back, and otherwise it's junk.
+    @Test(arguments: [false, true]) func whatNamesAnUnknownKeyCountsOnlyWhenSigned(isSigned: Bool) async throws {
         let vault = TestVault()
-        let devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], id = await mac.id
+        let devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], id = await mac.id, keys = try #require(await mac.engine.keys)
         let root = try #require(await mac.engine.state.vault), last = try #require(await mac.engine.state.applied[id])
         let random = UUID().uuidString.lowercased(), stranger = Sealer(vault: root, current: .init(size: .bits256))
-        let name = "log/\(id)/\(last + 1)/\(random)", stored = "log/\(root)/\(id)/\(last + 1)/\(random)"
-        vault.store.all[stored] = try stranger.seal(Data("junk".utf8), name: name)
+        let name = "log/\(id)/\(last + 1)/\(random)", sealed = try stranger.seal(Data("junk".utf8), name: name)
+        vault.store.all["log/\(root)/\(id)/\(last + 1)/\(random)"] = isSigned ? try SignedObject.sign(sealed, name: name, vault: root, keys: keys) : sealed
         try await mac.set("person:ada", "a", "1")
-        #expect(try await mac.sync().isWaitingForKeyring)
-        #expect(await mac.id == id)
-        vault.store.all[stored] = nil
         try await vault.settle(devices)
-        #expect(await mac.id == id)
+        #expect((await mac.id != id) == isSigned)
+        #expect(try await devices[1].value("person:ada", "a") == "1")
         try await expectSame(devices)
     }
 }

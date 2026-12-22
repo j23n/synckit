@@ -38,6 +38,21 @@ public actor SyncEngine {
     /// only they refer to, stay in the store: it may have taken a new ID and
     /// still be looking for them.
     static let leftoverAge: TimeInterval = 30 * 86400
+    /// How long the store may take to show something before this device stops
+    /// waiting for it.
+    static let patience: TimeInterval = 86400
+    /// How long the store may not show a keyring version before this device
+    /// puts it back, and how often it reads them all to see if they're whole.
+    static let putBackAfter: TimeInterval = 3600
+    static let keyringCheckedEvery: TimeInterval = 7 * 86400
+    /// How often a device reads its own snapshot back.
+    static let snapshotCheckedEvery: TimeInterval = 7 * 86400
+    /// After this, a device writes a read marker though nothing is new, so
+    /// that it doesn't count as quiet.
+    static let markerAge: TimeInterval = 7 * 86400
+    /// How long a device that starts over waits for what the store may have
+    /// lost.
+    static let startsOverAfter: TimeInterval = 7 * 86400
     /// After this long without a read marker, a device shows as quiet.
     static let quietAfter: TimeInterval = 14 * 86400
 
@@ -54,10 +69,13 @@ public actor SyncEngine {
     /// The actor of the edits made since the app started. Never one from
     /// before, because the database may be a backup's: a change's actor and
     /// number name it, so no two different changes may share them.
-    var actor = ActorId()
+    var actor: ActorId
     /// This device's keys, or those of the ID it's joining with.
     var keys: PrivateKeys?
     var keyring: Keyring?
+    /// The versions that changed the recovery code on other sides, while that
+    /// isn't settled.
+    var rivals: [Data] = []
     /// Keyring versions already decoded, by stored name. A version's name is
     /// the hash of its payload, so it never changes.
     var keyringCache: [String: Keyring.Checked] = [:]
@@ -67,8 +85,13 @@ public actor SyncEngine {
     var joinedWith: PairingCode?
     /// The offering device's side of pairing, by place.
     var offers: [String: Offering] = [:]
+    /// The places of codes that count no more, whatever the store still has.
+    var voidPlaces: Set<String> = []
 
-    private var running: Task<SyncReport, any Error>?
+    /// The sync that hasn't begun yet, which every call joins.
+    private var upcoming: UUID?
+    /// The syncs that someone waits for.
+    private var runs: [UUID: Run] = [:]
     private var isBusy = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
 
@@ -77,10 +100,12 @@ public actor SyncEngine {
     var downloads: [BlobReference: Download] = [:]
     /// The files that are being attached and that no entity refers to yet.
     var attaching: Set<String> = []
-    /// How many edits were made since the app started, and how many of them
-    /// the last logs written have.
-    var edits = 0
-    var editsInLogs = 0
+
+    private struct Run {
+        var task: Task<SyncReport, any Error>
+        var waiting = 0
+        var cancelled = 0
+    }
 
     struct Download {
         var id = UUID()
@@ -99,6 +124,9 @@ public actor SyncEngine {
         var offer: Data?
         var hasSentRequest = false
         var isConfirmed = false
+        /// The commitment's bytes, and whether they're in the store.
+        var commit: Data
+        var hasSentCommit = false
     }
 
     struct Offering: Sendable {
@@ -106,8 +134,27 @@ public actor SyncEngine {
         var offer: Data
         /// The ID of the keyring version it names.
         var keyring: Data
+        var isSent = false
         /// The device the person approved.
         var approved: String?
+    }
+
+    /// A new Automerge actor, whose first 16 bytes are the device's ID, so
+    /// that every change says which device made it (``writer(of:)``). The rest
+    /// is random, because two different changes may never have the same actor
+    /// and number.
+    static func newActor(_ device: String) -> ActorId {
+        guard let uuid = UUID(uuidString: device) else { return ActorId() }
+        let random = UUID()
+        return withUnsafeBytes(of: uuid.uuid) { id in withUnsafeBytes(of: random.uuid) { ActorId(data: Data(id) + Data($0)) ?? ActorId() } }
+    }
+
+    /// The ID of the device that made a change, from the change's actor.
+    /// ``device(_:)`` has its name. `nil` for the changes that every device
+    /// makes the same (``SyncApp``).
+    public static func writer(of actor: ActorId) -> String? {
+        guard let bytes = Data(hex: actor.description), bytes.count == 32 else { return nil }
+        return bytes.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)).uuidString.lowercased() }
     }
 
     var state: SyncState { main.state }
@@ -138,6 +185,9 @@ public actor SyncEngine {
         self.clock = clock
         try Self.prepare(folder)
         main = try Replica(url: folder.appendingPathComponent("sync.sqlite")) { try LocalKey.load(from: secrets, isNew: $0) }
+        // Left by a stop while everything was read again.
+        Replica.remove(at: Self.rebuildFile(folder))
+        actor = Self.newActor(main.state.device)
         if let object = main.state.keyring {
             keys = try secrets.read(Self.keyName(main.state.device)).map { try PrivateKeys(serialized: $0) }
             keyring = try Self.open(Keyring.decode(object), for: main.state, secrets)?.adding(readKeys: Self.readKeys(main, secrets))
@@ -154,7 +204,8 @@ public actor SyncEngine {
                 }
             }
         }
-        try Self.sweepBlobs(folder: folder, main, besides: [])
+        try Self.freeWhatIsGone(main, in: folder)
+        Self.sweepBlobs(folder: folder, main, besides: [])
     }
 
     /// Lets go of the folder, so that another engine can open it. Don't use
@@ -199,24 +250,37 @@ public actor SyncEngine {
         return try await body()
     }
 
-    /// Sends and fetches everything new but blobs. A second call while one is
-    /// running waits for that one, and starts again only if that one was too
-    /// early for the latest edit.
+    /// Sends and fetches everything new but blobs. Calls made while one is
+    /// running share the next one, because the running one may be past what
+    /// they're about. It stops, between two steps, once everyone who waits for
+    /// it is cancelled.
     @discardableResult
     public func sync() async throws -> SyncReport {
-        if let running {
-            let edits = edits, report = try await running.value
-            guard edits > editsInLogs, phase == .on, !report.isWaitingForKeyring else { return report }
-            // Someone else waiting may have started it already.
-            if let running = self.running { return try await running.value }
+        let id = upcoming ?? UUID()
+        upcoming = id
+        let task = runs[id]?.task ?? Task {
+            try await exclusively {
+                if upcoming == id { upcoming = nil }
+                return try await run()
+            }
         }
-        let task = Task {
-            // Here, so that it's gone before anyone who waits goes on.
-            defer { running = nil }
-            return try await exclusively { try await run() }
-        }
-        running = task
-        return try await task.value
+        runs[id, default: Run(task: task)].waiting += 1
+        defer { leave(id) }
+        return try await withTaskCancellationHandler { try await task.value } onCancel: { Task { await cancel(id) } }
+    }
+
+    /// Someone who waited for a sync was cancelled.
+    private func cancel(_ id: UUID) {
+        runs[id]?.cancelled += 1
+        guard let run = runs[id], run.cancelled >= run.waiting else { return }
+        run.task.cancel()
+        // Whoever comes next starts another.
+        if upcoming == id { upcoming = nil }
+    }
+
+    private func leave(_ id: UUID) {
+        if upcoming == id { upcoming = nil }
+        runs[id] = nil
     }
 
     /// One sync (docs/FORMAT.md, "Syncing"). When it finds something else
@@ -234,6 +298,7 @@ public actor SyncEngine {
     }
 
     private func runOnce() async throws -> SyncReport {
+        try Task.checkCancellation()
         guard !state.removed else { throw SyncError.removed }
         guard state.keyring != nil else { throw SyncError.notSetUp }
         var report = SyncReport()
@@ -257,17 +322,24 @@ public actor SyncEngine {
             return report
         }
         try await readLogs(session, into: main, &report)
+        try await noteWhereStuck(session, &report)
         try sendSurplus(session)
         try await readLostLogs(session, &report)
         if let catchUp = state.catchUp, session.reaches(state.applied, catchUp) {
             try main.change { $0.catchUp = nil }
         }
-        guard !report.isWaitingForKeyring, state.catchUp == nil else { return report }
+        guard !report.isWaitingForKeyring, state.catchUp == nil else {
+            // What it needs may be damaged in the store. The others have it.
+            if state.catchUp != nil, state.rebuild == nil {
+                try writeMarker()
+                try await upload(&report)
+            }
+            return report
+        }
         try acknowledge()
-        try await writeLogs()
+        if state.heldFor.isEmpty { try await writeLogs() }
         try writeMarker()
         try await upload(&report)
-        guard !report.isWaitingForKeyring else { return report }
         try await cleanUp(&report)
         try await lookForOtherVaults(&report)
         try main.change { $0.lastSynced = now }
@@ -283,6 +355,8 @@ public actor SyncEngine {
         var objects: any ObjectStore
         /// The IDs of the keyring versions an object may name.
         var versions: Set<String>
+        /// Those of them whose format this app doesn't know.
+        var newerVersions: Set<String> = []
         /// This device's old ID and the last of its logs that counts, while
         /// it reads its own from before it started over.
         var former: SyncState.Replacing?
@@ -327,6 +401,7 @@ public actor SyncEngine {
     var session: Session? {
         guard let keyring, let vault = state.vault else { return nil }
         return Session(ring: keyring, objects: VaultStore(base: store, vault: vault), versions: state.versions.union([keyring.id.hex]),
+                       newerVersions: state.newerVersions,
                        former: state.rebuild?.former)
     }
 
@@ -335,25 +410,28 @@ public actor SyncEngine {
 
     func seal(_ body: Data, name: String) throws -> Data {
         guard let keyring, let keys else { throw SyncError.notSetUp }
-        return try Self.seal(body, name: name, as: device, keys, keyring)
+        return try Self.seal(body, name: name, keys, keyring)
     }
 
-    static func seal(_ body: Data, name: String, as device: String, _ keys: PrivateKeys, _ ring: Keyring) throws -> Data {
-        let signatures = try keys.sign(Envelope.message(name: name, keyring: ring.id, body: body))
-        return try ring.sealer.seal(Wire.encode(Envelope(signer: device, keyring: ring.id, signatures: signatures, body: body)), name: name)
+    static func seal(_ body: Data, name: String, _ keys: PrivateKeys, _ ring: Keyring) throws -> Data {
+        try SignedObject.sign(ring.sealer.seal(Wire.encode(Envelope(keyring: ring.id, body: body)), name: name), name: name, vault: ring.vault, keys: keys)
     }
 
-    /// Opens an object's envelope and checks that `writer`, a device that
-    /// counts, signed it.
+    /// Checks that `writer`, a device that counts, signed an object, and
+    /// returns what it signed.
+    func openSignature(_ name: String, by writer: String, _ session: Session) async throws -> Data {
+        guard let signer = session.keys(of: writer) else { throw SyncError.untrusted(name) }
+        return try await SignedObject.open(session.objects.get(name), name: name, vault: session.ring.vault, signer: signer)
+    }
+
+    /// Opens an object's envelope, once its signatures hold. So whoever isn't
+    /// in the vault can't make a device wait for a key that doesn't exist.
     func openEnvelope(_ name: String, by writer: String, _ session: Session) async throws -> Envelope {
-        let object = try await session.objects.get(name)
-        let plain = try session.ring.sealer.open(object, name: name)
+        let plain = try await session.ring.sealer.open(openSignature(name, by: writer, session), name: name)
         guard let envelope = try? Wire.decode(Envelope.self, from: plain) else { throw SyncError.damaged(name) }
-        guard envelope.signer == writer, let signer = session.keys(of: writer),
-              signer.verify(envelope.signatures, over: Envelope.message(name: name, keyring: envelope.keyring, body: envelope.body)) else {
-            throw SyncError.untrusted(name)
-        }
         guard session.versions.contains(envelope.keyring.hex) else { throw SyncError.unknownKeyring(name) }
+        // Its body follows other rules, also when that version lost.
+        guard !session.newerVersions.contains(envelope.keyring.hex) else { throw SyncError.needsNewerApp }
         return envelope
     }
 
@@ -370,7 +448,9 @@ public actor SyncEngine {
     func note(_ error: any Error, _ name: String, _ report: inout SyncReport) -> Bool {
         switch error {
         case ObjectStoreError.notFound: return true
+        case ObjectStoreError.unavailable: report.unavailable.insert(name)
         case SyncError.unknownKeyring: report.waitingFor.insert(name.split(separator: "/").dropFirst().first.map(String.init) ?? name)
+        case SyncError.needsNewerApp: report.needsNewerApp = true
         case is SyncError: report.rejected.insert(name)
         default: return false
         }
@@ -378,11 +458,11 @@ public actor SyncEngine {
     }
 
     /// Sends the outbox in order. Each body is signed and sealed only now,
-    /// with the keyring version this device follows now. Stops at a name under
-    /// which the store holds something that can't be checked yet.
+    /// with the keyring version this device follows now.
     func upload(_ report: inout SyncReport) async throws {
         var cleared: Set<String> = []
-        while let (name, body) = try main.nextOutgoing() {
+        while let (name, body) = try main.nextOutgoing(besides: state.heldFor.isEmpty ? [] : ["log/", "snap/"]) {
+            try Task.checkCancellation()
             guard let session else { throw SyncError.notSetUp }
             do { try await session.objects.create(name, seal(body, name: name)) } catch ObjectStoreError.alreadyExists {
                 // Sent just before the app stopped, if it's this device's
@@ -395,10 +475,7 @@ public actor SyncEngine {
                     guard cleared.insert(name).inserted else { throw SyncError.damaged(name) }
                     try await session.objects.delete(name)
                     continue
-                } catch SyncError.unknownKeyring {
-                    _ = note(SyncError.unknownKeyring(name), name, &report)
-                    return
-                }
+                } catch SyncError.unknownKeyring { throw SyncError.replaced(name) }
             }
             try main.change { _ in try main.sent(name) }
             report.uploaded += 1

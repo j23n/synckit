@@ -65,7 +65,7 @@ import Testing
         vault.store.hide { $0.hasPrefix("log/") || $0.hasPrefix("snap/") }
         try await vault.pair(phone, via: mac)
         #expect(await phone.engine.phase == .catchingUp)
-        await #expect(throws: SyncError.notSetUp) { try await phone.set("person:ada", "name", "Too early") }
+        await #expect(throws: SyncError.notReady) { try await phone.set("person:ada", "name", "Too early") }
         vault.store.hide()
         try await phone.sync()
         #expect(await phone.engine.phase == .on)
@@ -138,7 +138,7 @@ import Testing
         // A version signed with the code wins against the iPad's.
         let unseen = Set(vault.store.all.keys).subtracting(known), new = try vault.device("New")
         vault.store.hide { unseen.contains($0) }
-        try await new.engine.recover(with: vault.code, keeping: [await mac.id, await phone.id], keepingEdits: false)
+        try await new.engine.recover(with: vault.code, keeping: [await mac.id, await phone.id], keepingEdits: false, acceptingLosses: true)
         vault.store.hide()
         for _ in 0..<2 {
             try await mac.sync()
@@ -524,7 +524,7 @@ import Testing
         // The lowest ID wins between versions that don't compete otherwise.
         repeat {
             forged = [try opened.child(signer: Keyring.recoveryID, keys: leaked, now: vault.clock.now, newKey: SymmetricKey(size: .bits256)) { payload, details in
-                if forgery == .removesTheOthersToo { SyncEngine.remove(macID, 0, &payload, &details) }
+                if forgery == .removesTheOthersToo { SyncEngine.remove(macID, 0, &payload) }
                 payload.devices.append(.init(id: id, keys: attacker.publicKeys, addedAt: vault.clock.now))
                 details[id] = .init(name: "Mac mini", kind: "mac")
             }]
@@ -534,11 +534,16 @@ import Testing
             forged.append(try forged[0].child(signer: Keyring.recoveryID, keys: leaked, now: vault.clock.now, newKey: SymmetricKey(size: .bits256),
                                               proof: own) { payload, details in
                 payload.recovery = own.publicKeys
-                SyncEngine.remove(macID, 0, &payload, &details)
+                SyncEngine.remove(macID, 0, &payload)
             })
         }
         for version in forged { vault.store.all["keys/\(version.vault)/\(version.version)/\(version.id.hex)"] = version.object }
         try await vault.settle(devices)
+        // The phone can't tell whether the person removed the Mac.
+        if forgery != .addsADevice {
+            #expect(try await phone.sync().heldFor == [macID])
+            try await phone.engine.trust(macID)
+        }
         try await phone.set("person:ada", "note", "Written after the change")
         try await vault.settle(devices)
         try await expectSame(devices)
@@ -546,32 +551,6 @@ import Testing
             #expect(await device.engine.keyring?.id == change.id)
             #expect(await device.engine.devices().count == 2)
         }
-    }
-
-    /// Both devices change the code before either sees the other's change.
-    /// Neither gives way, because the other's change may be a thief's with
-    /// the old code. Both say so.
-    @Test func twoNewCodesAtOnceAreDisputed() async throws {
-        let vault = TestVault(), codes = [RecoveryCode(), RecoveryCode()]
-        let devices = try await vault.devices("Mac", "iPhone"), known = Set(vault.store.all.keys)
-        try await devices[0].engine.changeRecoveryCode(from: vault.code, to: codes[0])
-        let unseen = Set(vault.store.all.keys).subtracting(known)
-        vault.store.hide { unseen.contains($0) }
-        try await devices[1].engine.changeRecoveryCode(from: vault.code, to: codes[1])
-        vault.store.hide()
-        try await vault.settle(devices)
-        for (device, code) in zip(devices, codes) {
-            #expect(try await device.sync().isKeyringDisputed)
-            #expect(try await device.engine.keyring?.payload.recovery == code.keys(app: testApp.id).publicKeys)
-        }
-        // One of them starts from nothing and joins the other.
-        try await devices[0].set("person:ada", "note", "Later")
-        let again = try vault.device("iPhone")
-        try await vault.pair(again, via: devices[0])
-        try await devices[0].engine.remove(await devices[1].id)
-        try await vault.settle([devices[0], again])
-        try await expectSame([devices[0], again])
-        #expect(try await again.value("person:ada", "note") == "Later")
     }
 
     /// Two devices remove each other: only the code settles it.
@@ -595,6 +574,81 @@ import Testing
         #expect(try await mac.value("person:mac", "name") == "Mac")
         #expect(await mac.engine.devices().map(\.name).sorted() == ["Mac", "iPad"])
         await #expect(throws: SyncError.removed) { try await phone.sync() }
+    }
+
+    /// The Mac and the iPhone, each with only itself in its list.
+    private func devicesThatRemovedEachOther(_ vault: TestVault) async throws -> (mac: TestDevice, phone: TestDevice) {
+        let devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1], known = Set(vault.store.all.keys)
+        try await mac.engine.remove(await phone.id)
+        vault.store.hide { !known.contains($0) }
+        try await phone.engine.remove(await mac.id)
+        vault.store.hide()
+        return (mac, phone)
+    }
+
+    /// Only the code is left, so the person picks the devices to go on with.
+    @Test func recoveringFromOutsideAsksForTheSide() async throws {
+        let vault = TestVault(), (mac, phone) = try await devicesThatRemovedEachOther(vault)
+        try await mac.set("person:mac", "name", "Mac")
+        try await phone.set("person:phone", "name", "iPhone")
+        #expect(try await mac.sync().isKeyringDisputed)
+        #expect(try await phone.sync().isKeyringDisputed)
+        let fresh = try vault.device("New")
+        let sides = try await fresh.engine.keyringSides(with: vault.code)
+        #expect(sides.map { $0.devices.map(\.name) }.sorted { $0[0] < $1[0] } == [["Mac"], ["iPhone"]])
+        await #expect(throws: SyncError.keyringStalemate) { try await fresh.engine.recover(with: vault.code, keepingEdits: false) }
+        let side = try #require(sides.first { $0.devices[0].name == "iPhone" })
+        try await fresh.engine.recover(with: vault.code, keepingEdits: false, side: side.id)
+        #expect(try await fresh.value("person:phone", "name") == "iPhone")
+        #expect(try await fresh.engine.keyringSides(with: vault.code).count == 1)
+        #expect(try await fresh.sync().isKeyringDisputed == false)
+    }
+
+    /// Neither deletes what the other side has while it isn't settled, and the
+    /// device that enters the code loses nothing.
+    @Test func nothingGoesWhileDevicesDisagree() async throws {
+        let vault = TestVault(), (mac, phone) = try await devicesThatRemovedEachOther(vault), photo = entityID("album:a")
+        let reference = try await phone.engine.attach(phone.file(1000), to: photo, as: "original")
+        try await phone.sync()
+        try await phone.engine.uploadBlobs()
+        #expect(try await phone.engine.evict(reference) == false)
+        for _ in 0..<3 {
+            try await phone.sync()
+            try await mac.sync()
+            vault.clock.advance(days: 31)
+        }
+        #expect(vault.store.names("blob").count == 1)
+        #expect(vault.store.names("snap").contains { $0.contains(vault.store.names("blob")[0].split(separator: "/")[2]) })
+        let before = try await phone.contents()
+        try await phone.engine.recover(with: vault.code, keepingEdits: false)
+        #expect(try await phone.contents() == before)
+        #expect(try await phone.engine.evict(reference))
+        _ = try await phone.engine.download(reference)
+    }
+
+    /// The person changes the code on the Mac, and with the old one on the
+    /// iPhone before the store shows it there.
+    @Test func aCodeChangedTwiceAtOnceNeedsADeviceAddedAgain() async throws {
+        let vault = TestVault(), codes = [RecoveryCode(), RecoveryCode()]
+        let devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1], known = Set(vault.store.all.keys)
+        try await mac.engine.changeRecoveryCode(from: vault.code, to: codes[0])
+        vault.store.hide { !known.contains($0) }
+        try await phone.engine.changeRecoveryCode(from: vault.code, to: codes[1])
+        vault.store.hide()
+        try await mac.set("person:mac", "name", "Mac")
+        try await phone.set("person:phone", "name", "iPhone")
+        for device in devices { #expect(try await device.sync().isKeyringDisputed) }
+        let old = await phone.id
+        try await vault.pair(phone, via: mac, keepingEdits: true)
+        try await mac.engine.remove(old)
+        try await vault.settle(devices)
+        for device in devices { #expect(try await device.sync().isKeyringDisputed == false) }
+        try await expectSame(devices)
+        #expect(try await mac.value("person:phone", "name") == "iPhone")
+        let fresh = try vault.device("New")
+        await #expect(throws: SyncError.wrongCode) { try await fresh.engine.recover(with: vault.code, keepingEdits: false) }
+        try await fresh.engine.recover(with: codes[0], keepingEdits: false)
+        #expect(try await fresh.contents() == mac.contents())
     }
 }
 

@@ -5,10 +5,12 @@ import SQLCipher
 import CSQLCipher
 #endif
 
-struct DatabaseError: Error, CustomStringConvertible {
-    let code: Int32
-    let message: String
-    var description: String { "SQLite \(code): \(message)" }
+/// SQLite, or the file system under it, failed: the disk is full, or the file
+/// is damaged.
+public struct DatabaseError: Error, CustomStringConvertible {
+    public let code: Int32
+    public let message: String
+    public var description: String { "SQLite \(code): \(message)" }
 }
 
 /// A value a statement binds or a row holds.
@@ -40,8 +42,10 @@ final class Database: @unchecked Sendable {
     ///   open the file. Its parameter says whether the file is new.
     init(url: URL, key: (_ isNew: Bool) throws -> Data) throws {
         lock = open(url.path + "-lock", O_CREAT | O_RDWR | O_CLOEXEC, 0o600)
-        guard lock >= 0, flock(lock, LOCK_EX | LOCK_NB) == 0 else {
-            if lock >= 0 { Foundation.close(lock) }
+        guard lock >= 0 else { throw DatabaseError(code: errno, message: "can't open the lock: \(String(cString: strerror(errno)))") }
+        // `deinit` closes everything when this throws.
+        guard flock(lock, LOCK_EX | LOCK_NB) == 0 else {
+            guard errno == EWOULDBLOCK else { throw DatabaseError(code: errno, message: "can't lock: \(String(cString: strerror(errno)))") }
             throw SyncError.inUse
         }
         let size = try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int
@@ -54,6 +58,9 @@ final class Database: @unchecked Sendable {
         // A committed transaction must survive a power cut: a log number may
         // never be used twice.
         try run("PRAGMA synchronous = FULL")
+        // On Apple's systems, `fsync` alone leaves data in the drive's cache.
+        try run("PRAGMA fullfsync = ON")
+        try run("PRAGMA checkpoint_fullfsync = ON")
         // Erased entities leave no readable remains in the file.
         try run("PRAGMA secure_delete = ON")
     }

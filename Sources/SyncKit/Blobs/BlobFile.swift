@@ -40,27 +40,31 @@ struct BlobFile: Sendable {
         let output = try FileHandle(forWritingTo: url)
         defer { try? output.close() }
         var hashes: [Data] = [], size = 0
-        while true {
+        // Foundation holds on to each chunk until the pool drains.
+        while try releasing({
             let content = try input.read(upToCount: BlobReference.chunkSize) ?? Data()
             // An empty file has one empty chunk.
-            guard !content.isEmpty || hashes.isEmpty else { break }
+            guard !content.isEmpty || hashes.isEmpty else { return false }
             hashes.append(Data(SHA256.hash(data: content)))
             size += content.count
             try output.write(contentsOf: seal(content, number: hashes.count))
-        }
-        try output.synchronize()
+            return true
+        }) {}
+        try syncToDisk(url)
         return (hashes, size)
     }
 
-    /// The hash of each chunk; `nil` when one can't be read.
-    func hashes(chunks: Int) -> [Data]? {
-        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+    /// The hash of each of the first `count` chunks, up to one that can't be
+    /// read.
+    func hashes(upTo count: Int) throws -> [Data] {
+        let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         var hashes: [Data] = []
-        for number in 1...chunks {
-            guard let content = chunk(number, from: handle) else { return nil }
+        while hashes.count < count, releasing({
+            guard let content = chunk(hashes.count + 1, from: handle) else { return false }
             hashes.append(Data(SHA256.hash(data: content)))
-        }
+            return true
+        }) {}
         return hashes
     }
 }

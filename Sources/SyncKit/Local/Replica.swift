@@ -78,7 +78,7 @@ final class Replica: @unchecked Sendable {
             entities (id TEXT PRIMARY KEY, kind TEXT, document BLOB, published BLOB, sent INTEGER, marks BLOB,
                       dead INTEGER, unsent INTEGER, noted BLOB) WITHOUT ROWID
             """,
-            // The random names of erased entities. Kept for good, so that an old
+            // The names of erased entities, hashed. Kept for good, so that an old
             // snapshot or log can't bring one back. `snapshot`: one in the
             // store that lists the name.
             "erased (name BLOB PRIMARY KEY, snapshot TEXT) WITHOUT ROWID",
@@ -96,6 +96,9 @@ final class Replica: @unchecked Sendable {
             // Blobs still to go up, their next chunk, and their chunks' hashes
             // if they're known.
             "uploads (blob TEXT PRIMARY KEY, next INTEGER, hashes BLOB)",
+            // Blobs of which the store already had some objects when they were
+            // to go up, and nobody has looked whether those are whole.
+            "unchecked (blob TEXT PRIMARY KEY) WITHOUT ROWID",
         ] { try database.run("CREATE TABLE IF NOT EXISTS " + table) }
         try database.run("CREATE INDEX IF NOT EXISTS unsent ON entities (id) WHERE unsent = 1")
         try database.run("CREATE INDEX IF NOT EXISTS dead ON entities (id) WHERE dead = 1")
@@ -165,7 +168,7 @@ final class Replica: @unchecked Sendable {
     /// Erases an entity with a random name, for good.
     func erase(_ id: EntityID) throws {
         precondition(database.inTransaction)
-        guard let name = id.randomBytes else { return }
+        guard let name = id.erasedName else { return }
         try setReferences(id, [])
         try database.run("DELETE FROM entities WHERE id = ?", .text(id.description))
         try database.run("INSERT OR IGNORE INTO erased VALUES (?, NULL)", .blob(name))
@@ -180,9 +183,11 @@ final class Replica: @unchecked Sendable {
     }
 
     func isErased(_ id: EntityID) throws -> Bool {
-        guard let name = id.randomBytes else { return false }
+        guard let name = id.erasedName else { return false }
         return try !database.run("SELECT 1 FROM erased WHERE name = ?", .blob(name)).isEmpty
     }
+
+    func forgetErased() throws { try database.run("DELETE FROM erased") }
 
     func erasedNames() throws -> [Data] { try database.run("SELECT name FROM erased ORDER BY name").compactMap { $0[0].data } }
 
@@ -352,6 +357,10 @@ final class Replica: @unchecked Sendable {
         guard let sent = row?[0].int, row?[1].int == 0 else { return nil }
         return sent
     }
+    func setUnchecked(_ blob: String, _ isUnchecked: Bool) throws {
+        try database.run(isUnchecked ? "INSERT OR IGNORE INTO unchecked VALUES (?)" : "DELETE FROM unchecked WHERE blob = ?", .text(blob))
+    }
+    func isUnchecked(_ blob: String) throws -> Bool { try !database.run("SELECT 1 FROM unchecked WHERE blob = ?", .text(blob)).isEmpty }
     func removeAllUploads() throws { try database.run("DELETE FROM uploads") }
     func isUploading(_ blob: String) throws -> Bool { try !database.run("SELECT 1 FROM uploads WHERE blob = ?", .text(blob)).isEmpty }
 
@@ -363,8 +372,11 @@ final class Replica: @unchecked Sendable {
         try database.run("INSERT OR IGNORE INTO outbox (name, body) VALUES (?, ?)", .text(name), .blob(body))
     }
 
-    func nextOutgoing() throws -> (name: String, body: Data)? {
-        guard let row = try database.run("SELECT name, body FROM outbox ORDER BY number LIMIT 1").first, let name = row[0].string,
+    /// - Parameter held: what isn't to go out now, by the beginning of its
+    ///   name.
+    func nextOutgoing(besides held: [String] = []) throws -> (name: String, body: Data)? {
+        let condition = held.isEmpty ? "" : "WHERE " + held.map { _ in "name NOT LIKE ? || '%'" }.joined(separator: " AND ")
+        guard let row = try database.run("SELECT name, body FROM outbox \(condition) ORDER BY number LIMIT 1", held.map(SQLValue.text)).first, let name = row[0].string,
               let body = row[1].data else { return nil }
         return (name, body)
     }

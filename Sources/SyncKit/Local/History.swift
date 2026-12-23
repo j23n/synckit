@@ -43,7 +43,7 @@ struct HistoryLimit {
             var reader = ByteReader(content)
             if chunk.type == .document {
                 // Counted so that the document's changes, each on its own,
-                // never come to more.
+                // never come to more entries. They may come to more bytes.
                 let start = try reader.documentStart(longestActor: Self.longestActor)
                 guard start.heads <= heads else { throw Wire.CompressionError.tooLarge }
                 try take(entries: UInt64(max(start.actors, start.heads)))

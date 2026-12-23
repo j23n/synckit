@@ -280,11 +280,14 @@ final class Replica: @unchecked Sendable {
 
     func erasedNames() throws -> [Data] { try database.run("SELECT name FROM erased ORDER BY name").compactMap { $0[0].data } }
 
-    /// Erases what another device erased, as `snapshot` lists it.
+    /// Erases what another device erased, as `snapshot` lists it. That one
+    /// may not know what this one added to an entity that is too big, so one
+    /// that's alive here stays.
     func addErased(_ names: [Data], in snapshot: String?) throws {
         precondition(database.inTransaction)
+        let kept = Set(try overfull().compactMap(\.erasedName))
         var isNew = false
-        for name in names where name.count == 16 {
+        for name in names where name.count == 16 && !kept.contains(name) {
             if try database.run("SELECT 1 FROM erased WHERE name = ?", .blob(name)).isEmpty { isNew = true }
             try database.run("INSERT INTO erased VALUES (?1, ?2) ON CONFLICT (name) DO UPDATE SET snapshot = ifnull(?2, snapshot)",
                              .blob(name), snapshot.map(SQLValue.text) ?? .null)

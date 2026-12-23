@@ -78,7 +78,9 @@ extension SyncEngine {
 
     private func eraseSettled(_ session: Session) throws {
         let settled = try main.deadIDs().filter { id in
-            guard id.isRandom, let noted = try main.noted(id) else { return false }
+            // Another device may have added what this one left out, so that
+            // it's alive there.
+            guard id.isRandom, try !main.isOverfull(id), let noted = try main.noted(id) else { return false }
             return isSettled(noted, session)
         }
         if !settled.isEmpty { try main.change { _ in for id in settled { try main.erase(id) } } }

@@ -205,6 +205,8 @@ extension SyncEngine {
                     let changes = heads == entity.publishedHeads ? nil : try entity.document.encodeChangesSince(heads: entity.publishedHeads)
                     let fits = changes.map { (try? room.take($0)) != nil } ?? true
                     if size > 0, !fits || size + (changes?.count ?? 0) > Self.logBytes { break }
+                    // The others refuse this log. A document takes less.
+                    if !fits { state.mustWriteSnapshot = true }
                     let tombstones = entity.marks.filter { !$0.isSent }.map(\.tombstone)
                     operations.append(Operation(entity: id.description, changes: changes, heads: changes == nil ? nil : heads.raw(), tombstones: tombstones.isEmpty ? nil : tombstones))
                     size += (changes?.count ?? 0) + tombstones.reduce(200) { $0 + $1.heads.count }

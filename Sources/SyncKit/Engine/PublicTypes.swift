@@ -60,8 +60,9 @@ public struct SyncReport: Sendable, Equatable {
     public var revived: Set<EntityID> = []
     /// Entities that several devices together made too big, so that this
     /// device left something out. Others may have left out something else.
-    /// They stay here until they're deleted. Ask the person to do that on
-    /// each device, and to split what they hold.
+    /// They stay here until they're deleted. Ask the person to split what they
+    /// hold, and to delete them on each device. What was added on another
+    /// device may only be there. One with a natural key can't be used again.
     public var tooLarge: Set<EntityID> = []
     /// Objects that couldn't be opened, weren't signed by a device that
     /// counts, or build on something that isn't there. They aren't applied,

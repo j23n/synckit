@@ -6,6 +6,37 @@ import Testing
 
 /// Edits that only an unusual chain of events could lose.
 @Suite struct RareLossTests {
+    /// The Mac goes back to a backup from before its last log. The iPhone has
+    /// read that log, and the store shows what the iPhone wrote only while the
+    /// Mac is removing the iPad. The person can try again.
+    @Test(arguments: 0..<24) func aRestoredDeviceCanRemoveAnother(shownAt: Int) async throws {
+        final class Counter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var left: Int
+            init(_ left: Int) { self.left = left }
+            func isLate() -> Bool { lock.withLock { left -= 1; return left >= 0 } }
+        }
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone", "iPad"), mac = devices[0], phone = devices[1]
+        let backup = try await mac.backup(), before = Set(vault.store.all.keys)
+        try await mac.set("person:ada", "mac", "x")
+        try await mac.sync()
+        try await phone.sync()
+        try await phone.set("person:ada", "phone", "x")
+        try await phone.sync()
+        try await mac.restore(backup)
+        let late = Set(vault.store.all.keys).subtracting(before), counter = Counter(shownAt)
+        vault.store.hide { late.contains($0) && counter.isLate() }
+        do { try await mac.engine.remove(await devices[2].id) } catch SyncError.notReady {}
+        vault.store.hide()
+        try await mac.sync()
+        if await mac.engine.devices().contains(where: { $0.name == "iPad" }) { try await mac.engine.remove(await devices[2].id) }
+        try await vault.settle([mac, phone])
+        #expect(Set(await mac.engine.devices().map(\.name)) == ["Mac", "iPhone"])
+        for device in [mac, phone] {
+            for field in ["mac", "phone"] { #expect(try await device.value("person:ada", field) == "x", "\(device.name)") }
+        }
+    }
+
     private func added(_ vault: TestVault, _ body: () async throws -> Void) async throws -> Set<String> {
         let before = Set(vault.store.all.keys)
         try await body()

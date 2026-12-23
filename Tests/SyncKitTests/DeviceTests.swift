@@ -755,6 +755,7 @@ import Testing
         let fetched = Set((0..<good).map { reference.objectName($0 + 1).replacingOccurrences(of: "blob/", with: "") })
         vault.store.hide { name in fetched.contains { name.hasSuffix($0) } }
         #expect(try await phone.blob(reference) == whole)
+        withExtendedLifetime(devices) {}
     }
 
     /// Whoever holds an old vault key can seal an object, but not make it

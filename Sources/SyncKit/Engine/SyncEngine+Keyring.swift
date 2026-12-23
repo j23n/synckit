@@ -173,7 +173,11 @@ extension SyncEngine {
         // So is a new ID, because the old one signs for it.
         let replaced = state.pending.compactMap { if case .replace(let old, _, _) = $0.change { old } else { nil } }
         isVoided = !choice.voided.isDisjoint(with: replaced + [device])
-        let isDisputed = choice.isDisputed || isVoided
+        // Devices that removed each other are listed here, and one of them
+        // removed this one too. Nobody passes the key of that side on to it,
+        // so what's written there can't be read before the code settles it.
+        let isShutOut = choice.openKeys.contains { readable.sealer.keys[$0] == nil && keyring?.withheld[$0]?.contains(device) == true }
+        let isDisputed = choice.isDisputed || isVoided || isShutOut
         report.isKeyringDisputed = isDisputed
         (rivals, contested, formerIDs) = (choice.rivals, choice.contested, choice.formerIDs)
         if state.isDisputed != isDisputed { try main.change { $0.isDisputed = isDisputed } }

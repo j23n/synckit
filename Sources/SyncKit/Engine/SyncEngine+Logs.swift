@@ -371,9 +371,12 @@ extension SyncEngine {
                     continue next
                 }
             }
+            // What a stolen device says about devices that never were would stay
+            // in everything this one writes.
+            let everyDevice = state.everyDevice.union(session.ring.devices.map(\.id)).union(session.lastLogs.keys)
             try replica.change { state in
                 state.begun.removeAll { $0.name == info.name }
-                for (writer, number) in info.read where writer != state.device && number > state.applied[writer] ?? 0 { state.apply(writer, number, info.tags[writer]) }
+                for (writer, number) in info.read where everyDevice.contains(writer) && writer != state.device && number > state.applied[writer] ?? 0 { state.apply(writer, number, info.tags[writer]) }
                 for blob in dropped where BlobReference(blob) != nil { try replica.drop(blob) }
             }
         }

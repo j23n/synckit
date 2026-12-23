@@ -242,6 +242,32 @@ import Testing
         }
         try await expectSame(honest)
     }
+
+    /// What a stolen device's snapshot says about devices that never existed
+    /// stays in everything the others write.
+    @Test func madeUpDevicesInASnapshotStopNobody() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone", "iPad"), mac = devices[0], phone = devices[1], pad = devices[2]
+        for device in devices { try await device.set("person:ada", "early" + device.name, "x") }
+        try await vault.settle(devices)
+        let thief = try await Thief(phone, vault), last = await phone.engine.state.applied[thief.id] ?? 0
+        var covers: [String: Int] = [thief.id: last + 1]
+        while covers.count < (1 << 16) - 1 { covers[Self.uuid()] = 1 }
+        let name = "snap/\(thief.id)/\(Self.uuid())/index"
+        try await thief.write(name, SnapshotIndex(covers: covers, tags: [:], at: Date(), parts: 0, dropped: [], erased: Data()))
+        for device in [mac, pad] { _ = try await device.sync() }
+        try await mac.engine.remove(thief.id)
+        for device in [mac, pad] {
+            _ = try await device.sync()
+            try await device.set("person:ada", device.name, "x")
+        }
+        for _ in 0..<2 { try await vault.settle([mac, pad], rounds: 1); vault.clock.advance(days: 1.5) }
+        #expect(await mac.engine.state.applied.count < 10)
+        for device in [mac, pad] {
+            #expect(try await device.sync().rejected.isEmpty)
+            for field in ["Mac", "iPad"] { #expect(try await device.value("person:ada", field) == "x", "\(device.name)") }
+        }
+        try await expectSame([mac, pad])
+    }
 }
 
 // MARK: Automerge

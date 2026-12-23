@@ -2,7 +2,7 @@
 
 End-to-end encrypted sync between one person's devices, for j23n's apps. It is a Swift package: each entity is an [Automerge](https://automerge.org) document, large files are blobs, and everything goes through a store that can't read any of it.
 
-> **Unfinished.** Don't use it in an app yet. The storage format can still change, and the design and the code haven't had an outside review. The Keychain store, coordinated access to a folder in iCloud Drive and the store for CloudKit haven't been tried in a shipped app.
+> **Unfinished.** Don't use it in an app yet. The storage format can still change, and the design and the code haven't had an outside review. The Keychain store and coordinated access to a folder in iCloud Drive haven't been tried in a shipped app, and the store for CloudKit hasn't been tried with a real account.
 
 [docs/FORMAT.md](docs/FORMAT.md) is the specification: what goes into the store, the cryptography, and the rules by which devices agree.
 
@@ -21,7 +21,7 @@ End-to-end encrypted sync between one person's devices, for j23n's apps. It is a
 let engine = try SyncEngine(
     app: SyncApp(id: "com.example.people"),
     folder: applicationSupport.appending(path: "Sync"),   // this device's own copy, encrypted
-    store: FolderObjectStore(folder: container),           // where the sealed objects go
+    store: FolderObjectStore(folder: container, files: CoordinatedFolderAccess(inside: container)),   // where the sealed objects go
     secrets: KeychainSecretStore(service: "com.example.people.sync"),
     deviceName: "Ada's Mac", deviceKind: "mac")
 
@@ -87,25 +87,30 @@ SyncKit decides what it can. The rest is in each `SyncReport` and in the errors 
 | `quietDevices` | Names the device. After 90 days, offers to remove it. |
 | `needsNewerApp` | Asks the person to update the app on this device. |
 | `isLeftOut` | Says that this device isn't in the list of devices. If that stays, offers to add it again. |
-| `isKeyringDisputed` | Shows the list of devices and says that two removed each other. Offers to remove the lost one, or to enter the recovery code. |
+| `isKeyringDisputed` | Shows the list of devices and says that they disagree about who is in it. Where two removed each other, offers to remove the lost one, or to enter the recovery code. Where the recovery code was changed on two devices at once, asks to add the other side's devices again, then calls `giveUpOtherSides()`. |
 | `heldFor` | Asks about each device: `remove(_:)` it or `trust(_:)` it. This device sends no edits until then. |
 | `recoveryCodeChanged` | Says that the saved recovery code is void, because another device changed it. |
 | `otherVault` | Asks whether another of the person's devices is setting up sync too. If so and `wins` is true, this device joins that one with `keepingEdits`. |
-| `isWaitingForKeyring`, `unavailable` | Nothing for a moment. If it stays, names the devices in `waitingFor`. |
+| `isWaitingForKeyring` | Nothing for a moment. If it stays, names the devices in `waitingFor` and offers to remove one, which ends the wait. |
+| `unavailable` | Nothing: the objects are tried again. If one stays, says that the store doesn't hand everything over. |
 
 | Thrown | What the app does |
 | --- | --- |
 | `SyncError.removed` | Says that another device removed this one. The library stays. Offers to join again with a code from another device (`requestToJoin(with:keepingEdits:)`), and to recover. |
 | `SyncError.needsNewerApp` | Asks the person to update the app. |
 | `SyncError.keyringStalemate` | While syncing: says that the devices disagree, and asks for the recovery code (`recover(with:…)`). While recovering: shows the sides from `keyringSides(with:)`, and recovers with the `side` the person picks. |
-| `SyncError.keyringIncomplete` | Says that the store doesn't show the whole list of devices yet, and tries again later. To go on without, offers the sides from `keyringSides(with:)`. |
+| `SyncError.keyringIncomplete` | Says that the store doesn't show the whole list of devices yet, and tries again later: a device of the vault puts it back when it syncs. While recovering, to go on without: recovers with a `side` from `keyringSides(with:)`, if that shows any. |
 | `SyncError.incomplete` | While recovering: says that the store doesn't show everything the devices wrote. Tries again later, or asks whether to go on without it (`acceptingLosses`). |
-| `SyncError.notOnEverySide` | Says that this device can't be kept, and that it has to be added again afterwards. |
+| `SyncError.notOnEverySide` | Names the device, which can't be kept while recovering, and says that it has to be added again afterwards. |
 | `SyncError.unreadableCopy` | Says that this device's copy can't be opened and that edits that hadn't gone out are lost with it. Then deletes the folder and joins as a new device. |
 | `SyncError.contentLost` | Names the file, and asks to attach it again. |
 | `SyncError.tooLarge`, `SyncError.unsound` | Says that the edit wasn't saved, and why. |
 | `SyncError.alreadySetUp` | Offers to join the vault that's there. |
 | `SyncError.wrongCode`, `SyncError.codeExpired`, `SyncError.untrusted` | Says so where the person entered the code. |
+| `SyncError.notUploadedYet` | Says that the file is still on its way from the device that added it, and to open the app there. |
+| `SyncError.notReady` | Syncs, then tries again. If it stays, says that this device is still reading what the others have. |
+| `SyncError.inUse` | Says that the library is open elsewhere on this device, such as in a second copy of the app. |
+| `KeychainSecretStore.Failure` | Tries again later: the Keychain may be locked. Never deletes the folder for it. |
 | `CloudDataCleared` | Asks whether to go on with sync, then calls `startAgain()`. |
 | `CloudAccountChanged` | Asks whether the library should move to the account that is signed in, then calls `startAgain()`. |
 | `ObjectStoreError.unavailable` | Says that the other devices can't be reached. Tries again by itself. |

@@ -403,4 +403,38 @@ import Testing
         for _ in 0..<20 { try await mac.sync(); vault.clock.advance(days: 5) }
         #expect(vault.store.names("blob").isEmpty, "\(vault.store.names("blob"))")
     }
+
+    /// 64 chunks and the list of their hashes are 65 objects, more than one
+    /// sync guesses.
+    @Test(arguments: [63, 64, 65]) func aBigBlobIsForgottenEverywhere(chunks: Int) async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone"), mac = devices[0]
+        let reference = await BlobReference(writer: mac.id, random: UUID().uuidString.lowercased(), size: chunks * BlobReference.chunkSize, chunkHashes: [Data(count: 32)])
+        try await mac.set("album:a", "blob.x", reference.description)
+        try await vault.settle(devices)
+        try await mac.set("album:a", "blob.x", nil)
+        for _ in 0..<12 { try await vault.settle(devices, rounds: 1); vault.clock.advance(days: 2) }
+        for device in devices { #expect(try await device.engine.main.droppedBlobs().isEmpty, "\(device.name)") }
+    }
+
+    /// Another device deleted their objects already. This one asks for only a
+    /// few of them in each sync, but its files go at once.
+    @Test func manyPhotosFreeTheirSpaceAtOnce() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1]
+        var photos: [BlobReference] = []
+        for number in 0..<250 { photos.append(try await mac.engine.attach(content(100, seed: UInt8(number)), to: entityID("album:a"), as: "\(number)")) }
+        try await mac.sync()
+        try await mac.engine.uploadBlobs()
+        try await phone.sync()
+        for photo in photos { try await phone.engine.download(photo) }
+        try await mac.engine.delete(entityID("album:a"))
+        try await mac.sync()
+        vault.store.all = vault.store.all.filter { !$0.key.hasPrefix("blob/") }
+        for _ in 0..<2 { try await phone.sync(); try await mac.sync() }
+        for photo in photos {
+            let isThere = phone.engine.isOnDevice(photo)
+            #expect(!isThere)
+        }
+        for _ in 0..<4 { try await phone.sync() }
+        #expect(try await phone.engine.main.droppedBlobs().isEmpty)
+    }
 }

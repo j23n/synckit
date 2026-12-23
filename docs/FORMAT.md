@@ -57,7 +57,7 @@ An entity is one Automerge document. It is the unit that merges, that's deleted,
 - **Keyed records inside one document** are a map from the record's key to the record, never a list, so that two devices adding the same record share one entry.
 - **Nested maps made on two devices at once don't merge.** One map wins whole. Avoid it with IDs from natural keys, by flattening keys (`contacts.name`), or with a genesis change.
 - **Genesis changes** make the containers that every copy of a document needs. Every device builds the change byte for byte the same: the actor is the first 16 bytes of `SHA-256("j23n-sync/1/genesis/<kind>/<n>")`, the timestamp 0, no message, and the same operations in the same order. It never changes. A kind that needs different containers gets number `n + 1`. The app tests each genesis change's hash against a fixed value.
-- **Actors** say which device made a change. An Automerge actor is 32 bytes: the 16 bytes of the device's ID, then 16 random ones. A device picks new random bytes every time the app starts, and after it reads everything again: an actor and a change number name a change in Automerge, so two different changes must never share them, and with the ID alone, a database that went back to a backup would make them share. A device has its ID before it's in a vault, and keeps it when it starts or first joins one. Changes keep their actor in snapshots, and the keyring's `details` have the names of removed devices too. Genesis changes have no device. An actor is a claim by whoever wrote the log, so it's for showing, not for trusting.
+- **Actors** say which device made a change. An Automerge actor is 32 bytes: the 16 bytes of the device's ID, then 16 random ones. A device picks new random bytes every time the app starts, and after it reads everything again: an actor and a change number name a change in Automerge, so two different changes must never share them, and with the ID alone, a database that went back to a backup would make them share. A device has its keys, and with them its ID ("Keys"), before it's in a vault, and keeps both when it starts or first joins one. Changes keep their actor in snapshots, and the keyring's `details` have the names of removed devices too. Genesis changes have no device. An actor is a claim by whoever wrote the log, so it's for showing, not for trusting.
 
 ### Deleting
 
@@ -133,7 +133,7 @@ No cryptography is written here. Everything comes from CryptoKit, or [swift-cryp
 | --- | --- | --- |
 | Vault key | 32 random bytes. A new one replaces it whenever a keyring version removes a device, changes the recovery code, is signed by the recovery key, or makes a change again after a fork. Its key ID is the first 8 bytes of `HKDF-SHA256(vault key, salt: vault ID, info: "j23n-sync/1/key-id")`. | In the keyring, sealed to each device and to the recovery key. Earlier vault keys are sealed under the current one. |
 | Object key | 32 random bytes per object, for AES-256-GCM. Wrapped with AES-KW (RFC 3394) under `HKDF-SHA256(vault key, salt: vault ID, info: "j23n-sync/1/wrap")`. | In the object's header |
-| Device keys | X-Wing (ML-KEM-768 with X25519) for receiving the vault key with HPKE, and ML-DSA-65 and P-256 for signing. A signature counts only if both verify. | Signing keys in the Secure Enclave where there is one. The X-Wing seed and any software signing key in the app's `SecretStore`: the Keychain, `AfterFirstUnlockThisDeviceOnly`, not synchronized. |
+| Device keys | X-Wing (ML-KEM-768 with X25519) for receiving the vault key with HPKE, and ML-DSA-65 and P-256 for signing. A signature counts only if both verify. | Signing keys in the Secure Enclave where there is one. The device's ID is the first 16 bytes of `SHA-256("j23n-sync/1/device-id\0" + X-Wing key + ML-DSA key + P-256 key)`, over the public keys as in "Encodings", written as a lowercase UUID. So nobody can put keys of their own under another device's ID. The X-Wing seed and any software signing key in the app's `SecretStore`: the Keychain, `AfterFirstUnlockThisDeviceOnly`, not synchronized. |
 | Local key | 32 random bytes ("On the device"). | In the same `SecretStore` |
 | Recovery key | The same three kinds of key, derived from the recovery code: `HKDF-SHA256(code, salt: app ID, info: "j23n-sync/1/recovery/<part>")`, where the part is `x-wing`, `ml-dsa`, or `p256/<attempt>` with attempts from 0 until the bytes make a valid P-256 key. Each output is 32 bytes. | Nowhere. The person keeps the code. |
 | Pairing key | `HKDF-SHA256(code, salt: app ID, info: "j23n-sync/1/pair/<purpose>")` | Nowhere. The code lives ten minutes. |
@@ -203,11 +203,11 @@ A version C is a valid child of version P when:
 
 1. `C.vault` and `C.app` are P's, `C.format` is P's or higher, `C.version` is `P.version + 1`, and `C.parent` is P's ID.
 2. Its signer is a device in `P.devices` or `recovery`, and both signatures verify with that signer's keys in P.
-3. Every ID in `C.devices` is a lowercase UUID, and no ID is in it twice, in `C.removed` twice, or in both.
+3. No ID is in `C.devices` twice, in `C.removed` twice, or in both.
 4. Everything in `P.removed` is in `C.removed`, unchanged. Every device of P is in `C.devices` or `C.removed`, with the same keys. Whatever else is in `C.removed` was in `P.devices`.
 5. If C removes a device or changes `recovery`, its key ID isn't P's.
 6. If C changes `recovery`, it is signed by `recovery` (P's), and its `recoveryProof` verifies with the new recovery key.
-7. A device that C adds has keys of the right sizes: 1,216 bytes for X-Wing, 1,952 for ML-DSA-65 and 65 for P-256 (X9.63, uncompressed). So does `C.recovery`. The same holds for version 1.
+7. A device that C adds has keys of the right sizes: 1,216 bytes for X-Wing, 1,952 for ML-DSA-65 and 65 for P-256 (X9.63, uncompressed). So does `C.recovery`. The ID of such a device is the one that goes with its keys ("Keys"). The same holds for version 1.
 8. If C removes its own signer, it removes nobody else and adds exactly one device: the signer under a **new ID**.
 9. If C adds a device and is signed by one, `devices` and `removed` have at most 1,000 entries together, or 2,000 when C gives its signer a new ID. So whatever a stolen device writes, a version that removes it still fits.
 10. `C.vaultKeys` names every device in `C.devices` and `recovery`, each once, and nobody else. The same holds for version 1.
@@ -365,7 +365,7 @@ The two devices talk through four messages at `pair/<place>/`, each sealed with 
 2. The new device makes its keys and a random 32-byte nonce. Its device ID is the one its edits have had since before it was in any vault ("Actors"), or a new one if it ever offered that to a vault. It builds its request but doesn't send it yet. It writes `commit`: the SHA-256 of the request's encoded bytes.
 3. The offering device writes `offer`: the vault ID, the ID of the keyring version it follows, and its own random 32-byte nonce. It accepts no other commitment for this code.
 4. The new device writes `request`. It accepts no other offer.
-5. The offering device checks that the request hashes to `commit`, and that the device ID is a lowercase UUID that isn't in `devices` or `removed`.
+5. The offering device checks that the request hashes to `commit`, that the device ID goes with the keys, and that it isn't in `devices` or `removed`.
 6. Both devices show a **confirmation number**: the first 4 bytes of `SHA-256("j23n-sync/1/pair/confirm\0" + offer bytes + request bytes)`, over the encoded bytes before sealing, as a big-endian number, mod 1,000,000, in six digits. The person compares them and confirms **on both devices**.
 7. The offering device syncs. If the offered version lost meanwhile, the code is void. It writes a keyring version that adds the device, then `reply`: that version's number and ID, the new device's public keys, and how far it has read every log.
 8. The new device checks that the reply names its own keys, that the version is in the offer's vault and descends from the offer's version, and every version back to version 1. It joins, and may edit entities once it has read as far as the reply says.

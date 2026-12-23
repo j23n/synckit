@@ -518,7 +518,7 @@ import Testing
         try await vault.settle(devices)
         let change = try #require(await mac.engine.keyring)
 
-        let leaked = try vault.code.keys(app: testApp.id), attacker = try PrivateKeys.generate(enclave: false), id = UUID().uuidString.lowercased()
+        let leaked = try vault.code.keys(app: testApp.id), attacker = try PrivateKeys.generate(enclave: false), id = attacker.id
         let opened = try Keyring.open(before.checked, reader: Keyring.recoveryID, keys: leaked)
         var forged: [Keyring]
         // The lowest ID wins between versions that don't compete otherwise.

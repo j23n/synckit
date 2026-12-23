@@ -67,9 +67,9 @@ extension SyncEngine {
         guard state.rebuild == nil, let session else { return }
         if state.replacing == nil {
             guard session.ring.isCurrent(device), try await wentBack(session) else { return }
-            let id = UUID().uuidString.lowercased()
+            let keys = try PrivateKeys.generate(enclave: usesEnclave), id = keys.publicKeys.deviceID
             let lastLog = try await lastReadableLog(session)
-            try secrets.write(Self.keyName(id), PrivateKeys.generate(enclave: usesEnclave).serialize())
+            try secrets.write(Self.keyName(id), keys.serialize())
             try main.change { $0.replacing = .init(id: id, lastLog: lastLog, since: now) }
         }
         guard var replacing = state.replacing, let stored = try secrets.read(Self.keyName(replacing.id)) else { return }

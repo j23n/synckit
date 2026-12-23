@@ -21,6 +21,9 @@ struct Keyring: Sendable {
         var id: String
         var keys: PublicKeys
         var addedAt: Date
+
+        /// Whether the ID is the one that goes with the keys.
+        var hasOwnID: Bool { keys.haveRightSizes && id == keys.deviceID }
     }
 
     struct Removed: Codable, Sendable, Equatable {
@@ -146,8 +149,8 @@ struct Keyring: Sendable {
     // MARK: Writing versions
 
     /// Version 1 of a new vault.
-    static func create(app: String, device: String, keys: PrivateKeys, details: Details, recovery: PrivateKeys, now: Date) throws -> Keyring {
-        let vault = UUID().uuidString.lowercased()
+    static func create(app: String, keys: PrivateKeys, details: Details, recovery: PrivateKeys, now: Date) throws -> Keyring {
+        let vault = UUID().uuidString.lowercased(), device = keys.publicKeys.deviceID
         let sealer = Sealer(vault: vault, current: SymmetricKey(size: .bits256))
         let payload = Payload(
             format: SyncFormat.version, app: app, vault: vault, version: 1, parent: Data(), signer: device, createdAt: now,
@@ -233,7 +236,7 @@ struct Keyring: Sendable {
         let payload = child.payload
         guard payload.version == 1, payload.parent.isEmpty, payload.app == app, payload.removed.isEmpty,
               payload.devices.count == 1, let device = payload.devices.first, device.id == payload.signer,
-              isDeviceID(device.id), device.keys.haveRightSizes, payload.recovery.haveRightSizes, isSealedToAll(payload), let proof = child.signed.recoveryProof else { return false }
+              device.hasOwnID, payload.recovery.haveRightSizes, isSealedToAll(payload), let proof = child.signed.recoveryProof else { return false }
         let message = message(child.signed.payload)
         return device.keys.verify(child.signed.signatures, over: message) && payload.recovery.verify(proof, over: proofMessage(child.signed.payload))
     }
@@ -251,14 +254,14 @@ struct Keyring: Sendable {
         // What an earlier version said about a device never changes: its
         // keys, and once it's removed, its last log.
         guard removedIDs.count == c.removed.count, currentIDs.count == c.devices.count, removedIDs.isDisjoint(with: currentIDs),
-              currentIDs.allSatisfy(isDeviceID), isSealedToAll(c), p.removed.allSatisfy(c.removed.contains) else { return false }
+              isSealedToAll(c), p.removed.allSatisfy(c.removed.contains) else { return false }
         let parentKeys = Dictionary(p.devices.map { ($0.id, $0.keys) }) { first, _ in first }
         guard c.devices.allSatisfy({ parentKeys[$0.id] == nil || parentKeys[$0.id] == $0.keys }) else { return false }
         let newlyRemoved = c.removed.filter { !p.removed.contains($0) }
         guard newlyRemoved.allSatisfy({ parentKeys[$0.id] == $0.keys }),
               Set(parentKeys.keys).isSubset(of: currentIDs.union(removedIDs)) else { return false }
         let added = c.devices.filter { parentKeys[$0.id] == nil }
-        guard added.allSatisfy(\.keys.haveRightSizes), c.recovery.haveRightSizes else { return false }
+        guard added.allSatisfy(\.hasOwnID), c.recovery.haveRightSizes else { return false }
         // A device takes itself out only to go on under one new ID. Then
         // whoever removes the new one removes the old one too.
         let takesNewID = newlyRemoved.contains { $0.id == c.signer }

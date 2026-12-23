@@ -187,6 +187,13 @@ public actor SyncEngine {
         main = try Replica(url: folder.appendingPathComponent("sync.sqlite")) { try LocalKey.load(from: secrets, isNew: $0) }
         // Left by a stop while everything was read again.
         Replica.remove(at: Self.rebuildFile(folder))
+        if main.state.vault == nil, !main.state.hasOfferedID, try secrets.read(Self.keyName(main.state.device)) == nil {
+            // Its edits say who made them from the start, so it gets the ID
+            // that goes with its keys before the first one.
+            let keys = try PrivateKeys.generate(enclave: usesEnclave), id = keys.publicKeys.deviceID
+            try secrets.write(Self.keyName(id), keys.serialize())
+            try main.change { $0.device = id }
+        }
         actor = Self.newActor(main.state.device)
         if let object = main.state.keyring {
             keys = try secrets.read(Self.keyName(main.state.device)).map { try PrivateKeys(serialized: $0) }

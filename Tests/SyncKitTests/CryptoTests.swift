@@ -54,9 +54,10 @@ private let app = "com.example.notes"
 
     @Test func keyringForksPickTheSameWinner() throws {
         let deviceA = UUID().uuidString.lowercased(), deviceB = UUID().uuidString.lowercased()
+        let deviceA = keysA.id, deviceB = keysB.id
         let keysA = try PrivateKeys.generate(enclave: false), keysB = try PrivateKeys.generate(enclave: false)
         let recovery = try RecoveryCode().keys(app: app)
-        let first = try Keyring.create(app: app, device: deviceA, keys: keysA, details: .init(name: "A", kind: "mac"), recovery: recovery, now: Date())
+        let first = try Keyring.create(app: app, keys: keysA, details: .init(name: "A", kind: "mac"), recovery: recovery, now: Date())
         let second = try first.child(signer: deviceA, keys: keysA, now: Date()) { payload, details in
             payload.devices.append(.init(id: deviceB, keys: keysB.publicKeys, addedAt: Date()))
             details[deviceB] = .init(name: "B", kind: "iphone")
@@ -67,9 +68,9 @@ private let app = "com.example.notes"
             payload.devices.removeAll { $0.id == deviceB }
             payload.removed.append(.init(id: deviceB, keys: keysB.publicKeys, lastLog: 0))
         }
-        let other = UUID().uuidString.lowercased()
+        let other = PublicKeys.madeUp()
         let addition = try second.child(signer: deviceB, keys: keysB, now: Date()) { payload, _ in
-            payload.devices.append(.init(id: other, keys: keysA.publicKeys, addedAt: Date()))
+            payload.devices.append(.init(id: other.deviceID, keys: other, addedAt: Date()))
         }
         #expect(Keyring.isValidChild(removal.checked, of: second.checked))
         #expect(Keyring.isValidChild(addition.checked, of: second.checked))
@@ -108,10 +109,9 @@ private let app = "com.example.notes"
     /// Devices that removed each other, in a chain, stop everywhere, and
     /// nobody changes sides.
     @Test func removalsThatCrossAndOldDevices() throws {
-        let ids = (0..<3).map { _ in UUID().uuidString.lowercased() }
-        let keys = try (0..<3).map { _ in try PrivateKeys.generate(enclave: false) }
+        let keys = try (0..<3).map { _ in try PrivateKeys.generate(enclave: false) }, ids = keys.map(\.id)
         let recovery = try RecoveryCode().keys(app: app), newRecovery = try RecoveryCode().keys(app: app)
-        let first = try Keyring.create(app: app, device: ids[0], keys: keys[0], details: .init(name: "A", kind: "mac"), recovery: recovery, now: Date())
+        let first = try Keyring.create(app: app, keys: keys[0], details: .init(name: "A", kind: "mac"), recovery: recovery, now: Date())
         let all = try first.child(signer: ids[0], keys: keys[0], now: Date()) { payload, details in
             for index in 1..<3 {
                 payload.devices.append(.init(id: ids[index], keys: keys[index].publicKeys, addedAt: Date()))
@@ -166,9 +166,8 @@ private let app = "com.example.notes"
 
     /// The store can't make a new version by re-encoding the wrapper.
     @Test func aVersionsIDIsItsPayloads() throws {
-        let device = UUID().uuidString.lowercased()
         let keys = try PrivateKeys.generate(enclave: false)
-        let first = try Keyring.create(app: app, device: device, keys: keys, details: .init(name: "A", kind: "mac"),
+        let first = try Keyring.create(app: app, keys: keys, details: .init(name: "A", kind: "mac"),
                                        recovery: RecoveryCode().keys(app: app), now: Date())
         var signed = first.checked.signed
         signed.signatures.p256 = try keys.sign(Keyring.message(signed.payload)).p256
@@ -180,9 +179,8 @@ private let app = "com.example.notes"
 
     /// What an earlier version says about a device never changes.
     @Test func aVersionCantChangeWhatEarlierOnesSay() throws {
-        let ids = (0..<3).map { _ in UUID().uuidString.lowercased() }
-        let keys = try (0..<3).map { _ in try PrivateKeys.generate(enclave: false) }
-        let first = try Keyring.create(app: app, device: ids[0], keys: keys[0], details: .init(name: "A", kind: "mac"),
+        let keys = try (0..<3).map { _ in try PrivateKeys.generate(enclave: false) }, ids = keys.map(\.id)
+        let first = try Keyring.create(app: app, keys: keys[0], details: .init(name: "A", kind: "mac"),
                                        recovery: RecoveryCode().keys(app: app), now: Date())
         func child(of parent: Keyring, newKey: Bool = true, _ change: (inout Keyring.Payload) -> Void) throws -> Keyring {
             try parent.child(signer: ids[0], keys: keys[0], now: Date(), newKey: newKey ? SymmetricKey(size: .bits256) : nil,
@@ -222,6 +220,8 @@ private let app = "com.example.notes"
         let recovery = try #require(RecoveryCode(Fixed.recoveryCode)).keys(app: app).publicKeys
         #expect(Data(SHA256.hash(data: recovery.agreement + recovery.mldsa + recovery.p256)).hex == Fixed.recoveryKeys)
         #expect(confirmationNumber(offer: Data("offer".utf8), request: Data("request".utf8)) == Fixed.confirmation)
+        let keys = PublicKeys(agreement: Data(repeating: 1, count: 1216), mldsa: Data(repeating: 2, count: 1952), p256: Data(repeating: 3, count: 65))
+        #expect(keys.deviceID == Fixed.deviceID)
     }
 
     /// The bytes DeviceSync's object format was fixed with still open.

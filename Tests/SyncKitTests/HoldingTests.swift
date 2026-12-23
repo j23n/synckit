@@ -171,7 +171,7 @@ import Testing
     /// starts over does, or that adds another one.
     private func change(_ phone: TestDevice, _ vault: TestVault, takesNewID: Bool) async throws -> String {
         let id = await phone.id, keys = try #require(await phone.engine.keys), ring = try #require(await phone.engine.keyring)
-        let new = try PrivateKeys.generate(enclave: false), newID = UUID().uuidString.lowercased(), last = await phone.engine.state.applied[id] ?? 0
+        let new = try PrivateKeys.generate(enclave: false), newID = new.id, last = await phone.engine.state.applied[id] ?? 0
         let next = try ring.child(signer: id, keys: keys, now: vault.clock.now, newKey: SymmetricKey(size: .bits256)) { payload, details in
             details[newID] = details[id]
             if takesNewID { SyncEngine.remove(id, last, &payload) }

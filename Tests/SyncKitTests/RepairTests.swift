@@ -174,7 +174,7 @@ private func names(_ device: TestDevice) async -> Set<String> { Set(await device
         let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1]
         let stolen = await phone.id, macID = await mac.id, keys = try #require(await phone.engine.keys), ring = try #require(await phone.engine.keyring)
         try await mac.engine.remove(stolen)
-        let helper = UUID().uuidString.lowercased(), helperKeys = try PrivateKeys.generate(enclave: false), macEntry = try #require(ring.devices.first { $0.id == macID })
+        let helperKeys = try PrivateKeys.generate(enclave: false), helper = helperKeys.id, macEntry = try #require(ring.devices.first { $0.id == macID })
         let forged = try ring.child(signer: stolen, keys: keys, now: vault.clock.now, newKey: SymmetricKey(size: .bits256)) { payload, details in
             SyncEngine.remove(macID, 0, &payload)
             payload.devices.append(.init(id: helper, keys: helperKeys.publicKeys, addedAt: macEntry.addedAt))
@@ -219,9 +219,10 @@ private func names(_ device: TestDevice) async -> Set<String> { Set(await device
         let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone", "iPad"), mac = devices[0], phone = devices[1], pad = devices[2]
         let keys = try #require(await phone.engine.keys), id = await phone.id
         for _ in 0..<2 {
-            let ring = try #require(await phone.engine.keyring), good = try PrivateKeys.generate(enclave: false).publicKeys, bad = UUID().uuidString.lowercased()
+            let ring = try #require(await phone.engine.keyring), good = PublicKeys.madeUp()
+            let bad = PublicKeys(agreement: Data(repeating: 0xff, count: 1216), mldsa: good.mldsa, p256: good.p256)
             let version = try ring.child(signer: id, keys: keys, now: vault.clock.now) { payload, _ in
-                payload.devices.append(.init(id: bad, keys: PublicKeys(agreement: Data(repeating: 0xff, count: 1216), mldsa: good.mldsa, p256: good.p256), addedAt: vault.clock.now))
+                payload.devices.append(.init(id: bad.deviceID, keys: bad, addedAt: vault.clock.now))
             }
             try await VaultStore(base: vault.store, vault: ring.vault).create(version.name, version.object)
             try await phone.sync()

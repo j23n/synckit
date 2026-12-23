@@ -27,16 +27,16 @@ import Testing
     /// without being in anyone's list.
     @Test func itCantLeaveUnseen() async throws {
         let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone", "iPad"), thief = try await Thief(devices[1], vault)
-        let new = UUID().uuidString.lowercased(), newKeys = try PrivateKeys.generate(enclave: false)
-        let valid = try thief.takingNewID(new, newKeys)
+        let newKeys = try PrivateKeys.generate(enclave: false), new = newKeys.id
+        let valid = try thief.takingNewID(newKeys)
         #expect(Keyring.isValidChild(valid.checked, of: thief.ring.checked))
         // Without a new ID, with two, and with one while another goes.
         var alone = valid.payload, two = valid.payload, more = valid.payload
         alone.devices.removeAll { $0.id == new }
         alone.vaultKeys.removeAll { $0.recipient == new }
-        let second = UUID().uuidString.lowercased()
-        two.devices.append(.init(id: second, keys: newKeys.publicKeys, addedAt: Date()))
-        two.vaultKeys.append(.init(recipient: second, key: two.vaultKeys[0].key))
+        let second = PublicKeys.madeUp()
+        two.devices.append(.init(id: second.deviceID, keys: second, addedAt: Date()))
+        two.vaultKeys.append(.init(recipient: second.deviceID, key: two.vaultKeys[0].key))
         let mac = await devices[0].id
         SyncEngine.remove(mac, 1, &more)
         more.vaultKeys.removeAll { $0.recipient == mac }
@@ -47,8 +47,8 @@ import Testing
     /// then it signs a version with its first keys that takes the vault.
     @Test func itsFirstIDIsOutToo() async throws {
         let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone", "iPad"), mac = devices[0], pad = devices[2]
-        let thief = try await Thief(devices[1], vault), second = UUID().uuidString.lowercased(), third = UUID().uuidString.lowercased()
-        let own = try thief.takingNewID(second, .generate(enclave: false)), thirdKeys = try PrivateKeys.generate(enclave: false)
+        let thief = try await Thief(devices[1], vault), secondKeys = try PrivateKeys.generate(enclave: false), thirdKeys = try PrivateKeys.generate(enclave: false)
+        let own = try thief.takingNewID(secondKeys), second = secondKeys.id, third = thirdKeys.id
         try await thief.store.create(own.name, own.object)
         try await vault.settle([mac, pad])
         try await mac.engine.remove(second)
@@ -81,8 +81,8 @@ import Testing
     /// It takes a new ID, and next to that removes everyone else.
     @Test func itsFirstIDStopsNoChange() async throws {
         let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone", "iPad"), mac = devices[0], pad = devices[2]
-        let thief = try await Thief(devices[1], vault), second = UUID().uuidString.lowercased()
-        let own = try thief.takingNewID(second, .generate(enclave: false))
+        let thief = try await Thief(devices[1], vault), secondKeys = try PrivateKeys.generate(enclave: false)
+        let own = try thief.takingNewID(secondKeys), second = secondKeys.id
         var other = own
         while other.id.hex <= own.id.hex {
             other = try thief.ring.child(signer: thief.id, keys: thief.keys, now: vault.clock.now, newKey: SymmetricKey(size: .bits256)) { payload, _ in thief.removeOthers(&payload) }
@@ -210,7 +210,7 @@ import Testing
     /// It adds another device, and both name a version nobody has.
     @Test func twoThatHoldEveryoneUpCanBeRemoved() async throws {
         let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone", "iPad"), mac = devices[0]
-        let thief = try await Thief(devices[1], vault), helper = UUID().uuidString.lowercased(), helperKeys = try PrivateKeys.generate(enclave: false)
+        let thief = try await Thief(devices[1], vault), helperKeys = try PrivateKeys.generate(enclave: false), helper = helperKeys.id
         let next = try thief.ring.child(signer: thief.id, keys: thief.keys, now: vault.clock.now) { payload, _ in
             payload.devices.append(.init(id: helper, keys: helperKeys.publicKeys, addedAt: vault.clock.now))
         }
@@ -292,5 +292,20 @@ import Testing
         try await vault.settle([mac, pad])
         #expect(try await pad.value("person:ada", "note") == "x")
         try await expectSame([mac, pad])
+    }
+
+    // MARK: What it adds
+
+    /// It adds a device with its own keys under the iPad's ID, next to the
+    /// version that added the iPad.
+    @Test func itCantTakeAnothersPlace() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone", "iPad"), mac = devices[0], padID = await devices[2].id
+        let thief = try await Thief(devices[1], vault), second = try await thief.version(2, of: mac), own = PublicKeys.madeUp()
+        for (id, isValid) in [(padID, false), (own.deviceID, true), (own.deviceID.uppercased(), false)] {
+            let added = try second.child(signer: thief.id, keys: thief.keys, now: vault.clock.now, mayBeInvalid: true) { payload, _ in
+                payload.devices.append(.init(id: id, keys: own, addedAt: vault.clock.now))
+            }
+            #expect(Keyring.isValidChild(added.checked, of: second.checked) == isValid)
+        }
     }
 }

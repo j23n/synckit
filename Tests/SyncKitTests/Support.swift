@@ -412,3 +412,16 @@ final class Box<Value: Sendable>: @unchecked Sendable {
         set { lock.withLock { stored = newValue } }
     }
 }
+
+extension PrivateKeys {
+    /// The ID of the device with these keys.
+    var id: String { publicKeys.deviceID }
+}
+
+extension PublicKeys {
+    /// Bytes of the right sizes, which is all that others can check.
+    static func madeUp() -> PublicKeys {
+        func random(_ count: Int) -> Data { Data((0..<count).map { _ in UInt8.random(in: 0...255) }) }
+        return PublicKeys(agreement: random(1216), mldsa: random(1952), p256: random(65))
+    }
+}

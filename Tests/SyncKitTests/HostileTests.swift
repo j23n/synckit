@@ -40,9 +40,10 @@ struct Thief {
         return payload
     }
 
-    /// Takes a new ID, as a device does that starts over.
-    func takingNewID(_ new: String, _ newKeys: PrivateKeys) throws -> Keyring {
-        try ring.child(signer: id, keys: keys, now: Date(timeIntervalSince1970: 0), newKey: SymmetricKey(size: .bits256)) { payload, details in
+    /// Takes the ID of `newKeys`, as a device does that starts over.
+    func takingNewID(_ newKeys: PrivateKeys) throws -> Keyring {
+        let new = newKeys.id
+        return try ring.child(signer: id, keys: keys, now: Date(timeIntervalSince1970: 0), newKey: SymmetricKey(size: .bits256)) { payload, details in
             SyncEngine.remove(id, 1, &payload)
             payload.devices.append(.init(id: new, keys: newKeys.publicKeys, addedAt: Date(timeIntervalSince1970: 0)))
             details[new] = details[id]
@@ -84,7 +85,7 @@ struct Thief {
         let phoneEntry = try #require(second.devices.first { $0.id != thief.id })
         // With a helper's device, which then removes the thief's own, both
         // sides look alike.
-        let helperKeys = try PrivateKeys.generate(enclave: false), helper = UUID().uuidString.lowercased()
+        let helperKeys = try PrivateKeys.generate(enclave: false), helper = helperKeys.id
         var forged = try thief.sibling(of: second.id, after: first) { payload in
             payload.devices.append(phoneEntry)
             if withHelper { payload.devices.append(.init(id: helper, keys: helperKeys.publicKeys, addedAt: Date())) }
@@ -153,7 +154,7 @@ struct Thief {
         let changed = try #require(await mac.engine.keyring)
         #expect(try await devices[1].sync().recoveryCodeChanged)
         #expect(try await devices[1].sync().recoveryCodeChanged == false)
-        let evil = UUID().uuidString.lowercased(), evilKeys = try PrivateKeys.generate(enclave: false)
+        let evilKeys = try PrivateKeys.generate(enclave: false), evil = evilKeys.id
         for attempt in 1...20 {
             let forged = try before.child(signer: Keyring.recoveryID, keys: old, now: Date(timeIntervalSince1970: Double(attempt)),
                                           newKey: SymmetricKey(size: .bits256)) { payload, _ in

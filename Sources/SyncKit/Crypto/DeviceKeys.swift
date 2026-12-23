@@ -35,6 +35,14 @@ struct PublicKeys: Codable, Sendable, Hashable {
     /// of the keyring carries them.
     var haveRightSizes: Bool { agreement.count == 1216 && mldsa.count == 1952 && p256.count == 65 }
 
+    /// The ID of the device with these keys: the first 16 bytes of
+    /// SHA-256("j23n-sync/1/device-id\0" + the three keys), as a UUID. So
+    /// nobody can add another device under its ID.
+    var deviceID: String {
+        let bytes = Data(SHA256.hash(data: SyncFormat.label("device-id\0") + agreement + mldsa + p256).prefix(16))
+        return bytes.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)).uuidString.lowercased() }
+    }
+
     func verify(_ signatures: Signatures, over message: Data) -> Bool {
         guard let first = try? MLDSA65.PublicKey(rawRepresentation: mldsa),
               let second = try? P256.Signing.PublicKey(x963Representation: p256),

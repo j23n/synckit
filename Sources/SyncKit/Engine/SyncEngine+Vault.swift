@@ -40,8 +40,8 @@ extension SyncEngine {
         try await exclusively {
             guard phase == .off || phase == .removed else { throw SyncError.alreadySetUp }
             if !besidesOthers { guard try await vaults().isEmpty else { throw SyncError.alreadySetUp } }
-            let id = newID, keys = try PrivateKeys.generate(enclave: usesEnclave)
-            let created = try Keyring.create(app: app.id, device: id, keys: keys, details: details, recovery: code.keys(app: app.id), now: now)
+            let (id, keys) = try newIdentity()
+            let created = try Keyring.create(app: app.id, keys: keys, details: details, recovery: code.keys(app: app.id), now: now)
             try secrets.write(Self.keyName(id), keys.serialize())
             try main.change { state in
                 state = SyncState(device: id)
@@ -90,7 +90,13 @@ extension SyncEngine {
     /// The ID this device takes in a vault: the one its edits have had since
     /// before it was in any, so that they still say who made them. Another once
     /// it was used.
-    private var newID: String { state.vault == nil && state.former == nil && !state.hasOfferedID ? state.device : UUID().uuidString.lowercased() }
+    private func newIdentity() throws -> (id: String, keys: PrivateKeys) {
+        if state.vault == nil, state.former == nil, !state.hasOfferedID, let stored = try secrets.read(Self.keyName(device)) {
+            return (device, try PrivateKeys(serialized: stored))
+        }
+        let keys = try PrivateKeys.generate(enclave: usesEnclave)
+        return (keys.publicKeys.deviceID, keys)
+    }
 
     static func nonce() -> Data { SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) } }
 
@@ -114,7 +120,7 @@ extension SyncEngine {
             self.joining = joining
             return joining.hasSentCommit ? () : try await sendCommit(joining)
         }
-        let id = newID, keys = try PrivateKeys.generate(enclave: usesEnclave)
+        let (id, keys) = try newIdentity()
         try main.change { $0.hasOfferedID = true }
         let request = try Wire.encode(PairRequest(device: .init(id: id, keys: keys.publicKeys, addedAt: now), details: details, nonce: Self.nonce()))
         let commit = try Wire.encode(PairCommit(hash: Data(SHA256.hash(data: request))))
@@ -322,7 +328,7 @@ extension SyncEngine {
         }
         guard let requestBytes = try await read(code, "request") else { return nil }
         guard Data(SHA256.hash(data: requestBytes)) == commit.hash, let request = try? Wire.decode(PairRequest.self, from: requestBytes),
-              Keyring.isDeviceID(request.device.id), !keyring.isCurrent(request.device.id) || offering.approved == request.device.id,
+              request.device.hasOwnID, !keyring.isCurrent(request.device.id) || offering.approved == request.device.id,
               !keyring.removed.contains(where: { $0.id == request.device.id }) else {
             try? await cancelOffer(code)
             throw SyncError.untrusted("request")
@@ -686,7 +692,7 @@ extension SyncEngine {
             opened.knownKeys = Set(found.tree.versions.map(\.payload.keyID))
             if wasHere, let keyring { opened = opened.adding(readKeys: keyring.sealer.keys) }
             // Read everything with the recovery key first.
-            let id = newID
+            let (id, keys) = try newIdentity()
             try main.change { $0.hasOfferedID = true }
             let fresh = try freshReplica(id)
             defer { discard(fresh) }
@@ -697,7 +703,6 @@ extension SyncEngine {
             try await readLogs(session, into: fresh, &report)
             if !acceptingLosses { try await requireAll(in: fresh, session, &report) }
 
-            let keys = try PrivateKeys.generate(enclave: usesEnclave)
             let joined = try opened.child(signer: Keyring.recoveryID, keys: recovery, now: now, newKey: SymmetricKey(size: .bits256)) { payload, details in
                 for old in payload.devices.map(\.id) where !keeping.contains(old) || old == device {
                     Self.remove(old, fresh.state.applied[old] ?? 0, &payload)

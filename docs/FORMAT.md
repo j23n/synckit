@@ -496,7 +496,7 @@ Deleted objects may stay with the store for a while; iCloud Drive keeps some for
 - **A code changed twice at once** on devices that didn't see each other leaves two sides, each with its own code, until the person adds the devices of one side to the other again and gives up what's left.
 - **A new device during a dispute** joins the side of the device that adds it.
 - **The keyring grows.** Versions are never deleted, and each lists every device there ever was, with its keys: about 4.5 KB for each current device and 3.3 KB for each removed one. Thirty changes with ten devices come to about 2 MB.
-- **A device in the vault is trusted.** It can delete entities, claim that its snapshot covers logs it doesn't, so that others skip them, and stop sync by naming a key that nobody has. Removing it ends that. Whoever can only write to the store can delete everything in it, but nobody loses anything on their devices.
+- **A device in the vault is trusted.** It can delete entities, fill documents up to the size where nobody can add to them, claim that its snapshot covers logs it doesn't, so that others skip them, and stop sync by naming a key that nobody has. Removing it ends that. Whoever can only write to the store can delete everything in it, but nobody loses anything on their devices.
 - **A removal by a device that was itself removed** doesn't count for devices that hadn't followed it. Everyone holds edits back until the person decides, on each device.
 - **Removing a device doesn't wait** until the snapshot with its last edits is safe in the store, so that a stolen one is out at once. If the device that removed it breaks before that, edits that only it had read are missing. The others report the removed device as one they can't read to the end, and recovering stops until the person accepts the loss.
 - **A keyring filled by a stolen device** takes no more devices by pairing once it has 1,000, removed ones included. The recovery code still adds them, one device at a time, and a new vault is the way out.
@@ -506,7 +506,10 @@ Deleted objects may stay with the store for a while; iCloud Drive keeps some for
 - **An edit that builds on a removed device's last edits** can't be read by the others until the device that wrote it syncs again. If that one is removed or lost before, the edit is lost too.
 - **A stopped recovery** leaves a snapshot nobody reads.
 - **A device that's lost for good** and never removed holds up erasing. So does the old ID of a device that joined again as a new one. The person removes it from the list.
+- **Different changes for different devices.** What a stolen device told one device and not another stays different on them, unnoticed, until someone edits that entity. If the histories clash then, one value stays where both have one under the same key, which may undo an edit made in between, and what one of them deleted may be back.
+- **An entry spoiled before a dispute.** If a stolen device spoiled another's entry in `vaultKeys` while that one was off, and devices removed each other before it came back, it can't read on until the person enters the recovery code on it.
 - **A `lastLog` that a stolen device made up** for its old ID can be a log that nobody has. Every device then reports that ID as one it can't read to the end, for good, and recovering needs the person to accept the loss.
+- **A photo of an entity with a natural key** goes with it. Deleting such an entity deletes its `blob.*` fields too, so an edit made at the same time brings it back without them.
 - **Undo** can't bring back a blob that was collected on every device that had its file.
 - **Size.** Every device has every entity, and every snapshot holds all of them. An edit that makes a document 100 MB or bigger is refused. What several devices added at once may come to 200 MB together. Blobs go up one chunk at a time.
 

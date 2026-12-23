@@ -171,7 +171,14 @@ final class Replica: @unchecked Sendable {
         try database.run("CREATE INDEX IF NOT EXISTS dead ON entities (id) WHERE dead = 1")
         try database.run("CREATE INDEX IF NOT EXISTS blobs ON refs (blob)")
         if let stored = try database.run("SELECT value FROM meta WHERE key = 'state'").first?.first?.data {
-            state = try Wire.decode(SyncState.self, from: stored)
+            do { state = try Wire.decode(SyncState.self, from: stored) } catch let error as DecodingError {
+                guard let earlier = EarlierCopy(state: stored) else { throw error }
+                guard earlier.vault == nil else { throw SyncError.unreadableCopy }
+                state = SyncState()
+                let blobs = try database.run("SELECT blob FROM refs UNION SELECT blob FROM dropped").compactMap { $0[0].string }
+                try EarlierCopy.renameBlobs(in: url.deletingLastPathComponent().appendingPathComponent("blobs"), blobs)
+                try database.run("UPDATE meta SET value = ? WHERE key = 'state'", .blob(Wire.encode(state)))
+            }
         } else {
             state = SyncState()
             try database.run("INSERT INTO meta VALUES ('state', ?)", .blob(Wire.encode(state)))

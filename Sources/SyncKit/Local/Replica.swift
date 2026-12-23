@@ -24,9 +24,11 @@ struct StoredEntity {
     /// Whether people who deleted it had, between them, seen all of it
     /// (docs/FORMAT.md, "Deleting").
     var isDead: Bool {
-        guard !marks.isEmpty else { return false }
-        return heads.isSubset(of: marks.reduce(into: Set<ChangeHash>()) { $0.formUnion($1.tombstone.heads.heads() ?? []) })
+        !marks.isEmpty && heads.isSubset(of: deletedHeads)
     }
+
+    /// The heads that the people who deleted it had seen.
+    var deletedHeads: Set<ChangeHash> { marks.reduce(into: []) { $0.formUnion($1.tombstone.heads.heads() ?? []) } }
 
     var isUnsent: Bool { heads != publishedHeads || marks.contains { !$0.isSent } }
 

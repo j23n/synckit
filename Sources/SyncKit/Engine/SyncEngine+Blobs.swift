@@ -36,10 +36,21 @@ extension SyncEngine {
     /// ``uploadBlobs()`` to send it.
     @discardableResult
     public nonisolated func attach(_ source: URL, to id: EntityID, as name: String) async throws -> BlobReference {
+        try await attach(to: id, as: name) { try $0.write(contentsOf: source) }
+    }
+
+    /// The same for content in memory, which so never gets to the disk without
+    /// encryption.
+    @discardableResult
+    public nonisolated func attach(_ content: Data, to id: EntityID, as name: String) async throws -> BlobReference {
+        try await attach(to: id, as: name) { try $0.write(content) }
+    }
+
+    private nonisolated func attach(to id: EntityID, as name: String, _ write: (BlobFile) throws -> (hashes: [Data], size: Int)) async throws -> BlobReference {
         let random = UUID().uuidString.lowercased(), writer = await beginAttaching(random)
         let copy = file("\(writer)-\(random)")
         do {
-            let (hashes, size) = try copy.write(contentsOf: source)
+            let (hashes, size) = try write(copy)
             // The database survives a power cut, so its files must too.
             try syncToDisk(copy.url.deletingLastPathComponent())
             let reference = BlobReference(writer: writer, random: random, size: size, chunkHashes: hashes)

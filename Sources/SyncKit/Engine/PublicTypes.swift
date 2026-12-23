@@ -56,6 +56,7 @@ public struct SyncReport: Sendable, Equatable {
     public var changed: Set<EntityID> = []
     /// Entities that came back, because they were deleted on one device and
     /// edited on another that didn't know. Also in `changed`.
+    /// ``SyncEngine/revival(of:)`` says which devices those were.
     public var revived: Set<EntityID> = []
     /// Objects that couldn't be opened, weren't signed by a device that
     /// counts, or build on something that isn't there. They aren't applied,
@@ -116,6 +117,17 @@ public struct SyncReport: Sendable, Equatable {
     public var otherVault: OtherVault?
 
     public init() {}
+}
+
+/// Why an entity is there although someone deleted it. ``SyncEngine/writer(_:)``
+/// has the devices' names.
+public struct Revival: Sendable, Equatable {
+    /// The device it was deleted on last.
+    public let deletedOn: String
+    public let deletedAt: Date
+    /// The device that made the last edit the deletion didn't know of.
+    public let editedOn: String
+    public let editedAt: Date
 }
 
 /// One side of a vault whose devices removed each other.

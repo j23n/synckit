@@ -2,7 +2,7 @@
 
 End-to-end encrypted sync between one person's devices, for j23n's apps. It is a Swift package: each entity is an [Automerge](https://automerge.org) document, large files are blobs, and everything goes through a store that can't read any of it.
 
-> **Unfinished.** Don't use it in an app yet. The storage format can still change, and the design and the code haven't had an outside review. A store for CloudKit, coordinated access to iCloud Drive and a Keychain store for the keys are missing.
+> **Unfinished.** Don't use it in an app yet. The storage format can still change, and the design and the code haven't had an outside review. Coordinated access to iCloud Drive and a Keychain store for the keys are missing, and the store for CloudKit hasn't been tried with a real account.
 
 [docs/FORMAT.md](docs/FORMAT.md) is the specification: what goes into the store, the cryptography, and the rules by which devices agree.
 
@@ -28,7 +28,7 @@ let engine = try SyncEngine(
 // Works with no connection and before sync is set up.
 guard let id = EntityID.random(kind: "person") else { return }
 try await engine.edit(id) { try $0.put(obj: .ROOT, key: "name", value: .String("Ada")) }
-try await engine.attach(photoFile, to: id, as: "avatar")
+try await engine.attach(photoFile, to: id, as: "avatar")   // a file or Data
 
 // The first device. Show the code first, and go on once the person saved it.
 let code = RecoveryCode()
@@ -40,6 +40,8 @@ for id in report.changed { /* work your own tables out again */ }
 try await engine.handled(report)   // until then, every report has them again
 try await engine.uploadBlobs()
 ```
+
+**CloudKit.** `CloudKitObjectStore(container:folder:secrets:)` keeps the objects in the person's private iCloud database. Call `subscribe()` once the app has started, and `sync()` when a push arrives. If the person deletes the app's data in iCloud's settings, every sync throws `CloudDataCleared`: ask whether they want to go on, then call `startAgain()`.
 
 **Reading a file.** `download(_:)` fetches a blob that isn't on the device. `read(_:in:)` returns its content or a part of it, such as for a video player. `export(_:to:)` writes a copy that other apps can read, which the app deletes afterwards.
 
@@ -57,9 +59,13 @@ try await engine.uploadBlobs()
 
 **What the app must show:** devices from `devices()` with a way to remove one, `quietDevices`, objects that stay in `rejected` and devices that stay in `behind`, `isLeftOut`, `isKeyringDisputed`, `heldFor`, `recoveryCodeChanged`, `otherVault`, and the errors `keyringStalemate`, `keyringIncomplete`, `notOnEverySide`, `removed`, `needsNewerApp`, `contentLost` and `unreadableCopy`. A report also says when it `needsNewerApp`. Each is documented where it's declared.
 
+**When something deleted comes back.** `revived` names the entities that one device deleted and another edited without knowing. `revival(of:)` says which devices, so the app can ask whether to keep them.
+
 **When devices disagree.** If two devices removed each other, any other device of the vault names both in `heldFor`, and the person removes the lost one there. Without a third device, the person enters the recovery code on one they still have (`recover(with:keeping:keepingEdits:side:acceptingLosses:)`), which keeps everything it has. A new device asks `keyringSides(with:)` first and shows the lists of devices to pick from. If the recovery code was changed on two devices at once, the person adds the other side's devices again, and the app calls `giveUpOtherSides()`.
 
 **When a removed device is back.** The device that removed it may have been removed itself at the same moment, or someone changed the recovery code meanwhile. Then nobody can tell whether it's stolen. `heldFor` names it, and this device sends no edits until the person decides: `remove(_:)` it, or `trust(_:)` it. Several devices may ask, and `trust(_:)` counts only on the device it's called on, for the removals it has seen. If someone removes the device again, `heldFor` names it again.
+
+**When the recovery code is lost.** On a device that's still in the vault, the app syncs, removes the other devices, downloads `blobsElsewhere()`, and calls `start(savedCode:besidesOthers:)` with a new code. That sets up a new vault with everything on the device. The others report `removed`, and the person adds them again with `keepingEdits`, so that what they hadn't sent isn't lost.
 
 **Recovery takes a while.** `recover(with:…)` returns once the whole vault, without the blobs, has gone up again under the new device's name. Show that it's working, and let the person cancel it.
 

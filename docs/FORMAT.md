@@ -121,6 +121,7 @@ A device keeps its copy in one folder, which no other device reads. So this can 
 - The **local key** is 32 random bytes in the app's `SecretStore`, made before the first file. Both keys below come from it with HKDF-SHA256, without a salt.
 - The **database** has everything but the content of blobs. SQLCipher encrypts it, with the raw key for info `"j23n-sync/1/local/database"`. That includes its write-ahead log.
 - **Blobs** are files in `blobs/`, named `<writer>-<random>`, with `.part` while they come down. A file is the blob's chunks one after another. Each is sealed with AES-256-GCM under the key for info `"j23n-sync/1/local/blob/<writer>-<random>"`, authenticating its number in decimal, and stored as nonce, ciphertext and tag. So each part of a video can be read on its own, and a file that was changed, cut short or swapped is noticed.
+- The **CloudKit store** keeps the list of the objects' names in `cloud-listing`, sealed with AES-256-GCM under a random key of its own in the `SecretStore`, `cloud-listing-key`, and authenticated with `"j23n-sync/1/local/cloud-listing"`. Without it, all names are fetched again.
 - The app sees decrypted content in memory, or in a file that it exports itself.
 
 Without the local key the folder can't be read. A device that finds one it can't open changes nothing and says so. That happens when the folder comes to another device, by a backup or Migration Assistant, because the key never leaves its own. The person then deletes the folder and joins again. Edits that hadn't gone out are lost with it.
@@ -276,6 +277,8 @@ Nothing here is ever final. Two devices that see different versions could otherw
 ### Two vaults
 
 If two devices set up a vault at the same time, there are two. For a day after setting one up, a device looks for another on each sync and reports it. The app asks the person whether another of their devices is setting up sync. If they say yes, the vault whose version 1 has the higher ID gives way: its device joins the other vault by pairing and takes its entities along. The app tells the person that this vault's recovery code is void. A device never switches vaults by itself, so the store can't move it by making up a vault.
+
+A person who lost the recovery code can set up a new vault from a device in the old one. That device removes the other devices from the old vault first, so that each of them asks the person to add it again, and leaves the old vault. It doesn't report a vault that it left. What's in the old vault stays in the store, and the old recovery code still opens it.
 
 ## Objects in the store
 
@@ -461,7 +464,9 @@ It also says whether an object is **safe** (`isStored`): held by the service, an
 | Store | Notes |
 | --- | --- |
 | A folder (`FolderObjectStore`) | Files are written beside their name, then hard-linked into place. For iCloud Drive the app passes a `FolderAccess` that coordinates access and downloads files first, for a folder outside `Documents/`. SyncKit doesn't include one yet. |
-| CloudKit, the private database | Not built yet. One record per object, with an asset for bigger ones. |
+| CloudKit, the private database (`CloudKitObjectStore`) | One record of type `SealedObject` per object, in a zone of its own. The record's name is the object's, with `.` in place of `/`. The object is in the field `data`, or in the asset `file` when it's over 200,000 bytes. A record that exists is never overwritten. |
+
+When the person deletes the app's data in iCloud's settings, the CloudKit store uploads nothing until the app has asked whether they want to go on.
 
 Deleted objects may stay with the store for a while; iCloud Drive keeps some for up to 30 days. They're sealed, so this matters only if a vault key leaks later.
 

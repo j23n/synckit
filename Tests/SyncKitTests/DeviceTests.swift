@@ -94,6 +94,40 @@ import Testing
         #expect(await phone.engine.devices().count == 2)
     }
 
+    /// The person lost the recovery code, and sets up another vault from a
+    /// device that is in one.
+    @Test func aDeviceInAVaultSetsUpAnother() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1]
+        try await phone.engine.attach(phone.file(400), to: entityID("person:ada"), as: "avatar")
+        try await vault.settle(devices)
+        try await phone.engine.uploadBlobs()
+        await #expect(throws: SyncError.alreadySetUp) { try await mac.engine.start(savedCode: RecoveryCode()) }
+        #expect(await mac.engine.devices().count == 2)
+        // Not sent before the other device leaves the vault.
+        try await phone.set("person:grace", "name", "Grace")
+        let old = try #require(await mac.engine.devices().first { !$0.isThisDevice })
+        try await mac.engine.remove(old.id)
+        for blob in try await mac.engine.blobsElsewhere() { try await mac.engine.download(blob) }
+        let code = RecoveryCode()
+        try await mac.engine.start(savedCode: code, besidesOthers: true)
+        try await mac.engine.uploadBlobs()
+        #expect(await mac.engine.phase == .on)
+        #expect(await mac.engine.devices().map(\.isThisDevice) == [true])
+        // It left the old vault, so that one isn't a second one to join.
+        #expect(try await mac.sync().otherVault == nil)
+        await #expect(throws: SyncError.removed) { try await phone.sync() }
+        try await vault.pair(phone, via: mac, keepingEdits: true)
+        try await vault.settle(devices)
+        try await expectSame(devices)
+        #expect(try await mac.value("person:grace", "name") == "Grace")
+        // The new code opens the new vault, with everything in it.
+        let new = try vault.device("New iPhone")
+        try await new.engine.recover(with: code, keepingEdits: false)
+        #expect(try await new.value("person:ada", "name") == "Ada")
+        let avatar = try #require(try await new.engine.blobs(of: entityID("person:ada"))["avatar"])
+        #expect(try await new.blob(avatar) == content(400, seed: 1))
+    }
+
     @Test func twoKeyringChangesAtOnceBothLand() async throws {
         let vault = TestVault()
         let devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1]

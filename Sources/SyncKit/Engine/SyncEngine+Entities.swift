@@ -122,6 +122,23 @@ extension SyncEngine {
         try main.save(entity)
     }
 
+    /// Who deleted an entity that is there all the same, and who edited it, to
+    /// ask the person whether to keep it. `nil` when nobody deleted it, or it's
+    /// gone.
+    ///
+    /// One with a natural key may also have been made again on purpose, which
+    /// looks the same. The answer stays the same when the person keeps the
+    /// entity, so remember that they were asked.
+    public func revival(of id: EntityID) throws -> Revival? {
+        guard let entity = try main.entity(id), !entity.isDead,
+              let deletion = entity.marks.map(\.tombstone).max(by: { ($0.at, $0.device) < ($1.at, $1.device) }) else { return nil }
+        let edits = entity.heads.subtracting(entity.deletedHeads).compactMap { hash in
+            entity.document.change(hash: hash).flatMap { change in Self.writer(of: change.actorId).map { (device: $0, at: change.timestamp) } }
+        }
+        guard let edit = edits.max(by: { ($0.at, $0.device) < ($1.at, $1.device) }) else { return nil }
+        return Revival(deletedOn: deletion.device, deletedAt: deletion.at, editedOn: edit.device, editedAt: edit.at)
+    }
+
     func newEntity(_ id: EntityID) throws -> StoredEntity { StoredEntity(id: id, document: try app.genesis(id)?.document() ?? Document()) }
 
     // MARK: Applying what other devices sent

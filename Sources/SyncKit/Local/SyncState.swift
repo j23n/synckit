@@ -64,6 +64,9 @@ struct SyncState: Codable, Sendable, Equatable {
     var first: Data?
     /// When this device set up the vault.
     var setUpAt: Date?
+    /// The vaults that this device was in before it set up this one. They
+    /// weren't set up at the same time.
+    var leftVaults: Set<String> = []
     /// Whether version 1 may not be in the store yet.
     var mustCreateVault = false
     /// Another device changed the recovery code, and the app hasn't handled

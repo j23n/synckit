@@ -68,10 +68,13 @@ A stolen device can sign changes that Automerge applies, but after which nobody 
 - no change in it waits for one that isn't there,
 - each new change but an actor's first names that actor's last one before it among those it builds on, as Automerge does,
 - no new change increments a counter in a list, because Automerge 0.7.2 can't load a list with something inserted after such a counter,
-- no new change has more than 256 MB before compression, and
+- no new change has more than 256 MB before compression,
+- the changes that arrive together, and the document afterwards, have at most 2,000,000 operations and 512 MB before compression, and
 - the operations of each new change are numbered from one more than the highest number in the changes it builds on, or from 1. That is what Automerge does. A gap could use up the numbers, which have 32 bits.
 
-Otherwise it refuses the log or the snapshot as a damaged one. An edit made on the device that breaks a rule fails, and nothing of it is saved.
+Otherwise it refuses the log or the snapshot as a damaged one. An edit made on the device that breaks a rule fails, and nothing of it is saved. The same goes for an edit after which the document has more than 1,000,000 operations or 256 MB, so that what several devices add at once still fits.
+
+Automerge packs repeated values: 100 bytes can hold a billion operations, which would take all of the app's memory. So a device counts them before it gives the changes or the document to Automerge. For each change or saved document it takes the column with the most values, where the numbers in a group column count as that many, so that the operations that one replaces, a document's changes, and what those build on are limited too.
 
 **Histories that clash.** A stolen device can also make two different changes with the same actor and number, and give one to each of two devices. Automerge can't merge their documents then. A device that meets the other document goes on with the one that has the lowest change hash that isn't in both, compared as hex, so that all devices end up with the same. It then copies into it, as a change of its own under a new actor, what the other one has under keys that this one lacks, also inside maps that both have, up to 64 levels deep. Where both have something else under a key, the value in the chosen document stays. It leaves out what it can't read there. It copies nothing when the tombstones hold all heads of the other one, or when the result would break a rule or come to 200 MB. All of the document goes out again in this device's next log, from its first change, also when the device had the chosen one already. The same happens with a log whose changes are such a whole history. A log with only a part of one can't be applied, and a snapshot answers it ("Stuck devices").
 
@@ -515,7 +518,7 @@ Deleted objects may stay with the store for a while; iCloud Drive keeps some for
 - **A `lastLog` that a stolen device made up** for its old ID can be a log that nobody has. Every device then reports that ID as one it can't read to the end, for good, and recovering needs the person to accept the loss.
 - **A photo of an entity with a natural key** goes with it. Deleting such an entity deletes its `blob.*` fields too, so an edit made at the same time brings it back without them.
 - **Undo** can't bring back a blob that was collected on every device that had its file.
-- **Size.** Every device has every entity, and every snapshot holds all of them. An edit that makes a document 100 MB or bigger is refused. What several devices added at once may come to 200 MB together. Blobs go up one chunk at a time.
+- **Size.** Every device has every entity, and every snapshot holds all of them. An edit that makes a document 100 MB or bigger is refused. What several devices added at once may come to 200 MB together. The same goes for one that brings it over a million operations, where each character typed into a text is one ("Histories"). Blobs go up one chunk at a time.
 
 ## Differences from the first design
 

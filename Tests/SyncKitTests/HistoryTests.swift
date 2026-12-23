@@ -100,6 +100,49 @@ import Testing
         if isInList { #expect(throws: (any Error).self) { try document.requireSound(since: known) } } else { try document.requireSound(since: known) }
     }
 
+    /// Everything that a few bytes can hold very often is counted, in changes
+    /// and in saved documents.
+    @Test(arguments: ["puts", "text", "deletions", "replaced", "changes", "marks"]) func whatPacksWellIsCounted(kind: String) throws {
+        let document = Document(), most = 2000
+        for number in 0...most {
+            switch kind {
+            case "text" where number == 0, "deletions" where number == 0, "marks" where number == 0:
+                let text = try document.putObject(obj: .ROOT, key: "t", ty: .Text)
+                if kind != "marks" { try document.spliceText(obj: text, start: 0, delete: 0, value: String(repeating: "a", count: kind == "text" ? most : most / 2 + 1)) }
+            case "text": break
+            case "deletions":
+                guard number <= most / 2, case .Object(let text, _)? = try document.get(obj: .ROOT, key: "t") else { continue }
+                try document.spliceText(obj: text, start: 0, delete: 1, value: "")
+            case "marks":
+                guard number <= most / 2, case .Object(let text, _)? = try document.get(obj: .ROOT, key: "t") else { continue }
+                try document.spliceText(obj: text, start: 0, delete: 0, value: "a")
+                try document.mark(obj: text, start: 0, end: 1, expand: .none, name: "m", value: .Null)
+            case "changes":
+                try document.put(obj: .ROOT, key: "a", value: .Int(Int64(number)))
+                document.commitWith(message: nil, timestamp: Date(timeIntervalSince1970: 0))
+            default: try document.put(obj: .ROOT, key: kind == "puts" ? "a\(number)" : "a", value: .Int(Int64(number)))
+            }
+        }
+        document.commitWith(message: nil, timestamp: Date(timeIntervalSince1970: 0))
+        for encoded in [try document.encodeChangesSince(heads: []), document.save()] {
+            try HistoryLimit(entries: 4 * UInt64(most), bytes: 1 << 20).check(encoded)
+            let limit = HistoryLimit(entries: UInt64(most) / 2, bytes: 1 << 20)
+            #expect(throws: Wire.CompressionError.self) { try limit.check(encoded) }
+        }
+    }
+
+    /// Before compression, also of single columns.
+    @Test func whatCompressesWellIsCounted() throws {
+        let document = Document()
+        try document.put(obj: .ROOT, key: "a", value: .Bytes(Data(count: 100_000)))
+        document.commitWith(message: nil, timestamp: Date())
+        for encoded in [try document.encodeChangesSince(heads: []), document.save()] {
+            #expect(encoded.count < 1000)
+            try HistoryLimit(entries: 1, bytes: 101_000).check(encoded)
+            #expect(throws: Wire.CompressionError.self) { try HistoryLimit(entries: 1, bytes: 99_000).check(encoded) }
+        }
+    }
+
     /// Two documents that Automerge can't merge: every device picks the same
     /// one, and what only the other one has comes along.
     @Test func whatOnlyOneHasComesAlong() throws {

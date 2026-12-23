@@ -226,6 +226,55 @@ import Testing
         try await expectSame([mac, pad])
     }
 
+    /// `count` puts under one key, in less than 100 bytes.
+    static func packed(_ count: UInt64, by actor: Automerge.ActorId) throws -> Data {
+        func signed(_ value: UInt64) -> Data {
+            var value = value, result = Data()
+            while true {
+                let byte = UInt8(value & 127)
+                value >>= 7
+                if value == 0, byte & 64 == 0 { return result + [byte] }
+                result.append(byte | 128)
+            }
+        }
+        let run = signed(count), name = try #require(Data(hex: actor.description))
+        let columns: [(UInt64, Data)] = [(0x15, run + [1, 97]), (0x34, uleb(count)), (0x42, run + [1]), (0x56, run + [0]), (0x70, run + [0])]
+        var content = Data([0]) + uleb(UInt64(name.count)) + name + [1, 1, 0, 0, 0, UInt8(columns.count)]
+        for (kind, data) in columns { content += uleb(kind) + uleb(UInt64(data.count)) }
+        for (_, data) in columns { content += data }
+        return ForgedChangeTests.fixed(content)
+    }
+
+    /// Automerge would take gigabytes for these few bytes.
+    @Test func aPackedChangeIsRefused() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1]
+        let small = Document()
+        try small.applyEncodedChanges(encoded: Self.packed(1000, by: ActorId()))
+        try small.requireSound(since: [])
+        let thief = try await Thief(phone, vault), last = await phone.engine.state.applied[thief.id] ?? 0
+        let after = await phone.engine.state.applied.filter { $0.key != thief.id }
+        let log = "log/\(thief.id)/\(last + 1)/\(Self.uuid())"
+        try await thief.write(log, LogBody(after: after, operations: [Operation(entity: "person:ada", changes: Self.packed(4_000_000_000, by: SyncEngine.newActor(thief.id)))]))
+        #expect(try await mac.sync().rejected == [log])
+        try await mac.set("person:ada", "x", "1")
+        #expect(try await mac.value("person:ada", "name") == "Ada")
+    }
+
+    /// The device that adds too much is told, not the others. What it has can
+    /// still be deleted.
+    @Test func anEditWithTooManyOperationsFails() async throws {
+        let mac = try await TestVault().first(), id = entityID("person:ada")
+        @Sendable func add(_ count: Int, to document: Document) throws {
+            let text = try document.putObject(obj: .ROOT, key: "t\(count)", ty: .Text)
+            try document.spliceText(obj: text, start: 0, delete: 0, value: String(repeating: "a", count: count))
+        }
+        try await mac.engine.edit(id) { try add(990_000, to: $0) }
+        await #expect(throws: SyncError.tooLarge(id)) { try await mac.engine.edit(id) { try add(20_000, to: $0) } }
+        try await mac.set("person:ada", "x", "1")
+        try await mac.engine.delete(id)
+        #expect(try await mac.contents()["person:ada"] == nil)
+    }
+
     /// Two devices got clashing histories with the same key. One edits it, and
     /// the other has the chosen history already.
     @Test(arguments: 0..<6) func anEditAfterAClashReachesTheOtherDevice(seed: Int) async throws {

@@ -95,7 +95,7 @@ extension SyncEngine {
         }
         if entity.heads != before {
             // The others would refuse it.
-            do { try entity.document.requireSound(since: before) } catch Wire.CompressionError.tooLarge { throw SyncError.tooLarge(id) } catch { throw SyncError.unsound(id) }
+            do { try entity.document.requireSound(since: before, within: isDeletion ? .merged : .edited) } catch Wire.CompressionError.tooLarge { throw SyncError.tooLarge(id) } catch { throw SyncError.unsound(id) }
             try main.save(entity, isEdit: !isDeletion)
         }
         return result
@@ -177,6 +177,7 @@ extension SyncEngine {
             _ = try document.encodeChangesSince(heads: known)
             for head in expected?.heads() ?? [] where document.change(hash: head) == nil { throw SyncError.incomplete }
         }
+        for encoded in [changes, document].compactMap(\.self) { try HistoryLimit.merged.check(encoded) }
         let start = entity.heads, own = entity.document.fork()
         var other = try document.map { try Document($0) }, wasMerged = true
         if let changes {

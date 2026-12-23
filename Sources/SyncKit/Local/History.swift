@@ -6,14 +6,57 @@ import Foundation
 // What a stolen device with changed software could put into a document's
 // history, and what is done about it (docs/FORMAT.md, "Histories").
 
+/// How much a document may hold. Automerge packs repeated values, so that a
+/// change of 100 bytes can hold a billion operations, which take hundreds of
+/// bytes of memory each.
+struct HistoryLimit {
+    /// Of operations, and of anything else that a column lists.
+    var entries: UInt64
+    /// Before compression.
+    var bytes: Int
+
+    /// For an edit made on this device.
+    static let edited = HistoryLimit(entries: 1_000_000, bytes: 256_000_000)
+    /// For what devices make together, which may be more.
+    static let merged = HistoryLimit(entries: 2_000_000, bytes: 512_000_000)
+
+    /// Throws when `encoded`, changes or a saved document, holds more. What
+    /// another device wrote goes through this before Automerge reads it.
+    func check(_ encoded: Data) throws {
+        var chunks = ByteReader(encoded), entries: UInt64 = 0, bytes = 0
+        while !chunks.isAtEnd {
+            let chunk = try chunks.chunk()
+            var content = chunk.content
+            if chunk.type == .compressedChange { content = try Wire.decompressRaw(content, limit: self.bytes - bytes) }
+            bytes += content.count
+            var reader = ByteReader(content), most: UInt64 = 0
+            // A document has the columns of its changes, then those of its
+            // operations.
+            let layouts = try chunk.type == .document ? reader.documentColumns() : [reader.changeColumns()]
+            for column in layouts.joined() {
+                var values = try reader.bytes(column.size)
+                if column.isCompressed {
+                    values = try Wire.decompressRaw(values, limit: self.bytes - bytes)
+                    bytes += values.count
+                }
+                var rest = ByteReader(values)
+                most = max(most, try rest.entries(of: column, limit: self.entries))
+            }
+            entries += most
+            guard entries <= self.entries, bytes <= self.bytes else { throw Wire.CompressionError.tooLarge }
+        }
+    }
+}
+
 extension Document {
     /// Throws unless every device can go on with this document: it loads
     /// again, no change in it waits for another, and each change after `known`
     /// builds on its actor's last one, numbers its operations from right after
     /// those it builds on, and increments nothing in a list. Automerge applies
     /// changes that break these rules, and a later edit, a merge, or loading
-    /// the document again then fails for good, or stops the app.
-    func requireSound(since known: Set<ChangeHash>) throws {
+    /// the document again then fails for good, or stops the app. The document
+    /// must also keep to `limit`.
+    func requireSound(since known: Set<ChangeHash>, within limit: HistoryLimit = .merged) throws {
         // First, because this throws where saving would stop the app.
         var changes = ByteReader(try encodeChangesSince(heads: known)), read: [Data: ChangeNumbers] = [:]
         while !changes.isAtEnd {
@@ -31,6 +74,7 @@ extension Document {
             read[change.hash] = change
         }
         let saved = save()
+        try limit.check(saved)
         var rest = ByteReader(saved)
         // A change that waits is saved as a chunk of its own.
         guard try rest.chunk().type == .document, rest.isAtEnd, try Document(saved).heads() == heads() else { throw SyncError.damaged("document") }
@@ -124,14 +168,8 @@ private struct ChangeNumbers {
         }
         hash = Data(SHA256.hash(data: Data([ByteReader.ChunkType.change.rawValue]) + ByteReader.encode(UInt64(content.count)) + content))
         var reader = ByteReader(content)
-        deps = try (0..<reader.count()).map { _ in try reader.bytes(32) }
-        actor = try reader.bytes(reader.count())
-        number = try reader.number()
-        firstOperation = try reader.number()
-        _ = try reader.number() // the time
-        _ = try reader.bytes(reader.count()) // the message
-        for _ in 0..<(try reader.count()) { _ = try reader.bytes(reader.count()) } // the other actors
-        let columns = try (0..<reader.count()).map { _ in (kind: try reader.number(), size: try reader.count()) }
+        (deps, actor, number, firstOperation) = try reader.changeStart()
+        let columns = try reader.columns()
         // Every operation has an action. It has a key unless it's in a list
         // or a text.
         var actions: [Run<UInt64>] = [], keys: [Run<Int>] = []
@@ -190,6 +228,69 @@ private struct ByteReader {
         guard count <= rest.count else { throw SyncError.damaged("change") }
         defer { rest = rest.dropFirst(count) }
         return Data(rest.prefix(count))
+    }
+
+    struct Column {
+        var kind: UInt64
+        var size: Int
+        var isCompressed: Bool { kind & 8 != 0 }
+    }
+
+    mutating func columns() throws -> [Column] { try (0..<count()).map { _ in Column(kind: try number(), size: try count()) } }
+
+    /// What comes before a change's columns.
+    mutating func changeStart() throws -> (deps: [Data], actor: Data, number: UInt64, firstOperation: UInt64) {
+        let deps = try (0..<count()).map { _ in try bytes(32) }, actor = try bytes(count()), number = try self.number(), firstOperation = try self.number()
+        _ = try self.number() // the time
+        _ = try bytes(count()) // the message
+        for _ in 0..<(try count()) { _ = try bytes(count()) } // the other actors
+        return (deps, actor, number, firstOperation)
+    }
+
+    mutating func changeColumns() throws -> [Column] {
+        _ = try changeStart()
+        return try columns()
+    }
+
+    /// Those of the document's changes, and those of its operations.
+    mutating func documentColumns() throws -> [[Column]] {
+        for _ in 0..<(try count()) { _ = try bytes(count()) } // the actors
+        for _ in 0..<(try count()) { _ = try bytes(32) } // the heads
+        return try [columns(), columns()]
+    }
+
+    /// How many values a column has. The lowest three bits of its kind say
+    /// how it's encoded. A group's values are how many entries of other
+    /// columns belong to each row, so they count too.
+    mutating func entries(of column: Column, limit: UInt64) throws -> UInt64 {
+        enum Kind { static let group: UInt64 = 0, boolean: UInt64 = 4, text: UInt64 = 5, raw: UInt64 = 7 }
+        let kind = column.kind & 7
+        var rows: UInt64 = 0, members: UInt64 = 0
+        func add(_ count: UInt64, to sum: inout UInt64) throws {
+            guard count <= limit - sum else { throw Wire.CompressionError.tooLarge }
+            sum += count
+        }
+        if kind == Kind.raw { return 0 }
+        while !isAtEnd {
+            // Turns of false and true, each with its length.
+            if kind == Kind.boolean {
+                try add(number(), to: &rows)
+                continue
+            }
+            let run = try signedNumber()
+            try add(run == 0 ? number() : run.magnitude, to: &rows)
+            guard run != 0 else { continue }
+            for _ in 0..<(run > 0 ? 1 : run.magnitude) {
+                if kind == Kind.text { _ = try bytes(count()) } else {
+                    let value = try number()
+                    guard kind == Kind.group, value > 0 else { continue }
+                    let times = run > 0 ? run.magnitude : 1
+                    guard value <= limit else { throw Wire.CompressionError.tooLarge }
+                    try add(value * times, to: &members)
+                }
+            }
+        }
+        return max(rows, members)
     }
 
     /// Seven bits in each byte, the lowest first.

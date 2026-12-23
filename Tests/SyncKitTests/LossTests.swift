@@ -437,4 +437,20 @@ import Testing
         for _ in 0..<4 { try await phone.sync() }
         #expect(try await phone.engine.main.droppedBlobs().isEmpty)
     }
+
+    /// The person undoes the deletion of a photo while its objects are being
+    /// deleted. This device had the file.
+    @Test func anUndoWhileABlobIsCollectedKeepsIt() async throws {
+        let vault = TestVault(), hook = HookStore(vault.store), mac = try TestDevice("Mac", hook, vault.clock), id = entityID("album:a")
+        try await mac.engine.start(savedCode: vault.code)
+        let photo = try await mac.engine.attach(content(100, seed: 7), to: id, as: "x")
+        for _ in 0..<2 { try await mac.sync(); try await mac.engine.uploadBlobs() }
+        try await mac.set("album:a", "blob.x", nil)
+        let once = Once()
+        hook.on(delete: { name in if name.contains("blob/"), once.take() { try await mac.set("album:a", "blob.x", photo.description) } })
+        for _ in 0..<4 { try await mac.sync(); try await mac.engine.uploadBlobs(); vault.clock.advance(days: 1) }
+        #expect(once.take() == false)
+        #expect(try await mac.value("album:a", "blob.x") == photo.description)
+        #expect(try await mac.blob(photo) == content(100, seed: 7))
+    }
 }

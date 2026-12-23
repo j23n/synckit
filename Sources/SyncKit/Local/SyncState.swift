@@ -72,6 +72,9 @@ struct SyncState: Codable, Sendable, Equatable {
     /// Another device changed the recovery code, and the app hasn't handled
     /// that yet.
     var isCodeChanged = false
+    /// Entities that came back after they were deleted, until the person says
+    /// whether to keep them. `nil` for none.
+    var returned: Set<EntityID>?
     /// The keyring changes this device wrote, each kept until its
     /// version can't lose any more.
     var pending: [PendingRecord] = []

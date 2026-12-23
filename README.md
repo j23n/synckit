@@ -61,7 +61,7 @@ try await engine.uploadBlobs()
 
 **What the app must show** is in ["What an app shows"](#what-an-app-shows): a row for everything a report or an error says that only the person can act on.
 
-**When something deleted comes back.** `revived` names the entities that one device deleted and another edited without knowing. They stay, so nothing is lost. `revival(of:)` says which devices those were: the app says that the entity is back, and may ask whether to keep it.
+**When something deleted comes back.** `revived` names the entities that one device deleted and another edited without knowing. They stay, so nothing is lost. `revival(of:)` says which devices those were, and `returned()` lists them until the app calls `keep(_:)` or deletes them again. The app says that the entity is back, and lets the person delete it.
 
 **When devices disagree.** If two devices removed each other, any other device of the vault names both in `heldFor`, and the person removes the lost one there. Without a third device, the person enters the recovery code on one they still have (`recover(with:keeping:keepingEdits:side:acceptingLosses:)`), which keeps everything it has. A new device asks `keyringSides(with:)` first and shows the lists of devices to pick from. If the recovery code was changed on two devices at once, the person adds the other side's devices again, and the app calls `giveUpOtherSides()`.
 
@@ -80,7 +80,7 @@ SyncKit decides what it can. The rest is in each `SyncReport` and in the errors 
 | In a report | What the app does |
 | --- | --- |
 | `changed` | Works its own tables or files out again, then calls `handled(_:)`. Nothing to show. |
-| `revived` | Says that the entity is back and which devices deleted and edited it (`revival(of:)`). It may ask whether to keep it. |
+| `revived` | Says that the entity is back and which devices deleted and edited it (`revival(of:)`), with a way to delete it. `returned()` has them all until then. |
 | `tooLarge` | Names the entity, and asks the person to split what it holds and to delete it on each device. |
 | `rejected` | Once an object stays there: says that something in the store is damaged or missing. |
 | `behind` | Once a device stays there for days: names it, because its changes don't arrive. |
@@ -113,7 +113,7 @@ SyncKit decides what it can. The rest is in each `SyncReport` and in the errors 
 | `KeychainSecretStore.Failure` | Tries again later: the Keychain may be locked. Never deletes the folder for it. |
 | `CloudDataCleared` | Asks whether to go on with sync, then calls `startAgain()`. |
 | `CloudAccountChanged` | Asks whether the library should move to the account that is signed in, then calls `startAgain()`. |
-| `ObjectStoreError.unavailable` | Says that the other devices can't be reached. Tries again by itself. |
+| `ObjectStoreError.unavailable` | Says that the other devices can't be reached. Tries again by itself. With `CloudKitObjectStore.storageFull` or `.signedOut` as the reason, only the person can end it: asks them to. |
 
 Every app also shows the devices from `devices()` with a way to remove one, when it last synced, and a way to change the recovery code. Each field and error is documented where it's declared.
 

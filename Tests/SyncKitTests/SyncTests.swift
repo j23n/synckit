@@ -357,6 +357,13 @@ import Testing
         }
         #expect(try await devices[0].value(photo.description, "place") == "Rome")
         #expect(try await devices[1].value(photo.description, "caption") == "Holiday")
+        // It stays listed where it was gone until the person decides there.
+        try await devices[0].restart()
+        #expect(try await devices[0].engine.returned() == [photo])
+        #expect(try await devices[1].engine.returned().isEmpty)
+        try await devices[0].engine.keep(photo)
+        try await devices[0].restart()
+        #expect(try await devices[0].engine.returned().isEmpty)
         // Deleted again, now that both edits are known, it stays gone.
         try await devices[1].engine.delete(photo)
         try await vault.settle(devices)

@@ -54,6 +54,24 @@ extension SyncEngine {
         try main.change { state in
             try main.handledChanges(through: report.lastChange)
             if report.recoveryCodeChanged { state.isCodeChanged = false }
+            if !report.revived.isEmpty { state.returned = (state.returned ?? []).union(report.revived) }
+        }
+    }
+
+    /// The entities that came back after they were gone from this device, from
+    /// every report that was handled. Each stays here until ``keep(_:)``, or until it's
+    /// deleted again, so that the person can be asked about it at any time.
+    public func returned() throws -> Set<EntityID> {
+        guard let returned = state.returned else { return [] }
+        return try returned.filter { try main.entity($0).map { !$0.isDead } ?? false }
+    }
+
+    /// The person wants to keep an entity that came back (``returned()``).
+    public func keep(_ id: EntityID) throws {
+        guard state.returned?.contains(id) == true else { return }
+        try main.change { state in
+            state.returned?.remove(id)
+            if state.returned?.isEmpty == true { state.returned = nil }
         }
     }
 

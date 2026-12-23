@@ -10,7 +10,7 @@ import Testing
     private static let environment = ProcessInfo.processInfo.environment
     static let seeds: Range<Int> = {
         let first = environment["SYNCKIT_SEED"].flatMap(Int.init) ?? 1, count = environment["SYNCKIT_CHAOS"].flatMap(Int.init) ?? 0
-        return first..<first + max(count, 4)
+        return first..<first + (count > 0 ? count : 4)
     }()
 
     /// The second device is lost, and nobody uses it again.
@@ -242,7 +242,11 @@ private final class History {
                 let report = try await device.sync()
                 for id in report.heldFor { try await device.engine.trust(id) }
                 if report.isWaiting || !report.waitingFor.isEmpty || !report.heldFor.isEmpty { problems.append("\(device.name) waits") }
-                if report.isKeyringDisputed || report.isLeftOut || !report.behind.isEmpty { problems.append("\(device.name) isn't with the others") }
+                if report.isKeyringDisputed { problems.append("\(device.name) is on a side") }
+                if report.isLeftOut { problems.append("\(device.name) is left out") }
+                // As above, a removed device's last edits may be gone.
+                let current = Set(await device.engine.devices().map(\.id))
+                if !report.behind.isDisjoint(with: current) { problems.append("\(device.name) is behind") }
             }
             counts.append(vault.store.names("keys").count)
             vault.clock.advance(days: 1.5)

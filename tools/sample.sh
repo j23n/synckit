@@ -49,9 +49,12 @@ print([r["identifier"] for r in json.load(sys.stdin)["runtimes"] if r["isAvailab
     xcrun simctl bootstatus "$simulator" -b >/dev/null
     xcrun simctl status_bar "$simulator" override --time 9:41 --batteryLevel 100 --batteryState charged
     xcrun simctl install "$simulator" "$data/Build/Products/Debug-iphonesimulator/Sample.app"
+    # The first start takes longer than the others.
+    xcrun simctl launch "$simulator" org.example.synckit.sample -picture welcome >/dev/null
+    sleep 15
     for name in $pictures; do
       xcrun simctl launch --terminate-running-process "$simulator" org.example.synckit.sample -picture "$name" >/dev/null
-      sleep 2
+      sleep 4
       xcrun simctl io "$simulator" screenshot "$out/${device%%:*}-$name.png" 2>/dev/null
     done
     xcrun simctl delete "$simulator"

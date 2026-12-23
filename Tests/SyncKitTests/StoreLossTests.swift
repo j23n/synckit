@@ -60,6 +60,48 @@ final class ViewStore: ObjectStore, @unchecked Sendable {
         #expect(try await new.value("person:ada", "note") == "x")
     }
 
+    /// The store loses what a removed iPhone wrote, and the Mac, the only one
+    /// that has read it, goes back to a backup. The iPad still waits for it.
+    @Test func aNewDeviceGetsWhatOnlyABackupHas() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1]
+        try await phone.set("person:ada", "phone", "1")
+        try await vault.settle(devices)
+        try await mac.engine.remove(await phone.id)
+        let backup = try await mac.backup(), pad = try vault.device("iPad")
+        try await pad.set("person:ada", "pad", "1")
+        vault.store.hide { $0.hasPrefix("log/") || $0.hasPrefix("snap/") }
+        try await vault.pair(pad, via: mac, keepingEdits: true)
+        #expect(await pad.engine.phase == .catchingUp)
+        try await mac.set("person:ada", "mac", "1")
+        try await mac.sync()
+        for name in vault.store.names("log") + vault.store.names("snap") { vault.store.all[name] = nil }
+        vault.store.hide()
+        try await mac.restore(backup)
+        for _ in 0..<8 { try await vault.settle([mac, pad], rounds: 1); vault.clock.advance(days: 1.5) }
+        #expect(await pad.engine.phase == .on)
+        for device in [mac, pad] {
+            #expect(try await device.value("person:ada", "phone") == "1")
+            #expect(try await device.value("person:ada", "pad") == "1")
+        }
+        try await expectSame([mac, pad])
+    }
+
+    /// The same with a deletion that the iPad hasn't read.
+    @Test func aDeletionThatOnlyABackupHasCounts() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone", "iPad"), mac = devices[0], phone = devices[1], pad = devices[2]
+        try await phone.engine.delete(entityID("person:ada"))
+        try await vault.settle([phone, mac])
+        try await mac.engine.remove(await phone.id)
+        let backup = try await mac.backup()
+        try await mac.set("note:hello", "mac", "1")
+        try await mac.sync()
+        for name in vault.store.names("log") + vault.store.names("snap") { vault.store.all[name] = nil }
+        try await mac.restore(backup)
+        for _ in 0..<10 { try await vault.settle([mac, pad], rounds: 1); vault.clock.advance(days: 1.5) }
+        for device in [mac, pad] { #expect(try await device.contents()["person:ada"] == nil) }
+        try await expectSame([mac, pad])
+    }
+
     /// The person deletes the app's data in iCloud and goes on, while the Mac
     /// hasn't read the iPhone's last edit.
     @Test func goingOnAfterClearingLosesNoEdit() async throws {

@@ -212,6 +212,13 @@ extension SyncEngine {
             report.isWaiting = true
             return try await askForMissing(expected, applied: fresh.state.applied, id, newKeys, session)
         }
+        if rebuild.former != nil {
+            // What this device had read before stays, and what the store lacks
+            // of it goes out again. So it has read those logs, and says so:
+            // new devices may be waiting for them, and nobody else may know.
+            let known = session.counted(state.applied, state.lastTags).filter { $0.key != device && $0.value > fresh.state.applied[$0.key] ?? 0 }
+            if !known.isEmpty { try fresh.change { for (writer, number) in known { $0.apply(writer, number, state.tag(of: writer, number)) } } }
+        }
         try install(fresh, keeping: rebuild.former == nil ? .withAllBlobs : .withNewBlobs, sendingAll: rebuild.former?.hasTwoHistories == true) { state in
             state.device = id
             (state.applied, state.tags) = ([:], [:])
@@ -313,8 +320,9 @@ extension SyncEngine {
 
             for entity in mine {
                 let known = try main.entity(entity.id)
-                // Erased meanwhile, or never sent: gone either way.
-                if try known == nil && (entity.isDead || main.isErased(entity.id)) { continue }
+                // Erased meanwhile, or deleted in another vault. The store may
+                // have lost a deletion in this one, and others lack it.
+                if try known == nil && (main.isErased(entity.id) || (entity.isDead && keeping == .withAllBlobs)) { continue }
                 var target = try known ?? newEntity(entity.id)
                 try target.document.merge(other: entity.document)
                 target.add(entity.marks.map(\.tombstone), sent: false)

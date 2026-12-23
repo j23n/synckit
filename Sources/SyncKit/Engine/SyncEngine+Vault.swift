@@ -497,8 +497,15 @@ extension SyncEngine {
             if var session {
                 session.removing = id
                 var ignored = SyncReport()
-                // It starts over once it holds nothing back any more.
-                do { try await readLogs(session, into: main, &ignored) } catch SyncError.replaced where state.isHolding {}
+                do { try await readLogs(session, into: main, &ignored) } catch SyncError.replaced {
+                    // The store shows only now that this device's database
+                    // went back. It starts over with the next sync, or once
+                    // it holds nothing back any more.
+                    if !state.isHolding {
+                        try main.change { $0.mustStartOver = true }
+                        throw SyncError.notReady
+                    }
+                }
             }
             try await coverLogs(of: id)
             try await writeKeyring(.remove([id: lastLog(of: id)]))

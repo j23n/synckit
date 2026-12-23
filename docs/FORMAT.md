@@ -500,7 +500,7 @@ It also says whether an object is **safe** (`isStored`): held by the service, an
 
 | Store | Notes |
 | --- | --- |
-| A folder (`FolderObjectStore`) | Files are written beside their name, then hard-linked into place. For iCloud Drive the app passes a `FolderAccess` that coordinates access and downloads files first, for a folder outside `Documents/`. SyncKit doesn't include one yet. |
+| A folder (`FolderObjectStore`) | Files are written beside their name, then hard-linked into place. For iCloud Drive the app passes a `FolderAccess` that coordinates access and downloads files first, for a folder outside `Documents/`: `CoordinatedFolderAccess` writes a file elsewhere on the volume, then moves it into place. |
 | CloudKit, the private database (`CloudKitObjectStore`) | One record of type `SealedObject` per object, in a zone of its own. The record's name is the object's, with `.` in place of `/`. The object is in the field `data`, or in the asset `file` when it's over 200,000 bytes. A record that exists is never overwritten. |
 
 When the person deletes the app's data in iCloud's settings, the CloudKit store uploads nothing until the app has asked whether they want to go on. The same holds when another iCloud account is signed in than the one its list of names is of.

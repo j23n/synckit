@@ -7,12 +7,13 @@ End-to-end encrypted sync for the j23n apps; the README says what it does and ho
 ## Rules
 
 - **docs/FORMAT.md and the code say the same.** A change to what goes into the store, or to the rules by which devices read it, changes both in one commit. Until the first app ships with format 1, a change needs no migration. After that, it needs a new format version.
-- **Nothing here knows an app.** What an app needs goes into its `SyncApp`, `ObjectStore`, `FolderAccess` or `SecretStore`. Check a new idea against three kinds of app: files with natural keys, many small records, and a library of large photos.
+- **Nothing here knows an app.** What an app needs goes into its `SyncApp`, `ObjectStore`, `FolderAccess` or `SecretStore`. What every app needs the same way is here: `KeychainSecretStore`, `CoordinatedFolderAccess`. Check a new idea against three kinds of app: files with natural keys, many small records, and a library of large photos.
 - **No cryptography of our own.** Use CryptoKit's API, which swift-crypto has on Linux.
 - **No dependencies** besides swift-crypto, automerge-swift and SQLCipher. zlib is the system's.
 - **Nothing readable on the disk.** What this device keeps goes into the database or a `BlobFile`, never into a plain file.
 - Everything builds and tests on Linux. Apple-only code goes inside `#if canImport(Darwin)`, `#if canImport(CryptoKit)` or `#if canImport(CloudKit)`, and only a Mac checks it: run `tools/ci-macos.sh` there. GitHub's CI starts only by hand.
 - **Every step is one transaction** (`Replica.change`), with the objects it sends in the outbox. The app can stop anywhere.
+- **What an app shows** is the table in the README. A new field of `SyncReport` or a new error that the person has to act on gets a row there in the same commit.
 - **The store lies about nothing but shows things late.** Never take a missing object as proof that it was deleted, and never throw a device's edits away because the store lacks something.
 - Automerge: never give two different changes the same actor and number (`SyncEngine.actor`). Object IDs of one document mean nothing in another. Don't use `forkAt`: it crashes on some histories in 0.7.2.
 - No force unwraps outside tests. Swift 6 language mode, no warnings. Swift Testing.

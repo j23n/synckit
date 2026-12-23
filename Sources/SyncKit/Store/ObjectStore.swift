@@ -41,15 +41,21 @@ extension ObjectStore {
 }
 
 /// How ``FolderObjectStore`` reaches its folder. The default is the local
-/// file system. An app whose folder is in iCloud Drive passes an access that
-/// coordinates reads and writes and downloads files first.
+/// file system. An app whose folder is in iCloud Drive passes a
+/// ``CoordinatedFolderAccess``, which coordinates reads and writes and
+/// downloads files first.
 public protocol FolderAccess: Sendable {
     /// The paths of every file under `folder`, relative to it, with `/`.
+    /// Empty for a folder that nobody has made yet. Throws when it can't tell,
+    /// such as for a picked folder that can't be reached, and never returns
+    /// an empty list then: a store that shows nothing looks like one that
+    /// lost everything.
     func listFiles(in folder: URL) async throws -> [String]
     func fileExists(at url: URL) async -> Bool
     func readData(at url: URL) async throws -> Data
-    /// Writes a new file atomically: beside its name, then moved into place.
-    /// Returns false when a file is already there.
+    /// Writes a new file so that nobody sees half of it: elsewhere on the
+    /// volume first, then moved or linked into place. Returns false when a
+    /// file is already there.
     func createFile(at url: URL, with data: Data) async throws -> Bool
     /// Deletes a file, if it's there, and the folders it was in that are
     /// empty now, up to `folder`, which stays.
@@ -63,7 +69,9 @@ extension FolderAccess {
     public func isUploaded(at url: URL) async throws -> Bool { true }
 }
 
-/// The local file system, for tests and for trying sync on one Mac.
+/// The local file system, for tests and for trying sync on one Mac. It
+/// can't tell a folder that it can't reach from one that nobody has made, so
+/// a folder that may be out of reach needs a ``CoordinatedFolderAccess``.
 public struct LocalFolderAccess: FolderAccess {
     public init() {}
 

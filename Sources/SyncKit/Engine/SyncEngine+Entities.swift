@@ -192,7 +192,9 @@ extension SyncEngine {
         }
         entity.dropSurplusMarks()
         let heads = entity.heads
-        guard heads != before || entity.marks != marks else { return }
+        // After a merge that failed, all of the document goes out again, also
+        // when nothing in it is new here: the other device needs it.
+        guard heads != before || entity.marks != marks || !wasMerged else { return }
         if heads != before { try entity.document.requireSound(since: wasMerged ? start : []) }
         // What arrived needn't be sent again, unless it's mixed with edits
         // that haven't gone out.

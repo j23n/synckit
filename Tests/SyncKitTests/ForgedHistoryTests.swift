@@ -225,4 +225,33 @@ import Testing
         }
         try await expectSame([mac, pad])
     }
+
+    /// Two devices got clashing histories with the same key. One edits it, and
+    /// the other has the chosen history already.
+    @Test(arguments: 0..<6) func anEditAfterAClashReachesTheOtherDevice(seed: Int) async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPad", "iPhone"), honest = Array(devices[0..<2]), phone = devices[2]
+        let thief = try await Thief(phone, vault), actor = SyncEngine.newActor(thief.id)
+        var covers = await phone.engine.state.applied
+        covers[thief.id, default: 0] += 1
+        for (index, device) in honest.enumerated() {
+            let document = Document()
+            document.actor = actor
+            try document.put(obj: .ROOT, key: "k", value: .String("\(seed) \(index)"))
+            document.commitWith(message: nil, timestamp: vault.clock.now)
+            let snapshot = "snap/\(thief.id)/\(Self.uuid())"
+            try await thief.write(snapshot + "/1", SnapshotPart(entities: [.init(entity: "doc:a", document: document.save())]))
+            try await thief.write(snapshot + "/index", SnapshotIndex(covers: covers, tags: [:], at: Date(), parts: 1, dropped: [], erased: Data()))
+            try await device.sync()
+            for name in try await thief.store.list("snap/\(thief.id)/") { try await thief.store.delete(name) }
+        }
+        try await honest[0].engine.remove(thief.id)
+        for device in honest { try await device.sync() }
+        try await honest[seed % 2].set("doc:a", "k", "edited")
+        for _ in 0..<20 { try await vault.settle(honest, rounds: 1); vault.clock.advance(days: 1.5) }
+        try await expectSame(honest)
+        // They don't go on sending it to each other.
+        let writes = vault.store.names("log").count
+        for _ in 0..<3 { try await vault.settle(honest, rounds: 1) }
+        #expect(vault.store.names("log").count == writes)
+    }
 }

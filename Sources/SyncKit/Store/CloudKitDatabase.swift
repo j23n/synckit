@@ -121,8 +121,8 @@ actor CloudKitDatabase: CloudDatabase {
         case .userDeletedZone: CloudError.cleared
         case .changeTokenExpired: CloudError.tokenExpired
         case .operationCancelled: CancellationError()
-        case .notAuthenticated: CloudError.unavailable("Sign in to iCloud on this device")
-        case .quotaExceeded: CloudError.unavailable("Your iCloud storage is full")
+        case .notAuthenticated: CloudError.unavailable(CloudKitObjectStore.signedOut)
+        case .quotaExceeded: CloudError.unavailable(CloudKitObjectStore.storageFull)
         case .networkUnavailable, .networkFailure: CloudError.unavailable("No connection")
         case .serviceUnavailable, .requestRateLimited, .zoneBusy, .accountTemporarilyUnavailable: CloudError.unavailable("iCloud is busy")
         default: CloudError.unavailable(error.localizedDescription)

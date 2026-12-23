@@ -55,6 +55,13 @@ public struct CloudAccountChanged: Error, Equatable, Sendable {
 /// list is saved in `folder`, encrypted. It's safe to lose: then all names are
 /// fetched again.
 public actor CloudKitObjectStore: ObjectStore {
+    /// The reason in ``ObjectStoreError/unavailable(_:)`` when nobody is signed
+    /// in to iCloud. It ends only when the person signs in.
+    public static let signedOut = "Sign in to iCloud on this device"
+    /// The reason when the person's iCloud has no room left. Nothing more goes
+    /// up until they make some.
+    public static let storageFull = "Your iCloud storage is full"
+
     private let database: any CloudDatabase
     private let saved: SavedListing
     private let interval: TimeInterval

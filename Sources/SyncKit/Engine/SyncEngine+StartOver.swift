@@ -92,8 +92,9 @@ extension SyncEngine {
         }
         guard var replacing = state.replacing, let stored = try secrets.read(Self.keyName(replacing.id)) else { return }
         if session.ring.isCurrent(device) {
-            // The snapshot would give away what this device holds back.
-            guard !state.isHolding else {
+            // The snapshot would give away what this device holds back. And the
+            // others wouldn't take a new ID that a void version adds.
+            guard !state.isHolding, !isVoided else {
                 report.isWaiting = true
                 return
             }
@@ -181,6 +182,7 @@ extension SyncEngine {
         let url = Self.rebuildFile(folder)
         Replica.remove(at: url)
         let fresh = try Replica(url: url) { _ in main.key }
+        (fresh.largestDocument, fresh.edited, fresh.merged) = (main.largestDocument, main.edited, main.merged)
         try fresh.change { $0.device = id }
         return fresh
     }
@@ -270,6 +272,10 @@ extension SyncEngine {
                         guard note(error, log.name, &report) else { throw error }
                         continue
                     }
+                    do { try body.check(within: main.merged) } catch {
+                        report.rejected.insert(log.name)
+                        continue
+                    }
                     try main.change { state in
                         guard let index = state.formers.firstIndex(where: { $0.id == former.id }) else { return }
                         var isComplete = true
@@ -307,6 +313,7 @@ extension SyncEngine {
         var before: [EntityID: Set<String>] = [:]
         try main.change { state in
             let mine = keeping == .nothing ? [] : try main.allIDs().compactMap { try main.entity($0) }
+            let overfull = keeping == .nothing ? [] : try main.overfull(), kept = Set(overfull.compactMap(\.erasedName))
             for id in try main.livingIDs(kind: nil) { before[id] = try main.entity(id).map { Set($0.heads.map(\.debugDescription)) } }
             let dropped = try (main.droppedBlobs() + main.restoredBlobs() + fresh.restoredBlobs()).map(\.blob)
             try change(&state)
@@ -315,7 +322,9 @@ extension SyncEngine {
             try main.removeAllEntities()
             // The store may have lost the log that deleted one.
             for id in try fresh.allIDs() where try !main.isErased(id) { if let entity = try fresh.entity(id) { try main.save(entity) } }
-            try main.addErased(fresh.erasedNames(), in: nil)
+            for id in try overfull + fresh.overfull() { try main.noteOverfull(id) }
+            // Another device may have erased one without knowing all of it.
+            try main.addErased(fresh.erasedNames().filter { !kept.contains($0) }, in: nil)
             for dropped in try fresh.droppedBlobs() { try main.drop(dropped.blob) }
 
             for entity in mine {
@@ -324,9 +333,17 @@ extension SyncEngine {
                 // have lost a deletion in this one, and others lack it.
                 if try known == nil && (main.isErased(entity.id) || (entity.isDead && keeping == .withAllBlobs)) { continue }
                 var target = try known ?? newEntity(entity.id)
-                target.merge(entity.document, by: state.device, at: now, limit: main.largestMerged)
+                target.merge(entity.document, by: state.device, at: now, limit: main.largestMerged, within: main.merged)
                 target.add(entity.marks.map(\.tombstone), sent: false)
                 target.dropSurplusMarks()
+                // Nobody could read a snapshot with one that's too big. The
+                // others may have left out what this device added, so it keeps
+                // its own.
+                let saved = target.document.save()
+                if known != nil, saved.count >= main.largestMerged || (try? main.merged.check(saved)) == nil {
+                    try main.noteOverfull(entity.id)
+                    (target.document, target.published) = (entity.document, nil)
+                }
                 try main.save(target)
             }
             if sendingAll { try main.sendEverythingAgain() }

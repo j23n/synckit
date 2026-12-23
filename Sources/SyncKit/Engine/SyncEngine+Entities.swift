@@ -62,6 +62,7 @@ extension SyncEngine {
         report.changed = Set(changes.map(\.id))
         report.revived = Set(changes.filter(\.isRevived).map(\.id))
         report.lastChange = changes.last?.number ?? 0
+        report.tooLarge = Set(try main.overfull())
         report.recoveryCodeChanged = state.isCodeChanged
     }
 
@@ -95,7 +96,7 @@ extension SyncEngine {
         }
         if entity.heads != before {
             // The others would refuse it.
-            do { try entity.document.requireSound(since: before, within: isDeletion ? .merged : .edited) } catch Wire.CompressionError.tooLarge { throw SyncError.tooLarge(id) } catch { throw SyncError.unsound(id) }
+            do { try entity.document.requireSound(since: before, within: isDeletion ? main.merged : main.edited) } catch Wire.CompressionError.tooLarge { throw SyncError.tooLarge(id) } catch { throw SyncError.unsound(id) }
             try main.save(entity, isEdit: !isDeletion)
         }
         return result
@@ -106,7 +107,8 @@ extension SyncEngine {
     /// app starts again. An edit made on another
     /// device that didn't know brings it back.
     ///
-    /// The document of one with a natural key stays, without its blobs.
+    /// The document of one with a natural key stays, without its blobs,
+    /// unless it's too big for even that change.
     public func delete(_ id: EntityID) throws {
         try requireEditing()
         try main.change { state in try delete(id, &state) }
@@ -115,17 +117,17 @@ extension SyncEngine {
     private func delete(_ id: EntityID, _ state: inout SyncState) throws {
         guard let existing = try main.entity(id), !existing.isDead else { return }
         if !id.isRandom {
-            try edit(id, &state, isDeletion: true) { document in
-                for key in document.keys(obj: .ROOT) where key.hasPrefix(BlobReference.fieldPrefix) { try document.delete(obj: .ROOT, key: key) }
-            }
+            do {
+                try edit(id, &state, isDeletion: true) { document in
+                    for key in document.keys(obj: .ROOT) where key.hasPrefix(BlobReference.fieldPrefix) { try document.delete(obj: .ROOT, key: key) }
+                }
+            } catch SyncError.tooLarge {}
         }
         guard var entity = try main.entity(id) else { return }
-        if entity.heads.count > Tombstone.mostHeads {
-            // A change on top of all of them leaves one.
-            entity.document.actor = actor
-            try entity.document.touch(at: now)
-        }
-        entity.add([Tombstone(heads: entity.heads.raw(), at: now, device: state.device)], sent: false)
+        // Together they name all heads. To join those with a change could make
+        // the document too big.
+        let heads = entity.heads.raw(), size = Tombstone.mostHeads * 32
+        entity.add(stride(from: 0, to: heads.count, by: size).map { Tombstone(heads: Data(heads.dropFirst($0).prefix(size)), at: now, device: state.device) }, sent: false)
         entity.dropSurplusMarks()
         try main.save(entity)
     }
@@ -152,16 +154,34 @@ extension SyncEngine {
     // MARK: Applying what other devices sent
 
     /// Adds news about an entity to `replica`. Call inside its
-    /// ``Replica/change(_:)``. Throws ``SyncError/incomplete`` when the
-    /// changes build on some that aren't there.
+    /// ``Replica/change(_:)``, after a ``HistoryLimit`` has let the changes or
+    /// the document through. Throws ``SyncError/incomplete`` when the changes
+    /// build on some that aren't there.
+    ///
+    /// What would make the document too big is left out, and the entity noted
+    /// as ``Replica/overfull()``. Otherwise nothing else in that log, or after
+    /// it, would ever arrive.
     ///
     /// - Parameter isSent: whether the other devices get it without this one.
-    func receive(_ name: String, changes: Data? = nil, heads expected: Data? = nil, document: Data? = nil, tombstones: [Tombstone],
+    func receive(_ name: String, changes: Data? = nil, heads: Data? = nil, document: Data? = nil, tombstones: [Tombstone],
                  isSent: Bool = true, into replica: Replica) throws {
         // An ID that this version can't read may belong to a newer one. To
         // skip it would lose it: a snapshot would cover the log without it.
         guard let id = EntityID(name) else { throw SyncError.damaged(name) }
         guard try !replica.isErased(id) else { return }
+        do { try merge(id, changes: changes, heads: heads, document: document, tombstones: tombstones, isSent: isSent, into: replica) } catch {
+            switch error {
+            case SyncError.tooLarge, Wire.CompressionError.tooLarge: try replica.noteOverfull(id)
+            // It builds on something that was left out.
+            case SyncError.incomplete where try replica.isOverfull(id): break
+            default: throw error
+            }
+            try merge(id, tombstones: tombstones, isSent: isSent, into: replica)
+        }
+    }
+
+    private func merge(_ id: EntityID, changes: Data? = nil, heads expected: Data? = nil, document: Data? = nil, tombstones: [Tombstone],
+                       isSent: Bool, into replica: Replica) throws {
         let known = try replica.entity(id)
         var entity: StoredEntity
         if let known { entity = known } else {
@@ -177,9 +197,8 @@ extension SyncEngine {
             _ = try document.encodeChangesSince(heads: known)
             for head in expected?.heads() ?? [] where document.change(hash: head) == nil { throw SyncError.incomplete }
         }
-        for encoded in [changes, document].compactMap(\.self) { try HistoryLimit.merged.check(encoded) }
         let start = entity.heads, own = entity.document.fork()
-        var other = try document.map { try Document($0) }, wasMerged = true
+        var other = try document.map { try Document($0) }, wasMerged = true, isNewClash = false
         if let changes {
             do { try apply(changes, to: entity.document) } catch SyncError.incomplete { throw SyncError.incomplete } catch {
                 // They may be a whole history that this one doesn't go with.
@@ -188,20 +207,27 @@ extension SyncEngine {
             }
         }
         if let other {
-            try other.requireSound(since: [])
-            wasMerged = entity.merge(other, by: replica.state.device, at: now, limit: replica.largestMerged)
+            try other.requireSound(since: [], within: replica.merged)
+            let theirs = other.heads(), unmerged = (document: entity.document.fork(), published: entity.published)
+            wasMerged = entity.merge(other, by: replica.state.device, at: now, limit: replica.largestMerged, within: replica.merged)
+            if !wasMerged {
+                // The same one may come again, such as in a snapshot that can
+                // never be read to the end. It has nothing more to give.
+                isNewClash = try replica.noteClash(id, theirs)
+                if !isNewClash { (entity.document, entity.published) = unmerged }
+            }
         }
         entity.dropSurplusMarks()
-        let heads = entity.heads
+        let heads = entity.heads, isChanged = heads != before || entity.marks != marks
         // After a merge that failed, all of the document goes out again, also
         // when nothing in it is new here: the other device needs it.
-        guard heads != before || entity.marks != marks || !wasMerged else { return }
-        if heads != before { try entity.document.requireSound(since: wasMerged ? start : []) }
+        guard isChanged || isNewClash else { return }
+        if heads != before { try entity.document.requireSound(since: wasMerged ? start : [], within: replica.merged) }
         // What arrived needn't be sent again, unless it's mixed with edits
         // that haven't gone out.
         if wasSent, isSent, wasMerged { entity.published = heads.raw() }
         try replica.save(entity)
         let isDead = entity.isDead
-        if !(isDead && (wasDead || known == nil)) { try replica.noteChange(id, isRevived: wasDead && !isDead) }
+        if isChanged, !(isDead && (wasDead || known == nil)) { try replica.noteChange(id, isRevived: wasDead && !isDead) }
     }
 }

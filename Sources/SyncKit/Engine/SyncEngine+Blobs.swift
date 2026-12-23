@@ -484,9 +484,8 @@ extension SyncEngine {
     func collectBlobs(_ session: Session) async throws {
         var stored: [String: [String]]?, guesses = 0
         for (blob, noted) in try main.droppedBlobs() {
-            guard let noted, isSettled(noted, session), let reference = BlobReference(blob), reference != uploading else { continue }
-            // The space here needn't wait for the store.
-            if isOnDevice(reference), try !main.isReferenced(blob) { removeFile(of: reference) }
+            // An edit made since may refer to it again.
+            guard let noted, isSettled(noted, session), let reference = BlobReference(blob), reference != uploading, try !main.isReferenced(blob) else { continue }
             // The store may list a chunk late, so a few that it doesn't list
             // are deleted too. A made-up reference may name 262,144 of them.
             if stored == nil {
@@ -495,8 +494,12 @@ extension SyncEngine {
             var names = Set(stored?[reference.objectPrefix] ?? [])
             if reference.chunks <= Self.mostUnlisted {
                 let unlisted = Set(reference.objectNames).subtracting(names)
-                // The rest with the next sync. One blob always fits.
-                guard guesses == 0 || guesses + unlisted.count <= Self.mostUnlisted else { continue }
+                // The rest with the next sync. One blob always fits, and the
+                // space here needn't wait: the deletion is settled.
+                guard guesses == 0 || guesses + unlisted.count <= Self.mostUnlisted else {
+                    removeFile(of: reference)
+                    continue
+                }
                 guesses += unlisted.count
                 names.formUnion(unlisted)
             }

@@ -83,6 +83,9 @@ public actor SyncEngine {
     var contested: [Keyring.Checked] = []
     /// By device of the version followed, the IDs it had before.
     var formerIDs: [String: Set<String>] = [:]
+    /// Whether whatever this device signs in the keyring is void for the
+    /// others, because one that isn't in the vault any more removed it.
+    var isVoided = false
     /// The keyring versions this device wrote since it last read them all.
     var justWritten: [Keyring.Checked] = []
     /// Keyring versions already decoded, by stored name. A version's name is

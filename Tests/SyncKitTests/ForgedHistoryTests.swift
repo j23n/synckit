@@ -303,4 +303,146 @@ import Testing
         for _ in 0..<3 { try await vault.settle(honest, rounds: 1) }
         #expect(vault.store.names("log").count == writes)
     }
+
+    /// A stolen device's snapshot has a clashing document in its first part and
+    /// junk in its second, so it's never finished and is read in every sync.
+    @Test func aSnapshotThatNeverEndsIsAnsweredOnce() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPad", "iPhone"), honest = Array(devices[0..<2]), phone = devices[2]
+        let thief = try await Thief(phone, vault), actor = SyncEngine.newActor(thief.id)
+        var covers = await phone.engine.state.applied
+        covers[thief.id, default: 0] += 1
+        func document(_ text: String) throws -> Data {
+            let document = Document()
+            document.actor = actor
+            try document.put(obj: .ROOT, key: "k", value: .String(text))
+            document.commitWith(message: nil, timestamp: vault.clock.now)
+            return document.save()
+        }
+        for text in ["one", "two"] {
+            let snapshot = "snap/\(thief.id)/\(Self.uuid())"
+            try await thief.write(snapshot + "/1", SnapshotPart(entities: [.init(entity: "doc:a", document: document(text))]))
+            try await thief.write(snapshot + "/2", SnapshotPart(entities: [.init(entity: "doc:b", document: Data([1]))]))
+            try await thief.write(snapshot + "/index", SnapshotIndex(covers: covers, tags: [:], at: Date(), parts: 2, dropped: [], erased: Data()))
+        }
+        var counts: [Int] = [], changed: [Int] = []
+        for _ in 0..<20 {
+            var news = 0
+            for device in honest { news += try await device.sync().changed.count }
+            changed.append(news)
+            counts.append(vault.store.names("log").count)
+        }
+        #expect(counts[8] == counts[19], "\(counts)")
+        #expect(changed.last == 0, "\(changed)")
+    }
+
+    /// One log with changes to several entities. Each would do, but not all.
+    @Test func aLogWithTooMuchIsRefused() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1]
+        await mac.engine.limitHistories(edited: 1000)
+        let thief = try await Thief(phone, vault), last = await phone.engine.state.applied[thief.id] ?? 0
+        let after = await phone.engine.state.applied.filter { $0.key != thief.id }
+        for (count, isRefused) in [(2, true), (1, false)] {
+            let log = "log/\(thief.id)/\(last + 1)/\(Self.uuid())"
+            try await thief.write(log, LogBody(after: after, operations: (0..<count).map { .init(entity: "doc:\($0)", changes: try Self.packed(1500, by: SyncEngine.newActor(thief.id))) }))
+            #expect(try await mac.sync().rejected == (isRefused ? [log] : []))
+            try await thief.store.delete(log)
+        }
+    }
+
+    /// What an honest device writes at once is split, so that others take it,
+    /// also a new one that reads the snapshot.
+    @Test func muchAtOnceIsSplit() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1], pad = try vault.device("iPad")
+        for device in devices + [pad] { await device.engine.limitHistories(edited: 1000) }
+        for number in 0..<9 {
+            try await mac.engine.edit(entityID("doc:\(number)")) { document in
+                let text = try document.putObject(obj: .ROOT, key: "t", ty: .Text)
+                try document.spliceText(obj: text, start: 0, delete: 0, value: String(repeating: "a", count: 700))
+            }
+        }
+        let before = vault.store.names("log").count
+        try await mac.sync()
+        #expect(vault.store.names("log").count == before + 5)
+        #expect(try await phone.sync().rejected.isEmpty)
+        try await vault.pair(pad, via: mac)
+        try await vault.settle(devices + [pad])
+        try await expectSame(devices + [pad])
+        #expect(try await pad.contents()["doc:8"]?.contains(String(repeating: "a", count: 700)) == true)
+    }
+
+    /// No stolen device: three devices each add a lot offline. Together it's
+    /// too much, and one can't take it all. The rest of the logs still counts.
+    @Test func whatIsTooMuchTogetherStopsNobody() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPad", "iPhone"), id = entityID("doc:a")
+        for device in devices { await device.engine.limitHistories(edited: 1000) }
+        for device in devices {
+            let name = device.name
+            try await device.engine.edit(id) { document in
+                let text = try document.putObject(obj: .ROOT, key: name, ty: .Text)
+                try document.spliceText(obj: text, start: 0, delete: 0, value: String(repeating: "a", count: 950))
+            }
+        }
+        var tooLarge: Set<EntityID> = []
+        for _ in 0..<3 { for device in devices { tooLarge.formUnion(try await device.sync().tooLarge) }; vault.clock.advance(days: 2) }
+        #expect(tooLarge == [id])
+        // Nor do edits that build on what another left out.
+        for device in devices {
+            await device.engine.limitHistories(edited: 3000, merged: 2000)
+            try await device.set("doc:a", "x", device.name)
+            try await device.set("person:ada", device.name, "later")
+        }
+        for _ in 0..<2 { for device in devices { let report = try await device.sync(); #expect(report.rejected.isEmpty && report.behind.isEmpty) } }
+        for device in devices { for other in devices { #expect(try await device.value("person:ada", other.name) == "later") } }
+
+        // The person deletes it on each.
+        for device in devices { try await device.engine.delete(id) }
+        for _ in 0..<3 { for device in devices { let report = try await device.sync(); #expect(report.rejected.isEmpty && report.behind.isEmpty) }; vault.clock.advance(days: 2) }
+        for device in devices {
+            #expect(try await device.sync().tooLarge.isEmpty)
+            #expect(try await device.contents()["doc:a"] == nil, "\(device.name)")
+        }
+        // Then a new device gets the rest.
+        let mini = try vault.device("Mini")
+        await mini.engine.limitHistories(edited: 1000)
+        try await vault.pair(mini, via: devices[0])
+        try await vault.settle(devices + [mini])
+        try await expectSame(devices + [mini])
+    }
+
+    /// A stolen device fills a document to the limit, with many heads. It can
+    /// still be deleted, and that stops nobody.
+    @Test(arguments: ["doc:a", "doc:\(UUID().uuidString.lowercased())"]) func aFullDocumentCanBeDeleted(name: String) async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPad", "iPhone"), mac = devices[0], pad = devices[1], phone = devices[2]
+        let thief = try await Thief(phone, vault), last = await phone.engine.state.applied[thief.id] ?? 0
+        let after = await phone.engine.state.applied.filter { $0.key != thief.id }
+        let document = Document()
+        try document.put(obj: .ROOT, key: "blob.x", value: .String("x"))
+        document.commitWith(message: nil, timestamp: vault.clock.now)
+        for number in 0..<600 {
+            let other = Document()
+            other.actor = SyncEngine.newActor(thief.id)
+            try other.put(obj: .ROOT, key: "\(number)", value: .Int(1))
+            other.commitWith(message: nil, timestamp: vault.clock.now)
+            try document.applyEncodedChanges(encoded: other.encodeNewChanges())
+        }
+        #expect(document.heads().count > 500)
+        // Exactly as much as it holds.
+        var room = HistoryLimit.merged
+        try room.take(document.save())
+        let most = HistoryLimit.merged.entries - room.entries
+        for device in [mac, pad] { await device.engine.limitHistories(edited: most / 2, merged: most) }
+        try await thief.write("log/\(thief.id)/\(last + 1)/\(Self.uuid())", LogBody(after: after, operations: [.init(entity: name, changes: document.encodeChangesSince(heads: []))]))
+        for device in [mac, pad] {
+            #expect(try await device.sync().rejected.isEmpty)
+            #expect(try await device.contents()[name] != nil)
+        }
+        try await mac.engine.delete(entityID(name))
+        try await mac.set("person:ada", "name", "Countess")
+        try await mac.engine.remove(thief.id)
+        for _ in 0..<3 { for device in [mac, pad] { #expect(try await device.sync().rejected.isEmpty) }; vault.clock.advance(days: 2) }
+        for device in [mac, pad] {
+            #expect(try await device.contents()[name] == nil, "\(device.name)")
+            #expect(try await device.value("person:ada", "name") == "Countess")
+        }
+    }
 }

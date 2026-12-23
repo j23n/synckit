@@ -468,6 +468,10 @@ import Testing
 
 extension SyncEngine {
     func limitDocuments(to size: Int) { main.largestDocument = size }
+    func limitHistories(edited: UInt64, merged: UInt64? = nil) {
+        main.edited.entries = edited
+        main.merged.entries = merged ?? 2 * edited
+    }
 }
 
 /// A store that a device can use offline: it has a copy, and what's written

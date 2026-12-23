@@ -127,5 +127,145 @@ struct AppleStoreTests {
         #expect(throws: KeychainSecretStore.Failure(status: errSecMissingEntitlement)) { try store.write("key", Data("first".utf8)) }
     }
     #endif
+
+    // What follows uses keychains of its own, because a test isn't signed
+    // and so can't use the device's Keychain.
+
+    @Test func keychain_withAProfile_usesOnlyTheDevicesKeychain() throws {
+        let device = TestKeychain(), login = TestKeychain()
+        let store = KeychainSecretStore(service: "app", fallsBackToLoginKeychain: false, device: device, login: login, mayUseDevice: true)
+        #expect(try store.read("key") == nil)
+        try store.write("key", Data("first".utf8))
+        #expect(try store.read("key") == Data("first".utf8))
+        #expect(device.items == ["app/key": Data("first".utf8)])
+        #expect(login.items.isEmpty)
+        try store.remove("key")
+        #expect(try store.read("key") == nil)
+        try store.remove("key")
+    }
+
+    /// An older build without a profile kept the secret in the login
+    /// keychain. It must not look missing to the first build with one.
+    @Test func keychain_withAProfile_movesWhatTheLoginKeychainHolds() throws {
+        for fallsBack in [false, true] {
+            let device = TestKeychain(), login = TestKeychain()
+            let old = KeychainSecretStore(service: "app", fallsBackToLoginKeychain: true, device: device, login: login, mayUseDevice: false)
+            try old.write("key", Data("first".utf8))
+            #expect(login.items == ["app/key": Data("first".utf8)])
+
+            let new = KeychainSecretStore(service: "app", fallsBackToLoginKeychain: fallsBack, device: device, login: login, mayUseDevice: true)
+            #expect(try new.read("key") == Data("first".utf8))
+            #expect(device.items == ["app/key": Data("first".utf8)])
+            #expect(login.items["app/key"] == nil)
+            #expect((login.items[new.noteService + "/key"] != nil) == fallsBack)
+            #expect(try new.read("key") == Data("first".utf8))
+        }
+    }
+
+    /// The secret stays in the login keychain when the device's Keychain
+    /// doesn't take it.
+    @Test func keychain_withAProfile_keepsWhatItCouldntMove() throws {
+        let device = TestKeychain(), login = TestKeychain()
+        login.items["app/key"] = Data("first".utf8)
+        device.failsWrites = errSecInteractionNotAllowed
+        let store = KeychainSecretStore(service: "app", fallsBackToLoginKeychain: true, device: device, login: login, mayUseDevice: true)
+        #expect(throws: KeychainSecretStore.Failure(status: errSecInteractionNotAllowed)) { try store.read("key") }
+        #expect(login.items == ["app/key": Data("first".utf8)])
+    }
+
+    /// A build without a profile can't see what one with a profile saved. The
+    /// note tells it, so it never takes such a secret as missing, and never
+    /// saves a second one beside it.
+    @Test func keychain_withoutAProfile_throwsForWhatTheDevicesKeychainHolds() throws {
+        let device = TestKeychain(), login = TestKeychain()
+        let signed = KeychainSecretStore(service: "app", fallsBackToLoginKeychain: true, device: device, login: login, mayUseDevice: true)
+        try signed.write("key", Data("first".utf8))
+
+        let unsigned = KeychainSecretStore(service: "app", fallsBackToLoginKeychain: true, device: device, login: login, mayUseDevice: false)
+        let refused = KeychainSecretStore.Failure(status: errSecMissingEntitlement)
+        #expect(throws: refused) { try unsigned.read("key") }
+        #expect(throws: refused) { try unsigned.write("key", Data("second".utf8)) }
+        #expect(throws: refused) { try unsigned.remove("key") }
+        #expect(try unsigned.read("other") == nil)
+        #expect(device.items == ["app/key": Data("first".utf8)])
+
+        // Once the secret is removed, the build without a profile may keep
+        // one of its own.
+        try signed.remove("key")
+        #expect(login.items.isEmpty)
+        try unsigned.write("key", Data("second".utf8))
+        #expect(try unsigned.read("key") == Data("second".utf8))
+    }
+
+    /// A login keychain that can't be read says nothing about the secret.
+    @Test func keychain_throwsWhenTheLoginKeychainCantBeAsked() throws {
+        let device = TestKeychain(), login = TestKeychain()
+        login.failsReads = errSecInteractionNotAllowed
+        let locked = KeychainSecretStore.Failure(status: errSecInteractionNotAllowed)
+        for mayUseDevice in [false, true] {
+            let store = KeychainSecretStore(service: "app", fallsBackToLoginKeychain: true, device: device, login: login, mayUseDevice: mayUseDevice)
+            #expect(throws: locked) { try store.read("key") }
+        }
+    }
+
+    /// The note is a help for other builds. A login keychain that doesn't
+    /// take it doesn't cost the secret.
+    @Test func keychain_withAProfile_writesWithoutTheNote() throws {
+        let device = TestKeychain(), login = TestKeychain()
+        login.failsWrites = errSecInteractionNotAllowed
+        let store = KeychainSecretStore(service: "app", fallsBackToLoginKeychain: true, device: device, login: login, mayUseDevice: true)
+        try store.write("key", Data("first".utf8))
+        #expect(try store.read("key") == Data("first".utf8))
+    }
+
+    /// A leftover in the login keychain would come back with the next read.
+    @Test func keychain_withAProfile_removesFromBothKeychains() throws {
+        let device = TestKeychain(), login = TestKeychain()
+        let store = KeychainSecretStore(service: "app", fallsBackToLoginKeychain: true, device: device, login: login, mayUseDevice: true)
+        try store.write("key", Data("first".utf8))
+        login.items["app/key"] = Data("older".utf8)
+        try store.remove("key")
+        #expect(device.items.isEmpty)
+        #expect(login.items.isEmpty)
+        #expect(try store.read("key") == nil)
+    }
+
+    @Test func keychain_withoutALoginKeychain_usesTheDevicesKeychain() throws {
+        let device = TestKeychain()
+        let store = KeychainSecretStore(service: "app", fallsBackToLoginKeychain: false, device: device, login: nil, mayUseDevice: true)
+        #expect(try store.read("key") == nil)
+        try store.write("key", Data("first".utf8))
+        #expect(try store.read("key") == Data("first".utf8))
+        try store.remove("key")
+        #expect(device.items.isEmpty)
+    }
+}
+
+/// A keychain in memory.
+private final class TestKeychain: KeychainItems, @unchecked Sendable {
+    var items: [String: Data] = [:]
+    /// What reading and looking answer with, where set.
+    var failsReads: OSStatus?
+    var failsWrites: OSStatus?
+
+    func read(service: String, name: String) -> (status: OSStatus, data: Data?) {
+        if let failsReads { return (failsReads, nil) }
+        guard let data = items[service + "/" + name] else { return (errSecItemNotFound, nil) }
+        return (errSecSuccess, data)
+    }
+
+    func has(service: String, name: String) -> OSStatus {
+        read(service: service, name: name).status
+    }
+
+    func write(service: String, name: String, _ data: Data) -> OSStatus {
+        if let failsWrites { return failsWrites }
+        items[service + "/" + name] = data
+        return errSecSuccess
+    }
+
+    func remove(service: String, name: String) -> OSStatus {
+        items.removeValue(forKey: service + "/" + name) == nil ? errSecItemNotFound : errSecSuccess
+    }
 }
 #endif

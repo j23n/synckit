@@ -187,7 +187,7 @@ import Testing
         }
         let referred = try await mac.device.engine.main.referencedBlobs()
         #expect(Set(vault.store.names("blob").map { $0.split(separator: "/").dropFirst(2).prefix(2).joined(separator: "/") })
-            .isSubset(of: Set(referred.map { $0.split(separator: "/").prefix(2).joined(separator: "/") })), "seed \(seed) left blobs")
+            .isSubset(of: Set(referred.compactMap { BlobReference($0) }.map { "\($0.writer)/\($0.id)" })), "seed \(seed) left blobs")
         #expect(await mac.device.engine.devices().count == members.count)
         for member in members { #expect(try await member.sync().rejected.isEmpty, "seed \(seed)") }
         for member in members { #expect(try await member.device.contents() == member.shown, "seed \(seed)") }

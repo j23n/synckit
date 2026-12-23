@@ -40,7 +40,7 @@ extension SyncEngine {
         let claims = state.seen.values.map { ($0.body.applied, $0.body.tags) } + state.snapshots.map { ($0.read, $0.tags) }
         for (read, tags) in claims {
             guard let number = read[device], let tag = tags[device] else { continue }
-            if let other = known[number] ?? state.ownTag(number), other != tag { return true }
+            if let other = known[number] ?? state.tag(of: device, number), other != tag { return true }
             known[number] = tag
         }
         return false
@@ -57,22 +57,26 @@ extension SyncEngine {
     /// The last of this device's logs that everyone can read: those a
     /// snapshot covers, and the ones after them, up to a number that is
     /// missing or was used twice.
-    private func lastReadableLog(_ session: Session) async throws -> Int {
-        var last = state.snapshots.compactMap { $0.covers[device] }.max() ?? 0
+    private func lastReadableLog(_ session: Session) async throws -> LastLog {
+        let covering = state.snapshots.max { $0.covers[device] ?? 0 < $1.covers[device] ?? 0 }
+        var last = covering?.covers[device] ?? 0, tag = covering?.tags[device]
         let own = Dictionary(grouping: try await session.objects.list("log/\(device)/").compactMap(Self.parseLog), by: \.number)
         while let logs = own[last + 1] {
             var readable = 0, signed = 0
+            var random: String?
             for log in logs where try await isMine(log.name, session) {
                 signed += 1
                 do {
                     _ = try await openEnvelope(log.name, by: device, session)
                     readable += 1
+                    random = log.random
                 } catch is SyncError {} catch ObjectStoreError.notFound {}
             }
             guard readable == 1, signed == 1 else { break }
             last += 1
+            tag = random.flatMap(LogTag.of)
         }
-        return last
+        return LastLog(number: last, tag: tag)
     }
 
     /// When this device's database went back, replaces its ID in the keyring
@@ -82,11 +86,9 @@ extension SyncEngine {
         if state.replacing == nil {
             guard session.ring.isCurrent(device), try await wentBack(session) else { return }
             let keys = try PrivateKeys.generate(enclave: usesEnclave), id = keys.publicKeys.deviceID
-            // Where devices have read different logs under one number, each of
-            // them must send what it read again. So none counts.
-            let hasTwoHistories = hasTwoHistories(), lastLog = try await hasTwoHistories ? 0 : lastReadableLog(session)
+            let hasTwoHistories = hasTwoHistories(), last = try await lastReadableLog(session)
             try secrets.write(Self.keyName(id), keys.serialize())
-            try main.change { $0.replacing = .init(id: id, lastLog: lastLog, hasTwoHistories: hasTwoHistories, since: now) }
+            try main.change { $0.replacing = .init(id: id, lastLog: last.number, tag: last.tag, hasTwoHistories: hasTwoHistories, since: now) }
         }
         guard var replacing = state.replacing, let stored = try secrets.read(Self.keyName(replacing.id)) else { return }
         if session.ring.isCurrent(device) {
@@ -117,7 +119,8 @@ extension SyncEngine {
                     }
                     // The store has lost some of it. This device sends all it has
                     // again anyway.
-                    replacing.lastLog = min(replacing.lastLog, fresh.state.applied[device] ?? 0)
+                    let read = fresh.state.applied[device] ?? 0
+                    if read < replacing.lastLog { (replacing.lastLog, replacing.tag) = (read, fresh.state.tag(of: device, read)) }
                 }
                 // It names the version before, because the next may never be
                 // written, and the others wait for a version that's named.
@@ -139,7 +142,10 @@ extension SyncEngine {
                 return
             }
             let new = Keyring.Device(id: replacing.id, keys: keys.publicKeys, addedAt: now)
-            do { try await writeKeyring(.replace(old: device, lastLog: replacing.lastLog, new: new)) } catch SyncError.damaged {
+            // Where devices have read different logs under one number, each of
+            // them must send what it read again. So none counts.
+            let last = replacing.hasTwoHistories ? LastLog(number: 0) : LastLog(number: replacing.lastLog, tag: replacing.lastLog > 0 ? replacing.tag : nil)
+            do { try await writeKeyring(.replace(old: device, lastLog: last, new: new)) } catch SyncError.damaged {
                 // A stolen device filled the keyring. The person can still
                 // recover the vault.
                 report.isWaiting = true
@@ -208,8 +214,7 @@ extension SyncEngine {
         }
         try install(fresh, keeping: rebuild.former == nil ? .withAllBlobs : .withNewBlobs, sendingAll: rebuild.former?.hasTwoHistories == true) { state in
             state.device = id
-            state.applied = [:]
-            state.ownTags = Data()
+            (state.applied, state.tags) = ([:], [:])
             state.seen = [:]
             state.seenNumber = state.rebuild?.seenNumber ?? 0
             state.lastSeen = nil

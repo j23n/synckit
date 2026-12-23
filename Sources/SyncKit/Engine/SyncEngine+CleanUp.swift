@@ -24,6 +24,7 @@ extension SyncEngine {
         }
         if !state.isDisputed { try await collectBlobs(session) }
         try await sendMissingBlobs(session)
+        try await checkBlobs(session)
 
         let logs = try await session.objects.list("log/").compactMap(Self.parseLog)
         if !state.isHolding, try main.unsentIDs().isEmpty, try needsSnapshot(logs, session) {
@@ -129,12 +130,18 @@ extension SyncEngine {
         let covers = newest.covers
         let isOld = now.timeIntervalSince(state.keyringSince ?? now) > Self.leftoverAge
         let twice = Set(Dictionary(grouping: logs) { "\($0.device)/\($0.number)" }.filter { $1.count > 1 }.keys)
+        // Another log under the number of the last one read is there because
+        // that device's database went back. It may be the only copy.
+        func isKnown(_ log: LogName) -> Bool {
+            guard log.number == state.applied[log.device], let tag = state.tag(of: log.device, log.number) else { return true }
+            return LogTag.of(log.random) == tag
+        }
         for log in logs {
             let isCovered = log.number <= covers[log.device] ?? 0
             if let lastLog = removed[log.device] {
                 let mayBeWanted = log.number > lastLog || twice.contains("\(log.device)/\(log.number)")
                 if covers[log.device] ?? 0 >= lastLog, isOld || !mayBeWanted { try await session.objects.delete(log.name) }
-            } else if isCovered, state.applied[log.device] ?? 0 >= log.number,
+            } else if isCovered, state.applied[log.device] ?? 0 >= log.number, isKnown(log),
                       others.allSatisfy({ state.seen[$0]?.body.applied[log.device] ?? 0 >= log.number }) {
                 try await session.objects.delete(log.name)
             }

@@ -251,6 +251,24 @@ extension SyncEngine {
         }
     }
 
+    /// Now and then, puts the blobs in line again that are on this device and
+    /// that the store lost, such as when the person deleted the app's data
+    /// there. Only once some have been missing for a day, because the store
+    /// may be late. Nobody else may ever ask for them.
+    func checkBlobs(_ session: Session) async throws {
+        let isMissing = state.blobsMissingSince != nil, last = state.blobsMissingSince ?? state.blobsCheckedAt ?? .distantPast
+        guard now.timeIntervalSince(last) > (isMissing ? Self.patience : Self.blobsCheckedEvery) else { return }
+        let stored = Set(try await session.objects.list("blob/"))
+        let missing = try main.referencedBlobs().compactMap { BlobReference($0) }.filter { reference in
+            try isOnDevice(reference) && !main.isUploading(reference.description) && !stored.isSuperset(of: reference.objectNames)
+        }
+        try main.change { state in
+            state.blobsMissingSince = missing.isEmpty || isMissing ? nil : now
+            state.blobsCheckedAt = now
+            if isMissing { for reference in missing { try main.addUpload(reference.description) } }
+        }
+    }
+
     // MARK: Going up and down
 
     /// Sends the blobs that haven't gone up, in the order they were added.

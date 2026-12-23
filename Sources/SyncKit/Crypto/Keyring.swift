@@ -31,6 +31,9 @@ struct Keyring: Sendable {
         var keys: PublicKeys
         /// The last of its logs that the removing device had read.
         var lastLog: Int
+        /// The tag (``LogTag``) of that log, where it's known. Whoever read
+        /// another one under that number reads this one in a snapshot.
+        var tag: Data?
     }
 
     struct Details: Codable, Sendable, Equatable {
@@ -225,7 +228,7 @@ struct Keyring: Sendable {
             guard object.count <= mostBytes else { throw SyncError.damaged("keys") }
             let signed = try Wire.decode(Signed.self, from: object)
             let payload = try Wire.decode(Payload.self, from: signed.payload)
-            guard Wire.isCount(payload.version), payload.removed.allSatisfy({ Wire.isCount($0.lastLog) }) else { throw SyncError.damaged("keys") }
+            guard Wire.isCount(payload.version), payload.removed.allSatisfy({ Wire.isCount($0.lastLog) && $0.tag.map { $0.count == LogTag.size } != false }) else { throw SyncError.damaged("keys") }
             return Checked(payload: payload, signed: signed, object: object)
         } catch { throw SyncError.damaged("keys") }
     }

@@ -158,15 +158,14 @@ extension SyncEngine {
         // Whoever may stay, as far as the person knows, may have the keys too.
         let staying = Set(state.answered.keys).subtracting(state.heldFor).union(state.oldIDs + [device])
         func withheld(_ ring: Keyring, _ choice: KeyringTree.Choice) -> [Data: Set<String>] {
-            choice.withheld.filter { !ring.shared.contains($0.key) }.mapValues { $0.subtracting(staying) }
+            choice.withheld(for: state.device).filter { !ring.shared.contains($0.key) }.mapValues { $0.subtracting(staying) }
         }
         let knownKeys = Set(versions.map(\.payload.keyID))
         keyring?.withheld = withheld(readable, choice)
         keyring?.knownKeys = knownKeys
         let last = choice.version
         report.isKeyringDisputed = choice.isDisputed
-        rivals = choice.rivals
-        formerIDs = choice.formerIDs
+        (rivals, contested, formerIDs) = (choice.rivals, choice.contested, choice.formerIDs)
         if state.isDisputed != choice.isDisputed { try main.change { $0.isDisputed = choice.isDisputed } }
         if last.payload.format > SyncFormat.version { throw SyncError.needsNewerApp }
         if last.id != current.id {
@@ -209,7 +208,7 @@ extension SyncEngine {
         if let written = keyring, written.id != last.id,
            case .follow(let next)? = KeyringTree(versions + justWritten, acks: state.acks).outcome(following: written.id), next.version.id == written.id {
             keyring?.withheld = withheld(written, next)
-            formerIDs = next.formerIDs
+            (contested, formerIDs) = (next.contested, next.formerIDs)
             return try hold(next, &report)
         }
         try hold(choice, &report)
@@ -221,11 +220,13 @@ extension SyncEngine {
         let listed = Set(try await objects.list(Keyring.prefix)), missing = versions.filter { !listed.contains($0.name) }
         if missing.isEmpty {
             if state.keyringMissingSince != nil { try main.change { $0.keyringMissingSince = nil } }
-        } else if atOnce || state.keyringMissingSince != nil {
-            // The store may only be late.
-            guard let since = atOnce ? .distantPast : state.keyringMissingSince, now.timeIntervalSince(since) > Self.putBackAfter else { return }
+        } else if atOnce || listed.isEmpty || state.keyringMissingSince != nil {
+            // The store may only be late. But without any version nobody can
+            // get in, and another device may set up a second vault.
+            guard let since = atOnce || listed.isEmpty ? .distantPast : state.keyringMissingSince, now.timeIntervalSince(since) > Self.putBackAfter else { return }
             for version in missing { do { try await objects.create(version.name, version.object) } catch ObjectStoreError.alreadyExists {} }
-            try main.change { $0.keyringMissingSince = nil }
+            // It may have lost blobs as well.
+            try main.change { ($0.keyringMissingSince, $0.blobsCheckedAt) = (nil, nil) }
         } else {
             try main.change { $0.keyringMissingSince = now }
         }
@@ -327,7 +328,7 @@ extension SyncEngine {
     /// a version that won, they get a day to do it themselves.
     private func removeAgain(_ choice: KeyringTree.Choice) async throws {
         let removals = choice.lostRemovals.filter { $0.device.id != device && ($0.wasFollowed || $0.counts || isLate($0.at)) }
-        if !removals.isEmpty { try await writeKeyring(.remove(removals.reduce(into: [:]) { $0[$1.device.id] = $1.device.lastLog })) }
+        if !removals.isEmpty { try await writeKeyring(.remove(removals.reduce(into: [:]) { $0[$1.device.id] = LastLog(number: $1.device.lastLog, tag: $1.device.tag) })) }
     }
 
     /// Makes an addition again that lost, when the device that made it hasn't
@@ -341,12 +342,14 @@ extension SyncEngine {
             if keyring?.id != choice.version.id { return }
         }
         // Something may have been written under the key of a version that
-        // lost. Devices added from now on need it to read that.
+        // lost. Devices added from now on need it to read that. While the
+        // keyring is disputed, each passes on only its own: two sides that
+        // pass on each other's would never end.
         guard let keyring, let keys, keyring.isCurrent(device) else { return }
         let missing = tree.versions.contains { version in
             guard !keyring.shared.contains(version.payload.keyID), keyring.sealer.keys[version.payload.keyID] != nil,
                   keyring.withheld[version.payload.keyID]?.contains(where: keyring.isCurrent) != true else { return false }
-            return version.payload.signer == device || state.oldIDs.contains(version.payload.signer) || isLate(version.payload.createdAt)
+            return version.payload.signer == device || state.oldIDs.contains(version.payload.signer) || (!choice.isDisputed && isLate(version.payload.createdAt))
         }
         // Nobody misses it for sure, so it's no reason to stop.
         if missing, let next = try? keyring.child(signer: device, keys: keys, now: now, { _, _ in }) { try await write(next, for: nil) }
@@ -373,13 +376,18 @@ extension SyncEngine {
             }
         case let .remove(gone):
             // One may go on under a new ID by now.
-            let lastLogs = gone.reduce(into: [String: Int]()) { result, entry in
+            let lastLogs = gone.reduce(into: [String: LastLog]()) { result, entry in
                 let id = currentID(of: entry.key, in: ring)
-                if id != device { result[id] = id == entry.key ? entry.value : state.applied[id] ?? 0 }
+                if id != device { result[id] = id == entry.key ? entry.value : lastLog(of: id) }
             }
-            if let keys, ring.isCurrent(device), lastLogs.keys.contains(where: ring.isCurrent) {
-                next = try ring.child(signer: device, keys: keys, now: now, newKey: newKey) { payload, _ in
-                    for (id, lastLog) in lastLogs.sorted(by: { $0.key < $1.key }) { Self.remove(id, lastLog, &payload) }
+            if let (signer, keys) = try signer(in: ring), lastLogs.keys.contains(where: ring.isCurrent) {
+                let base = try besideContested(lastLogs, ring, signer) ?? ring
+                next = try base.child(signer: signer, keys: keys, now: now, newKey: newKey) { payload, _ in
+                    for (id, lastLog) in lastLogs.sorted(by: { $0.key < $1.key }) {
+                        // It may have had another ID then.
+                        let known = [id] + (formerIDs[id] ?? [])
+                        if let listed = known.first(where: base.isCurrent) { Self.remove(listed, lastLog.number, tag: listed == id ? lastLog.tag : nil, &payload) }
+                    }
                     if !rivals.isEmpty { payload.settles = rivals }
                 }
             }
@@ -389,7 +397,7 @@ extension SyncEngine {
             if ring.isCurrent(old), !ring.isCurrent(new.id), let stored = try secrets.read(Self.keyName(old)) {
                 next = try ring.child(signer: old, keys: PrivateKeys(serialized: stored), now: now, newKey: newKey) { payload, details in
                     details[new.id] = state.names[old] ?? details[old]
-                    Self.remove(old, lastLog, &payload)
+                    Self.remove(old, lastLog.number, tag: lastLog.tag, &payload)
                     payload.devices.append(new)
                 }
             }
@@ -399,6 +407,42 @@ extension SyncEngine {
             return
         }
         try await write(next, for: change, again: again)
+    }
+
+    /// The ID and keys that this device signs a removal with: the new ones,
+    /// once the keyring lists them while it's starting over.
+    private func signer(in ring: Keyring) throws -> (id: String, keys: PrivateKeys)? {
+        if let keys, ring.isCurrent(device) { return (device, keys) }
+        guard state.catchUp == nil, state.rebuild?.former != nil, let id = state.replacing?.id, ring.isCurrent(id),
+              let stored = try secrets.read(Self.keyName(id)) else { return nil }
+        return (id, try PrivateKeys(serialized: stored))
+    }
+
+    /// The version to remove devices from when one of them signed a version on
+    /// the way to `ring` that others don't follow, because it and they removed
+    /// each other: the one before that. Then the removal voids that version,
+    /// and all devices come together again. On top of it, the removal would be
+    /// part of that side.
+    private func besideContested(_ gone: [String: LastLog], _ ring: Keyring, _ signer: String) throws -> Keyring? {
+        let ids = gone.keys.reduce(into: Set(gone.keys)) { $0.formUnion(formerIDs[$1] ?? []) }
+        guard let vault = state.vault, let first = contested.first(where: { ids.contains($0.payload.signer) }) else { return nil }
+        let versions = try main.keyrings(vault).values.map(Keyring.decode), byID = Dictionary(versions.map { ($0.id, $0) }) { first, _ in first }
+        // This device may have come since. Then it can't sign there.
+        guard let before = byID[first.payload.parent], before.payload.devices.contains(where: { $0.id == signer }),
+              var base = try Self.open(before, for: state, secrets) else { return nil }
+        base = base.adding(readKeys: ring.sealer.keys)
+        base.withheld = ring.withheld
+        base.knownKeys = ring.knownKeys
+        // Whoever isn't in a version on this side mustn't get its key.
+        let listed = Set(before.payload.devices.map(\.id))
+        var next: Keyring.Checked? = ring.checked
+        while let version = next, version.version > before.version {
+            if !base.shared.contains(version.payload.keyID) {
+                base.withheld[version.payload.keyID, default: []].formUnion(listed.subtracting(version.payload.devices.map(\.id)))
+            }
+            next = byID[version.payload.parent]
+        }
+        return base
     }
 
     /// The ID that a device of `ring` has now, or the one given.
@@ -435,9 +479,15 @@ extension SyncEngine {
         keyring = next.adding(readKeys: ring.sealer.keys)
     }
 
-    static func remove(_ id: String, _ lastLog: Int, _ payload: inout Keyring.Payload) {
+    /// The last log of a device that this one has read.
+    func lastLog(of id: String) -> LastLog {
+        let number = state.applied[id] ?? 0
+        return LastLog(number: number, tag: state.tag(of: id, number))
+    }
+
+    static func remove(_ id: String, _ lastLog: Int, tag: Data? = nil, _ payload: inout Keyring.Payload) {
         guard let entry = payload.devices.first(where: { $0.id == id }) else { return }
         payload.devices.removeAll { $0.id == id }
-        payload.removed.append(.init(id: id, keys: entry.keys, lastLog: lastLog))
+        payload.removed.append(.init(id: id, keys: entry.keys, lastLog: lastLog, tag: tag))
     }
 }

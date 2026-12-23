@@ -37,7 +37,7 @@ enum SignedObject {
 
 /// A value from another device with numbers to count with.
 protocol Counting { var isSound: Bool { get } }
-extension LogBody: Counting { var isSound: Bool { Wire.areCounts(after) } }
+extension LogBody: Counting { var isSound: Bool { Wire.areCounts(after) && previous.map { $0.count == LogTag.size } != false } }
 extension SnapshotIndex: Counting { var isSound: Bool { Wire.areCounts(covers) && LogTag.areSound(tags) && (0...1 << 20).contains(parts) && erased.count.isMultiple(of: 16) } }
 extension SeenBody: Counting {
     var isSound: Bool { Wire.areCounts(applied) && LogTag.areSound(tags) && Wire.areCounts(missing ?? [:]) && (missingBlobs ?? []).count <= Self.mostMissingBlobs }
@@ -79,6 +79,9 @@ struct LogBody: Codable, Sendable {
     /// How far the writer had read every other device's log, so edits are
     /// applied after the ones they build on.
     var after: [String: Int]
+    /// The tag (``LogTag``) of the writer's log before this one, where it's
+    /// known. Whoever read another log under that number doesn't go on here.
+    var previous: Data?
     var operations: [Operation]
 }
 

@@ -62,8 +62,8 @@ extension SyncEngine {
                 try remember([created.checked], &state)
                 state.setUpAt = now
                 state.recoverySavedAt = now
-                // What was erased in another vault says nothing about this one.
-                try main.forgetErased()
+                // The new vault begins with what's here, without what was
+                // erased. A device that joins may still have that.
                 try main.sendEverythingAgain()
                 try upload { _ in true }
             }
@@ -98,7 +98,12 @@ extension SyncEngine {
     /// it was used.
     private func newIdentity() throws -> (id: String, keys: PrivateKeys) {
         if state.vault == nil, state.former == nil, !state.hasOfferedID, let stored = try secrets.read(Self.keyName(device)) {
-            return (device, try PrivateKeys(serialized: stored))
+            // The Keychain remembers it when the folder goes back.
+            let offered = "offered/\(device)"
+            if try secrets.read(offered) == nil {
+                try secrets.write(offered, Data([1]))
+                return (device, try PrivateKeys(serialized: stored))
+            }
         }
         let keys = try PrivateKeys.generate(enclave: usesEnclave)
         return (keys.publicKeys.deviceID, keys)
@@ -250,6 +255,7 @@ extension SyncEngine {
             let old = state
             state = SyncState(device: joining.id)
             if old.vault == ring.vault { state.oldIDs = old.oldIDs + [old.device] }
+            state.leftVaults = old.leftVaults.union(old.vault.map { [$0] } ?? []).subtracting([ring.vault])
             state.vault = ring.vault
             state.keyring = ring.object
             state.keyringSince = now
@@ -461,9 +467,26 @@ extension SyncEngine {
             // everyone. That must not keep it from being removed, also when
             // there are several.
             // One that would start over but holds its edits back can still do
-            // this.
-            guard phase == .on, !before.isWaiting || state.isHolding, before.waitingFor.isEmpty || before.waitingFor.contains(id) else {
+            // this, and so can one that waits for the store to show what the
+            // device may have spoiled.
+            let isStartingOver = !state.isHolding && !state.isLeftOut && state.replacing != nil && state.rebuild.map { $0.former != nil } != false
+            let isWaitingForOthers = !before.waitingFor.isEmpty && !before.waitingFor.contains(id) && !state.heldFor.contains(id)
+            guard phase == .on, isStartingOver || (!before.isWaiting || state.isHolding) && !isWaitingForOthers else {
                 throw SyncError.notReady
+            }
+            if isStartingOver {
+                // What it wrote counts only through this device, which sends all
+                // it has again anyway. So it needn't read those logs under its
+                // new ID. The others send what they had read too.
+                if var session {
+                    session.removing = id
+                    var ignored = SyncReport()
+                    try await readLogs(session, into: main, &ignored)
+                }
+                try await writeKeyring(.remove([id: LastLog(number: 0)]))
+                let report = try await run()
+                if let keyring, keyring.isCurrent(currentID(of: id, in: keyring)) { throw SyncError.notReady }
+                return report
             }
             if var session {
                 session.removing = id
@@ -472,7 +495,7 @@ extension SyncEngine {
                 do { try await readLogs(session, into: main, &ignored) } catch SyncError.replaced where state.isHolding {}
             }
             try await coverLogs(of: id)
-            try await writeKeyring(.remove([id: state.applied[id] ?? 0]))
+            try await writeKeyring(.remove([id: lastLog(of: id)]))
             var report = try await run()
             report.rejected.formUnion(before.rejected)
             // It may have taken another ID just then, or been added elsewhere.
@@ -725,7 +748,8 @@ extension SyncEngine {
 
             let joined = try opened.child(signer: Keyring.recoveryID, keys: recovery, now: now, newKey: SymmetricKey(size: .bits256)) { payload, details in
                 for old in payload.devices.map(\.id) where !keeping.contains(old) || old == device {
-                    Self.remove(old, fresh.state.applied[old] ?? 0, &payload)
+                    let lastLog = fresh.state.applied[old] ?? 0
+                    Self.remove(old, lastLog, tag: fresh.state.tag(of: old, lastLog), &payload)
                 }
                 payload.devices.append(.init(id: id, keys: keys.publicKeys, addedAt: now))
                 details[id] = self.details
@@ -748,6 +772,7 @@ extension SyncEngine {
                 state = SyncState(device: id)
                 try main.forgetErased()
                 if wasHere { state.oldIDs = old.oldIDs + [old.device] }
+                state.leftVaults = old.leftVaults.union(old.vault.map { [$0] } ?? []).subtracting([joined.vault])
                 state.vault = joined.vault
                 state.keyring = joined.object
                 state.keyringSince = now

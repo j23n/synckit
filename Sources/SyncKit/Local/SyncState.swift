@@ -84,10 +84,12 @@ struct SyncState: Codable, Sendable, Equatable {
 
     /// How far each device's log has been applied, its own included.
     var applied: [String: Int] = [:]
-    /// The tag of each of those logs (``LogTag``), where it's known.
+    /// The tags (``LogTag``) of the last of those logs, joined, as far back as
+    /// they're known without a gap.
     var tags: [String: Data] = [:]
-    /// The tags of this device's own last logs, joined, up to the last one.
-    var ownTags = Data()
+    /// The devices that wrote two logs under one number, of which this one
+    /// had read the other. It has sent everything again since.
+    var sentAgainFor: Set<String> = []
     /// The latest read marker of each other device.
     var seen: [String: SeenRecord] = [:]
     /// The devices whose next log this device can't get past, though they
@@ -101,6 +103,10 @@ struct SyncState: Codable, Sendable, Equatable {
     var snapshotCheckedAt: Date?
     /// Since when logs that the newest snapshot doesn't cover are gone.
     var gapSince: Date?
+    /// When this device last looked whether the store has all blobs, and since
+    /// when some are missing.
+    var blobsCheckedAt: Date?
+    var blobsMissingSince: Date?
     var seenNumber = 0
     var lastSeen: SeenBody?
     /// The complete snapshots of current devices.
@@ -150,8 +156,11 @@ struct SyncState: Codable, Sendable, Equatable {
         var id: String
         /// The last of its own logs that everyone can read.
         var lastLog: Int
+        /// The tag of that log, where it's known.
+        var tag: Data?
         /// Whether devices have read different logs under one of its numbers.
-        /// Then none of its logs count, and it sends all it has again.
+        /// Then the version that replaces it counts none of its logs, and
+        /// each device sends all it has again.
         var hasTwoHistories = false
         /// The snapshot under the new ID, once it's written.
         var snapshot: SnapshotInfo?
@@ -210,20 +219,32 @@ struct SyncState: Codable, Sendable, Equatable {
 
     /// Notes that this device has read a log, or written one.
     mutating func apply(_ writer: String, _ number: Int, _ tag: Data?) {
+        let earlier = number == (applied[writer] ?? 0) + 1 ? tags[writer] ?? Data() : Data()
         applied[writer] = number
-        tags[writer] = tag
-        guard writer == device, let tag else { return }
-        ownTags = Data((ownTags + tag).suffix(Self.mostOwnTags * LogTag.size))
+        tags[writer] = tag.map { Data((earlier + $0).suffix((writer == device ? Self.mostOwnTags : Self.mostTags) * LogTag.size)) }
     }
 
-    static let mostOwnTags = 1000
-
-    /// The tag of one of this device's own logs, unless it's from long ago.
-    func ownTag(_ number: Int) -> Data? {
-        let place = ownTags.count / LogTag.size - 1 - ((applied[device] ?? 0) - number)
-        guard place >= 0, number <= applied[device] ?? 0 else { return nil }
-        return Data(ownTags.dropFirst(place * LogTag.size).prefix(LogTag.size))
+    /// Notes that what this device read of a removed one after log `number`
+    /// doesn't count.
+    mutating func goBack(_ writer: String, to number: Int) {
+        let known = (tags[writer]?.count ?? 0) / LogTag.size - ((applied[writer] ?? 0) - number)
+        applied[writer] = number
+        tags[writer] = known > 0 ? tags[writer].map { Data($0.prefix(known * LogTag.size)) } : nil
     }
+
+    /// How many tags of a device's logs this one keeps, and of its own.
+    static let mostTags = 64, mostOwnTags = 1000
+
+    /// The tag of a log that this device has read or written, unless it's from
+    /// long ago.
+    func tag(of writer: String, _ number: Int) -> Data? {
+        guard let tags = tags[writer], let last = applied[writer], number <= last else { return nil }
+        let place = tags.count / LogTag.size - 1 - (last - number)
+        return place >= 0 ? Data(tags.dropFirst(place * LogTag.size).prefix(LogTag.size)) : nil
+    }
+
+    /// The tag of the last log of each device, as snapshots and markers say it.
+    var lastTags: [String: Data] { tags.mapValues { Data($0.suffix(LogTag.size)) } }
 
     var newestSnapshot: SnapshotInfo? { snapshots.min(by: SnapshotInfo.isNewer) }
 }
@@ -234,10 +255,10 @@ enum PendingChange: Codable, Sendable, Equatable {
     case add(Keyring.Device, Keyring.Details)
     /// Devices to remove, each with the last of its logs that this device
     /// had read.
-    case remove([String: Int])
+    case remove([String: LastLog])
     /// This device's old ID replaced by a new one, after its database went
     /// back. Signed with the old ID's keys.
-    case replace(old: String, lastLog: Int, new: Keyring.Device)
+    case replace(old: String, lastLog: LastLog, new: Keyring.Device)
 
     var isReplacement: Bool { if case .replace = self { true } else { false } }
 
@@ -247,6 +268,13 @@ enum PendingChange: Codable, Sendable, Equatable {
         case .remove, .replace: true
         }
     }
+}
+
+/// The last log of a removed device that counts.
+struct LastLog: Codable, Sendable, Equatable {
+    var number: Int
+    /// Its tag (``LogTag``), where it's known.
+    var tag: Data?
 }
 
 /// A keyring change this device wrote, and the name of the version it wrote.

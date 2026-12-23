@@ -187,6 +187,12 @@ import Testing
             for index in world.owners.indices where !stolen.contains(world.owners[index].id) && !world.owners[index].isOut {
                 let before = world.owners[index].current
                 guard before.payload.removed.contains(where: { $0.id == thief }) else { continue }
+                // It may also have taken a new ID, which nobody holds against
+                // it.
+                let tree = world.tree(nil), lineage = tree.lineage(of: before.id)
+                guard !world.versions.contains(where: { version in
+                    lineage.contains(version.id) && version.payload.signer == thief && version.payload.removed.contains { $0.id == thief }
+                }) else { continue }
                 // It may have to wait for the code, but goes nowhere else.
                 guard case .follow(let choice)? = world.tree(nil).outcome(following: before.id) else { continue }
                 removals += 1
@@ -382,7 +388,7 @@ import Testing
             return
         }
         #expect(choice.version.id == code.id)
-        #expect(choice.withheld[changed.payload.keyID]?.contains("iphone") == true)
+        #expect(choice.withheld(for: "mac")[changed.payload.keyID]?.contains("iphone") == true)
     }
 
     /// The iPhone's version removes everyone else and is void.

@@ -47,6 +47,8 @@ public actor SyncEngine {
     static let keyringCheckedEvery: TimeInterval = 7 * 86400
     /// How often a device reads its own snapshot back.
     static let snapshotCheckedEvery: TimeInterval = 7 * 86400
+    /// How often a device looks whether the store has all its blobs.
+    static let blobsCheckedEvery: TimeInterval = 7 * 86400
     /// After this, a device writes a read marker though nothing is new, so
     /// that it doesn't count as quiet.
     static let markerAge: TimeInterval = 7 * 86400
@@ -76,6 +78,9 @@ public actor SyncEngine {
     /// The versions that changed the recovery code on other sides, while that
     /// isn't settled.
     var rivals: [Data] = []
+    /// The versions on the way to the one followed that others don't follow,
+    /// because devices removed each other.
+    var contested: [Keyring.Checked] = []
     /// By device of the version followed, the IDs it had before.
     var formerIDs: [String: Set<String>] = [:]
     /// The keyring versions this device wrote since it last read them all.
@@ -402,13 +407,23 @@ public actor SyncEngine {
         /// The last log that counts, of each removed device.
         var lastLogs: [String: Int] { Dictionary(ring.removed.map { ($0.id, $0.lastLog) }) { first, _ in first } }
 
+        /// The tags of those logs, where they're known.
+        var lastTags: [String: Data] { Dictionary(ring.removed.compactMap { gone in gone.tag.map { (gone.id, $0) } }) { first, _ in first } }
+
         /// `read` without the logs that don't count: those of a removed
         /// device past its last one, or of a device whose addition lost.
-        func counted(_ read: [String: Int]) -> [String: Int] {
-            let lastLogs = lastLogs
+        ///
+        /// - Parameter tags: of the last log read of each device. Whoever read
+        ///   more than counts of a removed device, or another log under the
+        ///   last number, may lack the one that counts.
+        func counted(_ read: [String: Int], _ tags: [String: Data]? = nil) -> [String: Int] {
+            let lastLogs = lastLogs, lastTags = lastTags
             return read.reduce(into: [:]) { result, entry in
                 if ring.isCurrent(entry.key) { result[entry.key] = entry.value } else if let last = lastLogs[entry.key] {
                     result[entry.key] = min(entry.value, last)
+                    guard last > 0, let tags, let right = lastTags[entry.key] else { return }
+                    let isOther = entry.value > last || (entry.value == last && tags[entry.key].map { $0 != right } == true)
+                    if isOther { result[entry.key] = last - 1 }
                 }
             }
         }

@@ -78,6 +78,20 @@ struct StoredEntity {
             else { marks.append(Mark(tombstone: tombstone, isSent: sent)) }
         }
     }
+
+    /// Keeps the newest tombstones, but before them those that hold a head of
+    /// the document that none newer does.
+    mutating func dropSurplusMarks() {
+        guard marks.count > Tombstone.most else { return }
+        var missing = heads, rest: [Int] = [], kept: [Int] = []
+        for index in marks.indices.sorted(by: { (marks[$1].tombstone.at, $1) < (marks[$0].tombstone.at, $0) }) {
+            let held = marks[index].tombstone.heads.heads() ?? []
+            if missing.isDisjoint(with: held) { rest.append(index) } else { kept.append(index) }
+            missing.subtract(held)
+        }
+        let places = Set((kept + rest).prefix(Tombstone.most))
+        marks = marks.indices.filter(places.contains).map { marks[$0] }
+    }
 }
 
 /// This device's copy of the vault: the entities, the outbox and the state,

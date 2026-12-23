@@ -268,6 +268,29 @@ import Testing
         }
         try await expectSame([mac, pad])
     }
+
+    /// A stolen device deletes an entity twice, each time with 130 MB of
+    /// zeros for heads, which take little space in the store.
+    @Test func hugeTombstonesLeaveSnapshotsReadable() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1]
+        let thief = try await Thief(phone, vault), last = await phone.engine.state.applied[thief.id] ?? 0
+        let after = await phone.engine.state.applied.filter { $0.key != thief.id }
+        for number in 1...2 {
+            let mark = Tombstone(heads: Data(repeating: UInt8(number), count: 130_000_001), at: Date(timeIntervalSince1970: Double(number)), device: thief.id)
+            try await thief.write("log/\(thief.id)/\(last + number)/\(Self.uuid())", LogBody(after: after, operations: [Operation(entity: "person:ada", tombstones: [mark])]))
+        }
+        #expect(try await !mac.sync().rejected.isEmpty)
+        try await mac.engine.remove(thief.id)
+        for _ in 0..<3 {
+            let report = try await mac.sync()
+            #expect(report.rejected.isEmpty, "\(report.rejected)")
+            vault.clock.advance(days: 1.5)
+        }
+        let new = try vault.device("New")
+        try await vault.pair(new, via: mac)
+        try await vault.settle([mac, new])
+        #expect(await new.engine.phase == .on)
+    }
 }
 
 // MARK: Automerge

@@ -116,7 +116,13 @@ extension SyncEngine {
             }
         }
         guard var entity = try main.entity(id) else { return }
+        if entity.heads.count > Tombstone.mostHeads {
+            // A change on top of all of them leaves one.
+            entity.document.actor = actor
+            try entity.document.touch(at: now)
+        }
         entity.add([Tombstone(heads: entity.heads.raw(), at: now, device: state.device)], sent: false)
+        entity.dropSurplusMarks()
         try main.save(entity)
     }
 
@@ -174,6 +180,7 @@ extension SyncEngine {
             }
         }
         if let other { wasMerged = try entity.merge(other, by: replica.state.device, at: now) }
+        entity.dropSurplusMarks()
         let heads = entity.heads
         guard heads != before || entity.marks != marks else { return }
         if heads != before { try entity.document.requireSound(since: wasMerged ? start : []) }

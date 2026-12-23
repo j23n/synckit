@@ -481,7 +481,7 @@ public actor SyncEngine {
 
     func open<T: Decodable>(_ type: T.Type, _ name: String, by writer: String, _ session: Session) async throws -> T {
         let envelope = try await openEnvelope(name, by: writer, session)
-        guard let value = try? Wire.decode(type, from: Wire.decompress(envelope.body)), (value as? any Counting)?.isSound != false else {
+        guard let value = try? Wire.decode(type, from: Wire.decompress(envelope.body)), (value as? any Checkable)?.isSound != false else {
             throw SyncError.damaged(name)
         }
         return value

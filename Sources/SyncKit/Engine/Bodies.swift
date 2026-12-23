@@ -35,14 +35,20 @@ enum SignedObject {
     }
 }
 
-/// A value from another device with numbers to count with.
-protocol Counting { var isSound: Bool { get } }
-extension LogBody: Counting { var isSound: Bool { Wire.areCounts(after) && previous.map { $0.count == LogTag.size } != false } }
-extension SnapshotIndex: Counting { var isSound: Bool { Wire.areCounts(covers) && LogTag.areSound(tags) && (0...1 << 20).contains(parts) && erased.count.isMultiple(of: 16) } }
-extension SeenBody: Counting {
+/// A value from another device with numbers to count with, or with something
+/// that every other device then keeps and passes on.
+protocol Checkable { var isSound: Bool { get } }
+extension LogBody: Checkable {
+    var isSound: Bool {
+        Wire.areCounts(after) && previous.map { $0.count == LogTag.size } != false && operations.allSatisfy { ($0.tombstones ?? []).allSatisfy(\.isSound) }
+    }
+}
+extension SnapshotPart: Checkable { var isSound: Bool { entities.allSatisfy { ($0.tombstones ?? []).allSatisfy(\.isSound) } } }
+extension SnapshotIndex: Checkable { var isSound: Bool { Wire.areCounts(covers) && LogTag.areSound(tags) && (0...1 << 20).contains(parts) && erased.count.isMultiple(of: 16) } }
+extension SeenBody: Checkable {
     var isSound: Bool { Wire.areCounts(applied) && LogTag.areSound(tags) && Wire.areCounts(missing ?? [:]) && (missingBlobs ?? []).count <= Self.mostMissingBlobs }
 }
-extension PairReply: Counting { var isSound: Bool { Wire.areCounts(applied) && Wire.isCount(version) } }
+extension PairReply: Checkable { var isSound: Bool { Wire.areCounts(applied) && Wire.isCount(version) } }
 
 /// Tells two logs with the same device and number apart: the first 8 bytes of
 /// the random part of a log's name. A device whose database went back writes
@@ -57,11 +63,16 @@ enum LogTag {
 
 /// Says that someone deleted an entity, having seen it at `heads`.
 struct Tombstone: Codable, Sendable, Hashable {
+    /// The most heads one has, and the most tombstones an entity keeps.
+    static let mostHeads = 256, most = 32
+
     /// The hashes of the changes the person had seen, 32 bytes each, joined.
     var heads: Data
     var at: Date
     /// The device it was deleted on.
     var device: String
+
+    var isSound: Bool { heads.count.isMultiple(of: 32) && heads.count <= Self.mostHeads * 32 && Keyring.isDeviceID(device) }
 }
 
 /// One entity's news, as a log carries it.

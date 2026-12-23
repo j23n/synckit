@@ -107,3 +107,49 @@ import Testing
         #expect(render(.ROOT, .Map, entities[0].document) == texts[0])
     }
 }
+
+/// Which tombstones an entity keeps (docs/FORMAT.md, "Deleting").
+@Suite struct TombstoneTests {
+    @Test func onlyTheNewestAndThoseThatHoldAHeadStay() throws {
+        let device = UUID().uuidString.lowercased(), document = Document()
+        for name in ["a", "b"] {
+            let copy = Document()
+            try copy.put(obj: .ROOT, key: name, value: .Int(1))
+            copy.commitWith(message: nil, timestamp: Date())
+            try document.merge(other: copy)
+        }
+        var entity = StoredEntity(id: entityID("doc:a"), document: document)
+        // Deleted long ago, by two people who had seen half each.
+        let real = document.heads().enumerated().map { Tombstone(heads: Set([$1]).raw(), at: Date(timeIntervalSince1970: Double($0)), device: device) }
+        entity.add(real, sent: false)
+        let fake = (0..<100).map { Tombstone(heads: Data(repeating: UInt8($0), count: 32), at: Date(timeIntervalSince1970: 1000 + Double($0)), device: device) }
+        for tombstone in fake.shuffled() {
+            entity.add([tombstone], sent: true)
+            entity.dropSurplusMarks()
+        }
+        #expect(entity.isDead)
+        #expect(Set(entity.marks.map(\.tombstone)) == Set(real + fake.suffix(Tombstone.most - 2)))
+        #expect(entity.isUnsent)
+        let marks = entity.marks
+        entity.add(fake, sent: true)
+        entity.dropSurplusMarks()
+        #expect(entity.marks == marks)
+    }
+
+    @Test func aDocumentWithManyHeadsCanBeDeleted() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1]
+        try await mac.engine.edit(entityID("doc:a")) { document in
+            let copies = (0..<Tombstone.mostHeads + 1).map { _ in document.fork() }
+            for copy in copies {
+                try copy.put(obj: .ROOT, key: "a", value: .Int(1))
+                copy.commitWith(message: nil, timestamp: Date())
+                try document.merge(other: copy)
+            }
+        }
+        try await vault.settle(devices)
+        try await mac.engine.delete(entityID("doc:a"))
+        try await vault.settle(devices)
+        #expect(try await phone.sync().rejected.isEmpty)
+        #expect(try await !phone.engine.entities().contains(entityID("doc:a")))
+    }
+}

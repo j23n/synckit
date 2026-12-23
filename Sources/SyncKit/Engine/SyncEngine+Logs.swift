@@ -205,7 +205,7 @@ extension SyncEngine {
                     if size > 0, size + (changes?.count ?? 0) > Self.logBytes { break }
                     let tombstones = entity.marks.filter { !$0.isSent }.map(\.tombstone)
                     operations.append(Operation(entity: id.description, changes: changes, heads: changes == nil ? nil : heads.raw(), tombstones: tombstones.isEmpty ? nil : tombstones))
-                    size += (changes?.count ?? 0) + 200
+                    size += (changes?.count ?? 0) + tombstones.reduce(200) { $0 + $1.heads.count }
                     entity.published = heads.raw()
                     entity.sentIn = number
                     for index in entity.marks.indices { entity.marks[index].isSent = true }
@@ -419,7 +419,7 @@ extension SyncEngine {
             }
             let tombstones = entity.marks.map(\.tombstone)
             entities.append(SnapshotEntity(entity: id.description, document: document, tombstones: tombstones.isEmpty ? nil : tombstones))
-            size += document.count + 200
+            size += document.count + tombstones.reduce(200) { $0 + $1.heads.count }
         }
         if !entities.isEmpty {
             info.parts += 1

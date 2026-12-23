@@ -77,6 +77,8 @@ A deleted entity gets a **tombstone**, `{heads, at, device}`, where `heads` are 
 
 - The entity is dead while its tombstones together hold every one of the document's current heads.
 - An edit made on another device without knowing about the deletion adds a head that no tombstone holds, so the entity comes back. The sync report lists it as revived. It can be deleted again.
+- A tombstone has at most 256 heads, and its `device` is a device ID. A log or snapshot part with any other counts as damaged. Before a document with more heads is deleted, the device adds a change that builds on all of them.
+- An entity keeps at most 32 tombstones: first those that hold a head of the document that no newer one holds, then the newest by `at`.
 - An entity with a random name is never edited while it's dead. Bringing it back makes a copy under a new ID, because another device may have erased the original. An entity with a natural key can be made again under the same ID; its document goes on. When it's made again with just what it held, the device still adds a change, because only a new head brings it back.
 
 ### Erasing

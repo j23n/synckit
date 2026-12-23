@@ -326,6 +326,7 @@ extension SyncEngine {
                 var target = try known ?? newEntity(entity.id)
                 try target.merge(entity.document, by: state.device, at: now)
                 target.add(entity.marks.map(\.tombstone), sent: false)
+                target.dropSurplusMarks()
                 try main.save(target)
             }
             if sendingAll { try main.sendEverythingAgain() }

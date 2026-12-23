@@ -88,8 +88,11 @@ import Testing
                     }
                 }
             }
-            // One that another change left out can't add anyone.
-            guard await !existing.device.engine.state.isLeftOut else { return await new.device.engine.cancelJoining() }
+            // One that another change left out can't add anyone. Nor can one
+            // that's starting over, and it may wait for a while for what the
+            // store doesn't show.
+            let state = await existing.device.engine.state
+            guard !state.isLeftOut, state.replacing == nil else { return await new.device.engine.cancelJoining() }
             Issue.record("didn't join")
         }
 

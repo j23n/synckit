@@ -1,5 +1,6 @@
 #if canImport(Darwin)
 import Foundation
+import Security
 import Testing
 @testable import SyncKit
 
@@ -85,5 +86,15 @@ struct AppleStoreTests {
         #expect(try store.read("key") == nil)
         try store.remove("key")
     }
+
+    #if os(macOS)
+    /// Without the fallback, a build that may not use the Keychain says so. A
+    /// secret that it can't look for must never count as missing.
+    @Test func keychain_throwsWhereItMayNotBeUsed() {
+        let store = KeychainSecretStore(service: "com.j23n.synckit.tests.\(UUID().uuidString)")
+        #expect(throws: KeychainSecretStore.Failure(status: errSecMissingEntitlement)) { try store.read("key") }
+        #expect(throws: KeychainSecretStore.Failure(status: errSecMissingEntitlement)) { try store.write("key", Data("first".utf8)) }
+    }
+    #endif
 }
 #endif

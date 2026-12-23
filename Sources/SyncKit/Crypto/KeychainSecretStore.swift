@@ -23,8 +23,9 @@ public struct KeychainSecretStore: SecretStore {
     ///     team may not use the Keychain that iOS has too. With `true`, such
     ///     a build keeps its secrets in the login keychain, which a backup
     ///     and a new Mac get a copy of. Pass it only in builds that people
-    ///     don't get, such as tests and Debug builds. It changes nothing on
-    ///     iOS.
+    ///     don't get, such as tests and Debug builds. Such a build can't see
+    ///     what a signed one saved, so never run it over a signed build's
+    ///     folder: its secrets look missing. It changes nothing on iOS.
     public init(service: String, fallsBackToLoginKeychain: Bool = false) {
         self.service = service
         self.fallsBackToLoginKeychain = fallsBackToLoginKeychain
@@ -84,12 +85,15 @@ public struct KeychainSecretStore: SecretStore {
     public func write(_ name: String, _ data: Data) throws {
         for place in places {
             let query = query(name, in: place)
-            var status = SecItemUpdate(query as CFDictionary, [kSecValueData: data] as CFDictionary)
+            // Also for an item that an older store of the app made otherwise.
+            var changes: [CFString: Any] = [kSecValueData: data]
+            if place == .device { changes[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly }
+            var status = SecItemUpdate(query as CFDictionary, changes as CFDictionary)
             if status == errSecItemNotFound {
-                var item = query
-                item[kSecValueData] = data
-                if place == .device { item[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly }
-                status = SecItemAdd(item as CFDictionary, nil)
+                status = SecItemAdd(query.merging(changes) { $1 } as CFDictionary, nil)
+                // Another process, such as the app's extension, added it just
+                // now.
+                if status == errSecDuplicateItem { status = SecItemUpdate(query as CFDictionary, changes as CFDictionary) }
             }
             if status == errSecSuccess { return }
             guard isRefused(status, in: place) else { throw Failure(status: status) }

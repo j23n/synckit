@@ -95,9 +95,9 @@ SyncKit decides what it can. The rest is in each `SyncReport` and in the errors 
 
 | Thrown | What the app does |
 | --- | --- |
-| `SyncError.removed` | Says that another device removed this one. The library stays. Offers to join again with `keepingEdits`. |
+| `SyncError.removed` | Says that another device removed this one. The library stays. Offers to join again with a code from another device (`requestToJoin(with:keepingEdits:)`), and to recover. |
 | `SyncError.needsNewerApp` | Asks the person to update the app. |
-| `SyncError.keyringStalemate` | Says that the devices disagree, and asks for the recovery code (`recover(with:…)`). |
+| `SyncError.keyringStalemate` | While syncing: says that the devices disagree, and asks for the recovery code (`recover(with:…)`). While recovering: shows the sides from `keyringSides(with:)`, and recovers with the `side` the person picks. |
 | `SyncError.keyringIncomplete` | Says that the store doesn't show the whole list of devices yet, and tries again later. To go on without, offers the sides from `keyringSides(with:)`. |
 | `SyncError.incomplete` | While recovering: says that the store doesn't show everything the devices wrote. Tries again later, or asks whether to go on without it (`acceptingLosses`). |
 | `SyncError.notOnEverySide` | Says that this device can't be kept, and that it has to be added again afterwards. |

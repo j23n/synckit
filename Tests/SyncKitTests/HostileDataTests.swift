@@ -319,7 +319,10 @@ func forged(_ change: Data, seq: UInt64? = nil, startOp: UInt64? = nil) -> Data 
         return Data([0x85, 0x6f, 0x4a, 0x83]) + Data(SHA256.hash(data: hashed)).prefix(4) + hashed
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["AM_FUZZ"] != nil)) func mutated() throws {
+    /// Changes with a few wrong bytes and the right hash. What the rules let
+    /// through loads again, and can be edited and merged. `AM_FUZZ` sets how
+    /// many, and `AM_SEED` which.
+    @Test func whatPassesCanBeGoneOnWith() throws {
         let environment = ProcessInfo.processInfo.environment
         var random = Seeded(environment["AM_SEED"].flatMap(Int.init) ?? 1), outcomes: [String: Int] = [:]
         let base = Document()
@@ -340,7 +343,6 @@ func forged(_ change: Data, seq: UInt64? = nil, startOp: UInt64? = nil) -> Data 
         try small.put(obj: .ROOT, key: "a", value: .String("x"))
         try small.delete(obj: .ROOT, key: "a")
         let raw = [base.encodeNewChanges(), try next.encodeChangesSince(heads: known), small.encodeNewChanges()]
-        print(raw.map { [UInt8]($0)[8] })
         let bodies = raw.filter { [UInt8]($0)[8] == 1 }.map { change -> Data in
             let bytes = [UInt8](change)
             var at = 9
@@ -361,8 +363,8 @@ func forged(_ change: Data, seq: UInt64? = nil, startOp: UInt64? = nil) -> Data 
             }
             let change = Self.fixed(Data(content))
             let target = round % 5 == 0 ? Document() : try Document(bytes)
-            try "\(change.hex)".write(toFile: "/tmp/am-last", atomically: false, encoding: .utf8)
             guard (try? target.applyEncodedChanges(encoded: change)) != nil else { outcomes["refused", default: 0] += 1; continue }
+            guard (try? target.requireSound(since: round % 5 == 0 ? [] : base.heads())) != nil else { outcomes["unsound", default: 0] += 1; continue }
             let heads = target.heads(), saved = target.save()
             do {
                 let loaded = try Document(saved)
@@ -377,9 +379,11 @@ func forged(_ change: Data, seq: UInt64? = nil, startOp: UInt64? = nil) -> Data 
                     try other.applyEncodedChanges(encoded: loaded.encodeChangesSince(heads: base.heads().isSubset(of: heads) ? base.heads() : []))
                     try other.merge(other: again)
                     outcomes[render(.ROOT, .Map, other) == render(.ROOT, .Map, again) || round % 5 == 0 ? "fine" : "differs", default: 0] += 1
-                } catch { outcomes["breaks later: \("\(error)".prefix(150))", default: 0] += 1; try? change.hex.write(toFile: "/tmp/am-later", atomically: false, encoding: .utf8) }
-            } catch { outcomes["doesn't load: \("\(error)".prefix(150))", default: 0] += 1; try? change.hex.write(toFile: "/tmp/am-load", atomically: false, encoding: .utf8) }
+                } catch { outcomes["breaks later: \("\(error)".prefix(150))", default: 0] += 1}
+            } catch { outcomes["doesn't load: \("\(error)".prefix(150))", default: 0] += 1}
         }
         for (outcome, count) in outcomes.sorted(by: { $0.key < $1.key }) { print("=", outcome, count) }
+        // Changes that clash with the base's own are settled elsewhere.
+        #expect(outcomes.keys.allSatisfy { ["fine", "refused", "unsound"].contains($0) || $0.contains("duplicate seq") })
     }
 }

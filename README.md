@@ -85,4 +85,4 @@ All entities are on every device, so a library's metadata has to fit. Only one e
 
 On a Mac, run `swift test`. On Linux, install `zlib1g-dev`, `libsqlcipher-dev` and Rust, run `tools/automerge-linux/setup.sh` once, then `swift test`.
 
-`SYNCKIT_CHAOS=100 swift test --filter Chaos` runs 100 random histories, with devices that go offline, go back to a backup and stop at any moment, over a store that shows things late. `--filter Disagreement` has devices that all remove each other, and `--filter Stress` calls everything at once.
+`SYNCKIT_CHAOS=100 swift test --filter Chaos` runs 100 random histories, with devices that go offline, go back to a backup and stop at any moment, over a store that shows things late. `--filter KeyringChaos` changes only who is in the vault, once with a stolen device that writes any version it can. `--filter Disagreement` has devices that all remove each other, and `--filter Stress` calls everything at once.

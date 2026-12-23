@@ -487,6 +487,14 @@ extension SyncEngine {
         // after the removal has the logs then.
         guard !isCovered, !state.isHolding, let session else { return }
         var ignored = SyncReport()
+        // What came with part of a snapshot goes out in this device's logs
+        // first, so that the new one says where it's from.
+        if !state.begun.isEmpty {
+            try main.change { state in
+                state.begun = []
+                try main.sendEverythingAgain()
+            }
+        }
         // An edit made meanwhile puts the snapshot off.
         for _ in 0..<10 {
             try await writeLogs()

@@ -212,6 +212,7 @@ public actor SyncEngine {
                     state.vault = old.vault
                     state.former = old.device
                     state.applied = old.applied.filter { $0.key != old.device }
+                    state.tags = old.tags.filter { $0.key != old.device }
                 }
             }
         }

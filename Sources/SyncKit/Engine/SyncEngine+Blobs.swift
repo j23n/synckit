@@ -185,12 +185,16 @@ extension SyncEngine {
         return true
     }
 
-    /// The objects of a blob that the store lacks or that don't hold what the
-    /// reference says. Reads all of them.
+    /// The objects of a blob that the store lacks, that don't hold what the
+    /// reference says, or that others may have no key for. Reads all of them.
     private func damagedObjects(of reference: BlobReference, _ session: Session) async throws -> [String] {
         func content(_ number: Int) async throws -> Data? {
             let name = reference.objectName(number)
-            do { return try await session.ring.sealer.open(session.objects.get(name), name: name) } catch is SyncError { return nil } catch ObjectStoreError.notFound { return nil }
+            do {
+                let object = try await session.objects.get(name)
+                guard let key = Sealer.keyID(of: object), session.ring.shared.contains(key) else { return nil }
+                return try session.ring.sealer.open(object, name: name)
+            } catch is SyncError { return nil } catch ObjectStoreError.notFound { return nil }
         }
         var result: [String] = [], hashes: Data?
         if reference.chunks > 1 {
@@ -228,8 +232,9 @@ extension SyncEngine {
         for (reader, record) in state.seen.sorted(by: { $0.key < $1.key }) where session.ring.isCurrent(reader) && state.resent[reader] != record.number {
             for reference in (record.body.missingBlobs ?? []).compactMap({ BlobReference($0) }) where isOnDevice(reference) {
                 guard try main.isReferenced(reference.description), try !main.isUploading(reference.description) else { continue }
-                // Its own file may be damaged too.
-                do { try await sendAgain(reference, session) } catch SyncError.contentLost {}
+                // Its own file may be damaged too, and the store may not hand
+                // over all of it. The reader says so again if it goes on.
+                do { try await sendAgain(reference, session) } catch SyncError.contentLost {} catch ObjectStoreError.unavailable {}
             }
             try main.change { $0.resent[reader] = record.number }
         }
@@ -373,7 +378,7 @@ extension SyncEngine {
             // After a day this device asks the others for it.
             var isLacking = false
             switch error {
-            case SyncError.notUploadedYet, SyncError.damaged, SyncError.untrusted: isLacking = try main.isReferenced(blob)
+            case SyncError.notUploadedYet, SyncError.damaged, SyncError.untrusted, SyncError.unknownKeyring: isLacking = try main.isReferenced(blob)
             default: break
             }
             if isLacking, state.lacking[blob] == nil { try main.change { $0.lacking[blob] = now } }

@@ -16,7 +16,9 @@ extension SyncEngine {
         try await checkSnapshot(session, &report)
 
         // An edit made meanwhile waits for the next sync, and so does this.
-        if try main.unsentIDs().isEmpty {
+        // Part of a snapshot may say that something was deleted before this
+        // device has read the log that says so.
+        if state.begun.isEmpty, try main.unsentIDs().isEmpty {
             try main.change { state in try main.noteWhatDied(state.applied) }
             if !state.isDisputed { try eraseSettled(session) }
         }
@@ -52,6 +54,13 @@ extension SyncEngine {
     /// as `noted`, and this one knows all they did without knowing it.
     func isSettled(_ noted: [String: Int], _ session: Session) -> Bool {
         let lastLogs = session.lastLogs
+        guard state.begun.isEmpty else { return false }
+        // Nor may a removed device have done something that another one has
+        // read and this one hasn't. No marker of its own says so any more.
+        for (writer, lastLog) in lastLogs {
+            let read = session.ring.devices.compactMap { state.seen[$0.id]?.body.applied[writer] }.max() ?? 0
+            guard state.applied[writer] ?? 0 >= min(read, lastLog) else { return false }
+        }
         return session.ring.devices.allSatisfy { other in
             guard other.id != device else { return true }
             // A marker written under another keyring version may come from a
@@ -75,7 +84,8 @@ extension SyncEngine {
     }
 
     private func needsSnapshot(_ logs: [LogName], _ session: Session) throws -> Bool {
-        guard state.writing == nil else { return false }
+        // One with part of another would seem to have all it says.
+        guard state.writing == nil, state.begun.isEmpty else { return false }
         guard let newest = state.newestSnapshot else { return try !main.isEmpty() }
         if state.mustWriteSnapshot { return true }
         // What a removed device wrote counts only through a snapshot.

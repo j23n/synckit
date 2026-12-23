@@ -209,4 +209,267 @@ import Testing
         let new = try vault.device("New")
         await #expect(throws: SyncError.incomplete) { try await new.engine.recover(with: vault.code, keepingEdits: false) }
     }
+
+    // MARK: What another device has read
+
+    /// The Mac deletes a photo. The iPhone, which doesn't know, writes a
+    /// caption. The Studio reads both and removes the iPhone. The Mac sees the
+    /// removal and the Studio's marker before the Studio's snapshot, which has
+    /// the caption.
+    @Test func aRemovedDevicesLastEditStopsErasing() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Studio", "iPhone", "Mac")
+        let studio = devices[0], phone = devices[1], mac = devices[2]
+        let photo = try #require(EntityID.random(kind: "photo"))
+        let reference = try await phone.engine.attach(phone.file(1000), to: photo, as: "original")
+        try await phone.sync()
+        try await phone.engine.uploadBlobs()
+        try await vault.settle(devices)
+        _ = try await mac.blob(reference)
+        try await phone.set(photo.description, "caption", "Rome")
+        try await phone.sync()
+        try await studio.sync()
+        #expect(try await studio.value(photo.description, "caption") == "Rome")
+        try await mac.engine.delete(photo)
+        let before = Set(vault.store.all.keys)
+        // Its log goes up, but it hasn't seen the iPhone's last one.
+        let id = await phone.id, last = await phone.engine.state.applied[id] ?? 0
+        vault.store.hide { $0.hasPrefix("log/") && $0.contains("/\(id)/\(last)/") || ($0.hasPrefix("seen/") && $0.contains("/\(id)/")) }
+        try await mac.sync()
+        vault.store.hide()
+        #expect(vault.store.names("log").contains { !before.contains($0) })
+        try await studio.sync()
+        #expect(try await studio.value(photo.description, "caption") == "Rome")
+        let some = Set(vault.store.all.keys)
+        try await studio.engine.remove(id)
+        try await studio.sync()
+        #expect(try await studio.value(photo.description, "caption") == "Rome")
+        // The big snapshot shows later than the small objects.
+        let late = Set(vault.store.names("snap")).subtracting(some)
+        #expect(!late.isEmpty)
+        vault.store.hide { late.contains($0) }
+        try await mac.sync()
+        vault.store.hide()
+        for _ in 0..<4 {
+            try await vault.settle([studio, mac])
+            vault.clock.advance(days: 1.5)
+        }
+        for device in [studio, mac] {
+            #expect(try await device.value(photo.description, "caption") == "Rome", "\(device.name)")
+        }
+        #expect(try await studio.blob(reference) == content(1000, seed: 1))
+    }
+
+    /// The Mac deletes a photo and writes a snapshot. The iPad can download only
+    /// the snapshot's first part, not the rest nor the Mac's log. The iPhone is
+    /// off and has a caption it hasn't sent.
+    @Test func halfASnapshotErasesNothing() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1]
+        let store = HookStore(vault.store), pad = try TestDevice("iPad", store, vault.clock)
+        try await vault.pair(pad, via: mac)
+        let photo = try #require(EntityID.random(kind: "a-photo"))
+        try await mac.set(photo.description, "place", "Rome")
+        var random = Seeded(5)
+        for id in ["b:1", "c:1"] {
+            let noise = (0..<325_000).reduce(into: Data()) { result, _ in withUnsafeBytes(of: random.next()) { result.append(contentsOf: $0) } }
+            try await mac.engine.edit(entityID(id)) { try $0.put(obj: .ROOT, key: "big", value: .Bytes(noise)) }
+        }
+        try await vault.settle([mac, phone, pad])
+        try await phone.set(photo.description, "caption", "Holiday")
+        let old = Set(vault.store.all.keys)
+        try await mac.engine.delete(photo)
+        try await mac.sync()
+        try await mac.engine.writeSnapshot()
+        try await mac.sync()
+        let new = Set(vault.store.all.keys).subtracting(old)
+        #expect(new.filter { $0.hasPrefix("snap/") }.count == 3)
+        store.on(get: { name in if new.contains(name), name.hasPrefix("log/") || name.hasSuffix("/2") { throw ObjectStoreError.unavailable(name) } })
+        try await pad.sync()
+        #expect(try await !pad.engine.main.isErased(photo))
+        store.on()
+        for _ in 0..<4 {
+            try await vault.settle([pad, phone, mac])
+            vault.clock.advance(days: 1.5)
+        }
+        for device in [mac, phone, pad] {
+            #expect(try await device.value(photo.description, "caption") == "Holiday", "\(device.name)")
+        }
+    }
+
+    /// The iPhone misses a photo, and the store can't hand over another chunk
+    /// of it to the Mac, which has the file. The Mac should still sync.
+    @Test func aChunkThatCantBeFetchedStopsNoSync() async throws {
+        let vault = TestVault(), phone = try vault.device("iPhone"), store = HookStore(vault.store), mac = try TestDevice("Mac", store, vault.clock)
+        try await mac.engine.start(savedCode: vault.code)
+        try await vault.pair(phone, via: mac)
+        let photo = try #require(EntityID.random(kind: "photo"))
+        let reference = try await mac.engine.attach(mac.file(BlobReference.chunkSize + 10), to: photo, as: "original")
+        try await mac.sync()
+        try await mac.engine.uploadBlobs()
+        try await vault.settle([mac, phone])
+        let names = vault.store.names("blob")
+        vault.store.all[try #require(names.first { $0.hasSuffix("/2") })] = nil
+        for _ in 0..<3 {
+            await #expect(throws: (any Error).self) { _ = try await phone.blob(reference) }
+            try await phone.sync()
+            vault.clock.advance(days: 1.5)
+        }
+        store.on(get: { if $0.hasSuffix("/1"), $0.hasPrefix("blob/") { throw ObjectStoreError.unavailable($0) } })
+        for _ in 0..<3 {
+            await #expect(throws: Never.self) { try await mac.sync() }
+            vault.clock.advance(days: 1.5)
+        }
+    }
+
+    /// The Mac's snapshot waits while it holds its edits back. After a day it
+    /// gives it up, but it still goes up later, and then counts as the newest
+    /// before it's safe in the store.
+    @Test func aSnapshotThatWasGivenUpIsntCountedOn() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone", "iPad"), mac = devices[0], phone = devices[1], pad = devices[2]
+        try await mac.set("person:ada", "note", "x")
+        try await mac.sync()
+        try await vault.settle(devices)
+        try await mac.engine.writeSnapshot()
+        let written = try #require(await mac.engine.state.writing)
+        // The iPhone and the iPad: one removes the other, void.
+        let before = vault.store.all
+        try await phone.engine.remove(await pad.id)
+        let removal = vault.store.all.filter { before[$0.key] == nil && $0.key.hasPrefix("keys/") }
+        vault.store.all = before
+        try await pad.engine.remove(await phone.id)
+        vault.store.all.merge(removal) { first, _ in first }
+        let report = try await mac.sync()
+        #expect(!report.heldFor.isEmpty || report.isKeyringDisputed)
+        vault.clock.advance(days: 1.5)
+        for _ in 0..<2 { try await mac.sync(); vault.clock.advance(days: 1.5) }
+        #expect(await mac.engine.state.writing == nil)
+        #expect(try await mac.engine.main.isOutgoing(prefix: written.name) == false)
+    }
+
+    /// Two devices each put much into the same entity.
+    @Test func twoBigEditsOfOneEntityDontBlockTheLogs() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1]
+        var random = Seeded(5)
+        for device in devices { await device.engine.limitDocuments(to: 1_000_000) }
+        for (device, key) in [(mac, "m"), (phone, "p")] {
+            let noise = (0..<100_000).reduce(into: Data()) { result, _ in withUnsafeBytes(of: random.next()) { result.append(contentsOf: $0) } }
+            try await device.engine.edit(entityID("doc:1")) { try $0.put(obj: .ROOT, key: key, value: .Bytes(noise)) }
+        }
+        try await vault.settle(devices)
+        try await mac.engine.delete(entityID("doc:1"))
+        try await vault.settle(devices)
+        try await mac.set("person:ada", "note", "x")
+        try await vault.settle(devices)
+        #expect(try await phone.value("person:ada", "note") == "x")
+        try await expectSame(devices)
+    }
+
+    /// The iPhone's database goes back to a backup, and it's offline, as iCloud
+    /// Drive allows: it works on what it had downloaded by then, and what it
+    /// writes goes up later. Its log from before had been read by the Mac and
+    /// deleted.
+    @Test(arguments: 1...3) func goingBackWhileOfflineLosesNoEdit(edits: Int) async throws {
+        let vault = TestVault(), mac = try await vault.first(), store = SwitchStore(vault.store), phone = try TestDevice("iPhone", store, vault.clock)
+        try await vault.pair(phone, via: mac)
+        try await vault.settle([mac, phone])
+        try await mac.engine.writeSnapshot()
+        try await vault.settle([mac, phone])
+        let backup = try await phone.backup(), then = vault.store.all
+        try await phone.set("person:ada", "before", "x")
+        try await phone.sync()
+        try await mac.sync()
+        try await mac.engine.writeSnapshot()
+        for _ in 0..<2 { try await mac.sync() }
+        #expect(vault.store.names("log").isEmpty)
+        #expect(try await mac.value("person:ada", "before") == "x")
+        try await phone.restore(backup)
+        store.goOffline(with: then)
+        for number in 0..<edits {
+            try await phone.set("doc:\(number)", "after", "y")
+            try await phone.sync()
+        }
+        store.goOnline()
+        for _ in 0..<8 {
+            for device in [phone, mac] { try await device.sync() }
+            vault.clock.advance(days: 1.5)
+        }
+        #expect(try await phone.value("person:ada", "before") == "x")
+        for number in 0..<edits { #expect(try await mac.value("doc:\(number)", "after") == "y", "edit \(number) of \(edits)") }
+        try await expectSame([mac, phone])
+    }
+
+    /// The person changes the recovery code on the iPhone. The Mac doesn't see
+    /// that, and the person recovers the vault on it with the old code and adds a
+    /// photo. The iPhone's side wins. The person adds the Mac again on the
+    /// iPhone, and says on the Mac that the iPhone stays.
+    @Test func aPhotoFromALosingSideCanBeRead() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1]
+        let before = vault.store.all
+        try await mac.engine.recover(with: vault.code, keepingEdits: true)
+        let photo = try #require(EntityID.random(kind: "photo"))
+        let reference = try await mac.engine.attach(mac.file(1000), to: photo, as: "original")
+        try await mac.sync()
+        #expect(try await mac.engine.uploadBlobs() == 1)
+        let macs = vault.store.all
+        vault.store.all = before
+        try await phone.engine.changeRecoveryCode(from: vault.code, to: RecoveryCode())
+        vault.store.all.merge(macs) { first, _ in first }
+        try await phone.sync()
+        do { #expect(try await mac.sync().isLeftOut) } catch SyncError.removed {}
+        try await vault.pair(mac, via: phone, keepingEdits: true)
+        for round in 0..<12 {
+            for device in devices {
+                for id in try await device.sync().heldFor { try await device.engine.trust(id) }
+                do { try await device.engine.uploadBlobs() } catch is SyncError {}
+                for blob in try await device.engine.blobsElsewhere() { _ = try? await device.engine.download(blob) }
+            }
+            vault.clock.advance(days: round == 8 ? 31 : 1.5)
+        }
+        for device in devices { #expect(await device.engine.state.heldFor.isEmpty) }
+        #expect(try await phone.engine.blobs(of: photo)["original"] == reference)
+        let withheld = await mac.engine.keyring?.withheld.values.map { $0 } ?? [], id = await mac.id
+        #expect(!withheld.contains { $0.contains(id) }, "the Mac withholds a key from itself")
+        // The Mac counts the photo as safe in the store. This may free the
+        // only copy that anyone else could get.
+        _ = try await mac.engine.evict(reference)
+        #expect(try await phone.blob(reference) == content(1000, seed: 1))
+    }
+}
+
+extension SyncEngine {
+    func limitDocuments(to size: Int) { main.largestDocument = size }
+}
+
+/// A store that a device can use offline: it has a copy, and what's written
+/// goes up once it's online, unless the name is taken.
+final class SwitchStore: ObjectStore, @unchecked Sendable {
+    let base: MemoryStore
+    private let lock = NSLock()
+    private var copy: MemoryStore?
+    private var deleted: Set<String> = [], created: Set<String> = []
+    init(_ base: MemoryStore) { self.base = base }
+    private var current: MemoryStore { lock.withLock { copy ?? base } }
+    func goOffline(with objects: [String: Data]) {
+        let new = MemoryStore()
+        new.all = objects
+        lock.withLock { copy = new }
+    }
+    func goOnline() {
+        lock.withLock {
+            guard let copy else { return }
+            for name in deleted { base.all[name] = nil }
+            for name in created where base.all[name] == nil { base.all[name] = copy.all[name] }
+            self.copy = nil
+        }
+    }
+    func list(_ prefix: String) async throws -> [String] { try await current.list(prefix) }
+    func get(_ name: String) async throws -> Data { try await current.get(name) }
+    func create(_ name: String, _ data: Data) async throws {
+        try await current.create(name, data)
+        lock.withLock { if copy != nil { created.insert(name); deleted.remove(name) } }
+    }
+    func delete(_ name: String) async throws {
+        try await current.delete(name)
+        lock.withLock { if copy != nil { deleted.insert(name); created.remove(name) } }
+    }
+    func isStored(_ name: String) async throws -> Bool { lock.withLock { copy == nil } && base.all[name] != nil }
 }

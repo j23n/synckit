@@ -16,13 +16,14 @@ extension SyncEngine {
         var name: String
         var device: String
         var number: Int
+        var random: String
     }
 
     /// `log/<device>/<n>/<random>` read back as its parts.
     static func parseLog(_ name: String) -> LogName? {
         let parts = name.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
         guard parts.count == 4, parts[0] == "log", let number = number(parts[2]), Keyring.isDeviceID(parts[3]) else { return nil }
-        return LogName(name: name, device: parts[1], number: number)
+        return LogName(name: name, device: parts[1], number: number, random: parts[3])
     }
 
     /// A number from 1, written the one way the format writes it.
@@ -96,7 +97,7 @@ extension SyncEngine {
                                                 tombstones: operation.tombstones ?? [], into: replica)
                                 } catch SyncError.incomplete where mayMiss {}
                             }
-                            state.applied[writer] = next
+                            state.apply(writer, next, LogTag.of(log.random))
                         }
                     } catch let error as DatabaseError { throw error } catch SyncError.incomplete where isSentAgain {
                         isBlocked = true
@@ -155,7 +156,7 @@ extension SyncEngine {
         }
         try main.change { state in
             state.begun = mayComplete
-            for writer in surplus.keys { state.applied[writer] = lastLogs[writer] }
+            for writer in surplus.keys { (state.applied[writer], state.tags[writer]) = (lastLogs[writer], nil) }
             state.mustWriteSnapshot = true
             try main.sendEverythingAgain()
         }
@@ -187,9 +188,9 @@ extension SyncEngine {
                 let after = state.applied.filter { $0.key != state.device }
                 // The random part is chosen now and kept in the outbox, so
                 // sending it again uses the same name.
-                try main.enqueue("log/\(state.device)/\(number)/\(UUID().uuidString.lowercased())",
-                                 body(LogBody(after: after, operations: operations)))
-                state.applied[state.device] = number
+                let random = UUID().uuidString.lowercased()
+                try main.enqueue("log/\(state.device)/\(number)/\(random)", body(LogBody(after: after, operations: operations)))
+                state.apply(state.device, number, LogTag.of(random))
             }
             // Edits and reads needn't wait for all of them.
             await Task.yield()
@@ -207,7 +208,8 @@ extension SyncEngine {
     func writeMarker() throws {
         guard let keyring else { return }
         let isBehind = try state.catchUp != nil || (state.isHolding && !main.unsentIDs().isEmpty)
-        let applied = isBehind ? state.lastSeen?.applied ?? [:] : state.applied, followed = isBehind ? state.lastSeen?.keyring ?? keyring.id : keyring.id
+        let applied = isBehind ? state.lastSeen?.applied ?? [:] : state.applied, tags = isBehind ? state.lastSeen?.tags ?? [:] : state.tags
+        let followed = isBehind ? state.lastSeen?.keyring ?? keyring.id : keyring.id
         let late = state.stuck.filter { now.timeIntervalSince($0.value.since) > Self.patience }.mapValues(\.number), missing = late.isEmpty ? nil : late
         let lacking = state.lacking.filter { now.timeIntervalSince($0.value) > Self.patience }.keys.sorted(), most = SeenBody.mostMissingBlobs
         // Others each time, because nobody may have the first ones any more.
@@ -217,10 +219,10 @@ extension SyncEngine {
         let isSameBlobs = lacking.count > most ? state.lastSeen?.missingBlobs != nil : state.lastSeen?.missingBlobs == missingBlobs
         // A new device says only what it lacks.
         if state.catchUp != nil, missing == nil { return }
-        guard isDue || state.lastSeen?.applied != applied || state.lastSeen?.keyring != followed || state.lastSeen?.missing != missing
+        guard isDue || state.lastSeen?.applied != applied || state.lastSeen?.tags != tags || state.lastSeen?.keyring != followed || state.lastSeen?.missing != missing
             || !isSameBlobs else { return }
         try main.change { state in
-            let marker = SeenBody(applied: applied, missing: missing, missingBlobs: missingBlobs, keyring: followed, at: now, formats: [SyncFormat.version])
+            let marker = SeenBody(applied: applied, tags: tags, missing: missing, missingBlobs: missingBlobs, keyring: followed, at: now, formats: [SyncFormat.version])
             state.seenNumber += 1
             state.lastSeen = marker
             try main.enqueue("seen/\(state.device)/\(state.seenNumber)", body(marker))
@@ -273,10 +275,10 @@ extension SyncEngine {
             guard session.keys(of: writer) != nil else { continue }
             var info: SyncState.SnapshotInfo
             if let old = known.first(where: { $0.device == writer && $0.random == parts[1] }) { info = old } else {
-                info = .init(device: writer, random: parts[1], read: [:], covers: [:], parts: 0, at: now)
+                info = .init(device: writer, random: parts[1], read: [:], tags: [:], covers: [:], parts: 0, at: now)
                 do {
                     let index = try await open(SnapshotIndex.self, info.index, by: writer, session)
-                    info.read = index.covers
+                    (info.read, info.tags) = (index.covers, index.tags)
                     info.parts = index.parts
                     erased[info.name] = stride(from: 0, to: index.erased.count, by: 16).map { Data(index.erased.dropFirst($0).prefix(16)) }
                 } catch {
@@ -287,7 +289,7 @@ extension SyncEngine {
             // Parts go up before the index and are deleted before it. One
             // that misses a part is on its way out.
             guard info.parts == 0 || (1...info.parts).allSatisfy({ names.contains(String($0)) }) else { continue }
-            if let former = session.former, writer == former.id, info.read[writer] ?? 0 > former.lastLog { continue }
+            if let former = session.former, writer == former.id, !former.hasTwoHistories, info.read[writer] ?? 0 > former.lastLog { continue }
             info.covers = session.counted(info.read)
             result.append(info)
         }
@@ -339,7 +341,7 @@ extension SyncEngine {
             }
             try replica.change { state in
                 state.begun.removeAll { $0.name == info.name }
-                for (writer, number) in info.read where writer != state.device { state.applied[writer] = max(number, state.applied[writer] ?? 0) }
+                for (writer, number) in info.read where writer != state.device && number > state.applied[writer] ?? 0 { state.apply(writer, number, info.tags[writer]) }
                 for blob in dropped where BlobReference(blob) != nil { try replica.drop(blob) }
             }
         }
@@ -369,7 +371,7 @@ extension SyncEngine {
     /// last. `nil` when it has an edit that hasn't gone into a log.
     func makeSnapshot(of replica: Replica, by device: String, put: (String, Data) async throws -> Void) async throws -> SyncState.SnapshotInfo? {
         var info = SyncState.SnapshotInfo(device: device, random: UUID().uuidString.lowercased(), read: replica.state.applied,
-                                          covers: replica.state.applied, parts: 0, at: now)
+                                          tags: replica.state.tags, covers: replica.state.applied, parts: 0, at: now)
         var entities: [SnapshotEntity] = [], size = 0
         for id in try replica.allIDs() {
             guard let entity = try replica.entity(id) else { continue }
@@ -390,7 +392,7 @@ extension SyncEngine {
         }
         let dropped = try replica.droppedBlobs().map(\.blob)
         let erased = try replica.erasedNames().reduce(into: Data()) { $0 += $1 }
-        try await put(info.index, body(SnapshotIndex(covers: info.read, at: now, parts: info.parts, dropped: dropped, erased: erased)))
+        try await put(info.index, body(SnapshotIndex(covers: info.read, tags: info.tags, at: now, parts: info.parts, dropped: dropped, erased: erased)))
         return info
     }
 
@@ -417,6 +419,8 @@ extension SyncEngine {
             if !isMissing { report.rejected.insert(written.index) }
             try await delete(written, session)
             try main.change { state in
+                // Nor may it still go up when it was held back.
+                try main.takeBack(prefix: written.name + "/")
                 state.writing = nil
                 if isCovered { state.mustWriteSnapshot = false }
             }

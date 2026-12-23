@@ -81,6 +81,10 @@ struct SyncState: Codable, Sendable, Equatable {
 
     /// How far each device's log has been applied, its own included.
     var applied: [String: Int] = [:]
+    /// The tag of each of those logs (``LogTag``), where it's known.
+    var tags: [String: Data] = [:]
+    /// The tags of this device's own last logs, joined, up to the last one.
+    var ownTags = Data()
     /// The latest read marker of each other device.
     var seen: [String: SeenRecord] = [:]
     /// The devices whose next log this device can't get past, though they
@@ -143,6 +147,9 @@ struct SyncState: Codable, Sendable, Equatable {
         var id: String
         /// The last of its own logs that everyone can read.
         var lastLog: Int
+        /// Whether devices have read different logs under one of its numbers.
+        /// Then none of its logs count, and it sends all it has again.
+        var hasTwoHistories = false
         /// The snapshot under the new ID, once it's written.
         var snapshot: SnapshotInfo?
         /// When it began.
@@ -176,6 +183,7 @@ struct SyncState: Codable, Sendable, Equatable {
         var random: String
         /// How far it had read each device's logs, as its index says.
         var read: [String: Int]
+        var tags: [String: Data]
         /// The same without logs that don't count, under the keyring version
         /// this device followed when it last looked.
         var covers: [String: Int]
@@ -195,6 +203,23 @@ struct SyncState: Codable, Sendable, Equatable {
 
         /// The newest first: the most covered, then the lowest name.
         static func isNewer(_ a: SnapshotInfo, _ b: SnapshotInfo) -> Bool { (b.total, a.name) < (a.total, b.name) }
+    }
+
+    /// Notes that this device has read a log, or written one.
+    mutating func apply(_ writer: String, _ number: Int, _ tag: Data?) {
+        applied[writer] = number
+        tags[writer] = tag
+        guard writer == device, let tag else { return }
+        ownTags = Data((ownTags + tag).suffix(Self.mostOwnTags * LogTag.size))
+    }
+
+    static let mostOwnTags = 1000
+
+    /// The tag of one of this device's own logs, unless it's from long ago.
+    func ownTag(_ number: Int) -> Data? {
+        let place = ownTags.count / LogTag.size - 1 - ((applied[device] ?? 0) - number)
+        guard place >= 0, number <= applied[device] ?? 0 else { return nil }
+        return Data(ownTags.dropFirst(place * LogTag.size).prefix(LogTag.size))
     }
 
     var newestSnapshot: SnapshotInfo? { snapshots.min(by: SnapshotInfo.isNewer) }

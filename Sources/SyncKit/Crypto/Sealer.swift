@@ -97,6 +97,11 @@ struct Sealer: Sendable {
             .withUnsafeBytes { Data($0) }
     }
 
+    /// Which vault key a sealed object names.
+    static func keyID(of object: Data) -> Data? {
+        object.count >= headerSize ? Data(object.dropFirst(4).prefix(8)) : nil
+    }
+
     mutating func add(_ key: SymmetricKey) { keys[Self.keyID(key, vault: vault)] = key }
 
     private func wrappingKey(_ id: Data) throws -> SymmetricKey {

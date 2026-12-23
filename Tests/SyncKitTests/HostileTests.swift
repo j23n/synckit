@@ -281,7 +281,7 @@ struct Thief {
         let covers: [[String: Int]] = [["a": .max, "b": 1], ["a": -5], ["a": .max / 2]]
         for (number, covers) in covers.enumerated() {
             let name = "snap/\(thief.id)/\(random.dropLast())\(number)/index"
-            try await thief.write(name, SnapshotIndex(covers: covers, at: Date(), parts: number == 0 ? .max : 0, dropped: [], erased: Data()))
+            try await thief.write(name, SnapshotIndex(covers: covers, tags: [:], at: Date(), parts: number == 0 ? .max : 0, dropped: [], erased: Data()))
         }
         try await thief.write("seen/\(thief.id)/999", SeenBody(applied: ["a": .max, "b": .min], keyring: thief.ring.id, at: Date(), formats: [1]))
         try await thief.write("log/\(thief.id)/\((await devices[1].engine.state.applied[thief.id] ?? 0) + 1)/\(random)", LogBody(after: ["a": .min], operations: []))

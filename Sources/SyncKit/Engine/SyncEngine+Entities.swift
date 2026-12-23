@@ -82,7 +82,7 @@ extension SyncEngine {
 
     func requireEditing() throws { guard state.catchUp == nil else { throw SyncError.notReady } }
 
-    func edit<T>(_ id: EntityID, _ state: inout SyncState, _ change: (Document) throws -> T) throws -> T {
+    func edit<T>(_ id: EntityID, _ state: inout SyncState, isDeletion: Bool = false, _ change: (Document) throws -> T) throws -> T {
         let entity = try main.entity(id) ?? newEntity(id)
         if try id.isRandom && (entity.isDead || main.isErased(id)) { throw SyncError.deleted(id) }
         entity.document.actor = actor
@@ -95,7 +95,7 @@ extension SyncEngine {
             try entity.document.delete(obj: .ROOT, key: "-")
             entity.document.commitWith(message: nil, timestamp: now)
         }
-        if entity.heads != before { try main.save(entity) }
+        if entity.heads != before { try main.save(entity, isEdit: !isDeletion) }
         return result
     }
 
@@ -113,7 +113,7 @@ extension SyncEngine {
     private func delete(_ id: EntityID, _ state: inout SyncState) throws {
         guard let existing = try main.entity(id), !existing.isDead else { return }
         if !id.isRandom {
-            try edit(id, &state) { document in
+            try edit(id, &state, isDeletion: true) { document in
                 for key in document.keys(obj: .ROOT) where key.hasPrefix(BlobReference.fieldPrefix) { try document.delete(obj: .ROOT, key: key) }
             }
         }

@@ -57,6 +57,8 @@ final class Replica: @unchecked Sendable {
     let url: URL
     let key: LocalKey
     private(set) var state: SyncState
+    /// How big a document may get by an edit made here, in bytes.
+    var largestDocument = 100_000_000
 
     /// - Parameter key: gives the key once nobody else can open the file. Its
     ///   parameter says whether the file is new.
@@ -153,11 +155,14 @@ final class Replica: @unchecked Sendable {
     }
 
     /// Call inside ``change(_:)``.
-    func save(_ entity: StoredEntity) throws {
+    ///
+    /// - Parameter isEdit: whether the person adds to it here. What two
+    ///   devices added may be bigger together, and must not stop their logs.
+    func save(_ entity: StoredEntity, isEdit: Bool = false) throws {
         precondition(database.inTransaction)
         let id = SQLValue.text(entity.id.description), document = entity.document.save()
-        // Well under what a reader accepts in one object.
-        guard document.count < 100_000_000 else { throw SyncError.tooLarge(entity.id) }
+        // Twice that is still under what a reader accepts in one object.
+        guard document.count < (isEdit ? 1 : 2) * largestDocument else { throw SyncError.tooLarge(entity.id) }
         try database.run(
             "INSERT OR REPLACE INTO entities VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)", id, .text(entity.id.kind), .blob(document),
             SQLValue(entity.published), .integer(entity.sentIn), entity.marks.isEmpty ? .null : .blob(try Wire.encode(entity.marks)),

@@ -16,6 +16,7 @@ extension SyncEngine {
         let own = try await session.objects.list("log/\(device)/").compactMap(Self.parseLog)
         if state.seen.values.contains(where: { $0.body.applied[device] ?? 0 > known }) { return true }
         if state.snapshots.contains(where: { $0.covers[device] ?? 0 > known }) { return true }
+        if hasTwoHistories() { return true }
         // A read marker or log of its own that it doesn't remember writing,
         // if it really is this device's.
         for number in try await session.objects.list("seen/\(device)/").compactMap({ Self.parseMarker($0)?.number }) where number > state.seenNumber {
@@ -28,6 +29,19 @@ extension SyncEngine {
             var signed = 0
             for log in logs where try await isMine(log.name, session) { signed += 1 }
             if signed > 1 { return true }
+        }
+        return false
+    }
+
+    /// Whether another device has read a log under one of this device's
+    /// numbers that isn't the one this device or a third one knows.
+    private func hasTwoHistories() -> Bool {
+        var known: [Int: Data] = [:]
+        let claims = state.seen.values.map { ($0.body.applied, $0.body.tags) } + state.snapshots.map { ($0.read, $0.tags) }
+        for (read, tags) in claims {
+            guard let number = read[device], let tag = tags[device] else { continue }
+            if let other = known[number] ?? state.ownTag(number), other != tag { return true }
+            known[number] = tag
         }
         return false
     }
@@ -68,9 +82,11 @@ extension SyncEngine {
         if state.replacing == nil {
             guard session.ring.isCurrent(device), try await wentBack(session) else { return }
             let keys = try PrivateKeys.generate(enclave: usesEnclave), id = keys.publicKeys.deviceID
-            let lastLog = try await lastReadableLog(session)
+            // Where devices have read different logs under one number, each of
+            // them must send what it read again. So none counts.
+            let hasTwoHistories = hasTwoHistories(), lastLog = try await hasTwoHistories ? 0 : lastReadableLog(session)
             try secrets.write(Self.keyName(id), keys.serialize())
-            try main.change { $0.replacing = .init(id: id, lastLog: lastLog, since: now) }
+            try main.change { $0.replacing = .init(id: id, lastLog: lastLog, hasTwoHistories: hasTwoHistories, since: now) }
         }
         guard var replacing = state.replacing, let stored = try secrets.read(Self.keyName(replacing.id)) else { return }
         if session.ring.isCurrent(device) {
@@ -132,7 +148,7 @@ extension SyncEngine {
         }
         guard let keyring, keyring.isCurrent(replacing.id), let old = keyring.removed.first(where: { $0.id == device }) else { return }
         try main.change { state in
-            state.rebuild = .init(former: .init(id: old.id, lastLog: old.lastLog))
+            state.rebuild = .init(former: .init(id: old.id, lastLog: old.lastLog, hasTwoHistories: replacing.hasTwoHistories))
             state.formers.append(.init(id: old.id, lastLog: old.lastLog, since: now))
         }
     }
@@ -190,9 +206,10 @@ extension SyncEngine {
             report.isWaiting = true
             return try await askForMissing(expected, applied: fresh.state.applied, id, newKeys, session)
         }
-        try install(fresh, keeping: rebuild.former == nil ? .withAllBlobs : .withNewBlobs) { state in
+        try install(fresh, keeping: rebuild.former == nil ? .withAllBlobs : .withNewBlobs, sendingAll: rebuild.former?.hasTwoHistories == true) { state in
             state.device = id
             state.applied = [:]
+            state.ownTags = Data()
             state.seen = [:]
             state.seenNumber = state.rebuild?.seenNumber ?? 0
             state.lastSeen = nil
@@ -271,14 +288,17 @@ extension SyncEngine {
 
     /// Replaces the entities with those of `fresh`, merged with the kept ones,
     /// in one step.
-    func install(_ fresh: Replica, keeping: Kept, _ change: (inout SyncState) throws -> Void) throws {
+    ///
+    /// - Parameter sendingAll: whether all of it goes out again as this
+    ///   device's own.
+    func install(_ fresh: Replica, keeping: Kept, sendingAll: Bool = false, _ change: (inout SyncState) throws -> Void) throws {
         var before: [EntityID: Set<String>] = [:]
         try main.change { state in
             let mine = keeping == .nothing ? [] : try main.allIDs().compactMap { try main.entity($0) }
             for id in try main.livingIDs(kind: nil) { before[id] = try main.entity(id).map { Set($0.heads.map(\.debugDescription)) } }
             let dropped = try (main.droppedBlobs() + main.restoredBlobs() + fresh.restoredBlobs()).map(\.blob)
             try change(&state)
-            state.applied = fresh.state.applied
+            (state.applied, state.tags) = (fresh.state.applied, fresh.state.tags)
             state.begun = fresh.state.begun
             try main.removeAllEntities()
             // The store may have lost the log that deleted one.
@@ -295,6 +315,7 @@ extension SyncEngine {
                 target.add(entity.marks.map(\.tombstone), sent: false)
                 try main.save(target)
             }
+            if sendingAll { try main.sendEverythingAgain() }
             for blob in dropped where try main.isReferenced(blob) { try main.restore(blob) }
             switch keeping {
             case .nothing: try main.removeAllUploads()

@@ -38,9 +38,22 @@ enum SignedObject {
 /// A value from another device with numbers to count with.
 protocol Counting { var isSound: Bool { get } }
 extension LogBody: Counting { var isSound: Bool { Wire.areCounts(after) } }
-extension SnapshotIndex: Counting { var isSound: Bool { Wire.areCounts(covers) && (0...1 << 20).contains(parts) && erased.count.isMultiple(of: 16) } }
-extension SeenBody: Counting { var isSound: Bool { Wire.areCounts(applied) && Wire.areCounts(missing ?? [:]) && (missingBlobs ?? []).count <= Self.mostMissingBlobs } }
+extension SnapshotIndex: Counting { var isSound: Bool { Wire.areCounts(covers) && LogTag.areSound(tags) && (0...1 << 20).contains(parts) && erased.count.isMultiple(of: 16) } }
+extension SeenBody: Counting {
+    var isSound: Bool { Wire.areCounts(applied) && LogTag.areSound(tags) && Wire.areCounts(missing ?? [:]) && (missingBlobs ?? []).count <= Self.mostMissingBlobs }
+}
 extension PairReply: Counting { var isSound: Bool { Wire.areCounts(applied) && Wire.isCount(version) } }
+
+/// Tells two logs with the same device and number apart: the first 8 bytes of
+/// the random part of a log's name. A device whose database went back writes
+/// other logs under numbers that the others have read already.
+enum LogTag {
+    static let size = 8
+
+    static func of(_ random: String) -> Data? { UUID(uuidString: random).map { withUnsafeBytes(of: $0.uuid) { Data($0.prefix(size)) } } }
+
+    static func areSound(_ tags: [String: Data]) -> Bool { tags.count < 1 << 16 && tags.values.allSatisfy { $0.count == size } }
+}
 
 /// Says that someone deleted an entity, having seen it at `heads`.
 struct Tombstone: Codable, Sendable, Hashable {
@@ -72,6 +85,8 @@ struct LogBody: Codable, Sendable {
 struct SnapshotIndex: Codable, Sendable {
     /// How far the writer had read every log, its own included.
     var covers: [String: Int]
+    /// The tag of each of those logs (``LogTag``), where it's known.
+    var tags: [String: Data]
     var at: Date
     /// How many parts there are.
     var parts: Int
@@ -99,6 +114,8 @@ struct SeenBody: Codable, Sendable, Equatable {
 
     /// How far the writer has read every log, its own included.
     var applied: [String: Int]
+    /// The tag of each of those logs (``LogTag``), where it's known.
+    var tags: [String: Data] = [:]
     /// By device, a log that the writer hasn't got past in a day, because it
     /// or one it builds on is damaged or gone. Someone who has it answers with
     /// a snapshot.

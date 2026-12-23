@@ -75,9 +75,9 @@ A device erases a dead entity once the deletion is **settled**: every other curr
 
 - names the keyring version that this device follows,
 - says it had read every log that this device had read when it first saw the entity dead, and
-- says nothing about that device's own log that this device hasn't read yet.
+- says nothing about that device's own log, or about the logs of a removed one up to its `lastLog`, that this device hasn't read yet.
 
-Then every edit made without knowing about the deletion has arrived, from devices that were in the vault then. A device counts what it had read once its own logs went out, so the deletion itself is in one of them.
+Then every edit made without knowing about the deletion has arrived, from devices that were in the vault then. A device counts what it had read once its own logs went out, so the deletion itself is in one of them. While it has applied only some parts of a snapshot, it counts and settles nothing, and writes no snapshot: a part may hold a deletion whose log it hasn't read.
 
 Erasing removes the document, its tombstones and everything kept about it but its name. **The names of erased entities are kept for good**, 16 bytes each: the start of the SHA-256 of the whole ID, so that entities of two kinds may share a UUID. A device that goes to another vault forgets them. Each snapshot's index lists those its writer knows, and every device reads each new index, so all of them learn a name even when only one device erased the entity itself. An older snapshot, or one that covers a removed device's logs, may still hold the entity as a living one. A device ignores anything about a name that's erased.
 
@@ -103,7 +103,7 @@ Chunk `k`, from 1, is the object `blob/<writer>/<random>/<k>`. A blob of more th
 - A device checks a chunk against its hash before it sends it. A blob whose content is damaged or gone stays unsent, and the app hears of it, unless the store has all of it.
 - When a chunk's name is taken, the device reads the object and replaces it if it isn't the chunk. It doesn't read chunks that were there before the upload began: it notes that nobody has checked them.
 - A device may drop its copy of a blob, unless the keyring is disputed or it holds edits back, once all of it has gone up, the store has all of it safe ("The store"), and another device, if there is one, has read what refers to it. It first makes sure that the store lists all of them, and reads the chunks that nobody has checked. When some are missing or damaged, it sends them again instead. The store then may hold the only copy.
-- **Repair.** A device that couldn't fetch a blob for a day, because the store lost or damaged some of it, lists it in `missingBlobs` in its read marker, up to 256 of them, and others each day when there are more. A device with the file reads every chunk back, deletes those that are damaged, and uploads what's missing. It does so once for each marker.
+- **Repair.** A device that couldn't fetch a blob for a day, because the store lost or damaged some of it or it has no key for it, lists it in `missingBlobs` in its read marker, up to 256 of them, and others each day when there are more. A device with the file reads every chunk back, deletes those that are damaged or sealed under a vault key that the version it follows doesn't pass on, and uploads what's missing. It does so once for each marker.
 - A device that was left out or removed and comes back sends its blobs again, because the others may have taken them for leftovers.
 
 **Collecting.** When nothing on a device refers to a blob any more, the device notes it as dropped, with how far it had read. Once that is settled in the sense of "Erasing", it deletes the blob's objects. Snapshots list dropped blobs, so that a device that starts from one deletes them too if the others stop.
@@ -304,8 +304,8 @@ If two devices set up a vault at the same time, there are two. For a day after s
 ```
 Log           { after: {device: n}, operations: [{entity, changes?, heads?, tombstones?}] }
 SnapshotPart  { entities: [{entity, document, tombstones?}] }
-SnapshotIndex { covers: {device: n}, at, parts, dropped: [blob reference], erased: 16 bytes each }
-Seen          { applied: {device: n}, missing?: {device: n}, missingBlobs?: [blob reference], keyring, at, formats: [n] }
+SnapshotIndex { covers: {device: n}, tags: {device: tag}, at, parts, dropped: [blob reference], erased: 16 bytes each }
+Seen          { applied: {device: n}, tags: {device: tag}, missing?: {device: n}, missingBlobs?: [blob reference], keyring, at, formats: [n] }
 Ack           { version, id }
 ```
 
@@ -313,6 +313,7 @@ Ack           { version, id }
 - `changes` are the bytes of Automerge's `encodeChangesSince`, and `heads` the document's heads with them. A reader that doesn't have those heads afterwards misses something the changes build on. It doesn't apply that log and tries the snapshots. That may be a log that doesn't count, such as one of a removed device past its `lastLog`. Then the reader waits: the writer sends everything again, and a snapshot, once it sees the same keyring ("Surplus"). A reader never says that it has read a log that it couldn't apply whole, or a snapshot, also when an entity's ID isn't one it can read. The one exception is a log of a device that it's about to remove: it leaves out what builds on logs that don't count, so that the rest of that log isn't lost.
 - A snapshot's parts are about 4 MB each, before compression. They go up before the index and are deleted before it, so a snapshot whose index is there and whose parts aren't is on its way out. There are at most 2^20. `erased` holds the erased names ("Erasing"), joined.
 - `covers` is how far the snapshot's writer had read every log, its own included. A device that applies it treats those logs as read.
+- `tags` has, for each device in `covers` or `applied` where the writer knows it, the first 8 bytes of the `<random>` in the name of the log with that number. So a device notices when another has read a log of its own that isn't the one it knows ("Starting over").
 - A read marker's `applied` includes the writer's own latest log. A device writes a marker when something changed, and once a week. One that hasn't read what the vault has yet writes one only to say what it misses, with an empty `applied`. `missing` names, by device, the next log that the writer can't get past ("Stuck devices"), and `missingBlobs` the blobs it can't fetch ("Blobs").
 
 ## Syncing
@@ -351,9 +352,9 @@ The store's listing may be incomplete for a while. A step that finds less than i
 
 ### Starting over
 
-A device's database went back when the store shows a log, read marker or snapshot of its own that it doesn't know, two logs that it signed share a number, another device's log or marker names a log of its own that it doesn't know, or the store holds something else that it signed under a name it's about to write. Only what it signed counts.
+A device's database went back when the store shows a log, read marker or snapshot of its own that it doesn't know, two logs that it signed share a number, another device's log or marker names a log of its own that it doesn't know, or the `tags` of a marker or snapshot differ from what it or another one says about the same log of its own, or the store holds something else that it signed under a name it's about to write. Only what it signed counts.
 
-1. It makes a new device ID and keys. It reads everything into a new copy, its own old logs up to `lastLog` included, and waits until the store shows at least what it had read before. `lastLog` is the last of its logs that everyone can read: those a snapshot covers and the ones after, up to a number that's missing or was used twice. It writes a snapshot of that copy, signed by the new ID and sealed under the keyring version it follows, which the others ignore for now. Once all of it is safe in the store, it writes a keyring version, signed with its old keys, that removes the old ID and adds the new one. In this order, the snapshots and logs of the old ID, which stop counting, are never the only ones. If the store lacks a part of the snapshot a day later, the device writes another. What the store should have, but hasn't shown for a week, it goes on without: this device has it, and sends it in step 3.
+1. It makes a new device ID and keys. It reads everything into a new copy, its own old logs up to `lastLog` included, and waits until the store shows at least what it had read before. `lastLog` is the last of its logs that everyone can read: those a snapshot covers and the ones after, up to a number that's missing or was used twice. When `tags` differ, devices have read different logs under one number, and `lastLog` is 0: then each of them sends what it had read from this device again ("Surplus"), and this device sends all it has. It writes a snapshot of that copy, signed by the new ID and sealed under the keyring version it follows, which the others ignore for now. Once all of it is safe in the store, it writes a keyring version, signed with its old keys, that removes the old ID and adds the new one. In this order, the snapshots and logs of the old ID, which stop counting, are never the only ones. If the store lacks a part of the snapshot a day later, the device writes another. What the store should have, but hasn't shown for a week, it goes on without: this device has it, and sends it in step 3.
 2. It reads everything again under the new ID.
 3. It merges in every entity it had, and sends what the vault lacks as its own. What it has erased stays erased, also when the store has lost the log that deleted it.
 4. For 60 days, on each sync, it looks for logs of its old ID that don't count, reads the edits it no longer has from them, and sends those as its own. The store may show them late.
@@ -431,11 +432,11 @@ Envelope       { keyring: data, body: data }
 Log            { after: {string: integer}, operations: [Operation] }
 Operation      { entity: string, changes?: data, heads?: data, tombstones?: [Tombstone] }
 Tombstone      { heads: data, at: date, device: string }
-SnapshotIndex  { covers: {string: integer}, at: date, parts: integer, dropped: [string],
-                 erased: data }
+SnapshotIndex  { covers: {string: integer}, tags: {string: data}, at: date, parts: integer,
+                 dropped: [string], erased: data }
 SnapshotPart   { entities: [{entity: string, document: data, tombstones?: [Tombstone]}] }
-Seen           { applied: {string: integer}, missing?: {string: integer}, missingBlobs?: [string], keyring: data, at: date,
-                 formats: [integer] }
+Seen           { applied: {string: integer}, tags: {string: data}, missing?: {string: integer}, missingBlobs?: [string],
+                 keyring: data, at: date, formats: [integer] }
 Ack            { version: integer, id: data }
 PairCommit     { hash: data }
 PairOffer      { vault: string, keyring: data, nonce: data }
@@ -484,7 +485,7 @@ Deleted objects may stay with the store for a while; iCloud Drive keeps some for
 - **A device that's lost for good** and never removed holds up erasing. So does the old ID of a device that joined again as a new one. The person removes it from the list.
 - **A `lastLog` that a stolen device made up** for its old ID can be a log that nobody has. Every device then reports that ID as one it can't read to the end, for good, and recovering needs the person to accept the loss.
 - **Undo** can't bring back a blob that was collected on every device that had its file.
-- **Size.** Every device has every entity, and every snapshot holds all of them. A document of 100 MB or more is refused. Blobs go up one chunk at a time.
+- **Size.** Every device has every entity, and every snapshot holds all of them. An edit that makes a document 100 MB or bigger is refused. What several devices added at once may come to 200 MB together. Blobs go up one chunk at a time.
 
 ## Differences from the first design
 

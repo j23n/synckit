@@ -26,6 +26,8 @@ enum CloudError: Error, Equatable {
     case exists, notFound, noZone
     /// The person deleted the app's data in iCloud's settings.
     case cleared
+    /// Not the account that the list is of.
+    case otherAccount
     case tokenExpired
     case unavailable(String)
 }
@@ -35,6 +37,14 @@ enum CloudError: Error, Equatable {
 /// sync, and called ``CloudKitObjectStore/startAgain()``. What's on the devices
 /// is still there.
 public struct CloudDataCleared: Error, Equatable, Sendable {
+    public init() {}
+}
+
+/// Another iCloud account is signed in than the one that the store was used
+/// with. Nothing goes into it until the app has asked whether the library
+/// should move there, and called ``CloudKitObjectStore/startAgain()``, or until
+/// the old account is back.
+public struct CloudAccountChanged: Error, Equatable, Sendable {
     public init() {}
 }
 
@@ -52,10 +62,15 @@ public actor CloudKitObjectStore: ObjectStore {
 
     private var listing: Listing?
     private var refreshedAt: Date?
+    private var savedAt: Date?
+    private var checkedAt: Date?
     private var refreshing: Task<Void, any Error>?
     /// What was created (`true`) or deleted while the list is being fetched,
     /// because a page may be from before that.
     private var written: [String: Bool] = [:]
+
+    /// For how many seconds a changed list isn't saved again.
+    private static let savedEvery: TimeInterval = 300
 
     /// - Parameter interval: for how many seconds a list counts as new.
     init(database: any CloudDatabase, folder: URL, secrets: any SecretStore, interval: TimeInterval = 2, clock: @escaping @Sendable () -> Date = { Date() }) {
@@ -73,12 +88,16 @@ public actor CloudKitObjectStore: ObjectStore {
     }
 
     public func get(_ name: String) async throws -> Data {
-        do { return try await database.fetch(name) } catch CloudError.noZone { throw ObjectStoreError.notFound(name) } catch { throw Self.translate(error, name) }
+        do {
+            try await checkAccount()
+            return try await database.fetch(name)
+        } catch CloudError.noZone { throw ObjectStoreError.notFound(name) } catch { throw Self.translate(error, name) }
     }
 
     public func create(_ name: String, _ data: Data) async throws {
         guard Self.isValidName(name) else { throw ObjectStoreError.unavailable("invalid name \(name)") }
         do {
+            try await checkAccount()
             do { try await database.save(name, data) } catch CloudError.noZone {
                 // The first object of all, unless the zone was there before.
                 refreshedAt = nil
@@ -91,7 +110,10 @@ public actor CloudKitObjectStore: ObjectStore {
     }
 
     public func delete(_ name: String) async throws {
-        do { try await database.delete(name) } catch CloudError.notFound {} catch CloudError.noZone {} catch { throw Self.translate(error, name) }
+        do {
+            try await checkAccount()
+            try await database.delete(name)
+        } catch CloudError.notFound {} catch CloudError.noZone {} catch { throw Self.translate(error, name) }
         note(name, exists: false)
     }
 
@@ -103,12 +125,11 @@ public actor CloudKitObjectStore: ObjectStore {
         do { try await database.subscribe() } catch { throw Self.translate(error, "") }
     }
 
-    /// Goes on after ``CloudDataCleared``. The next syncs put back what the
-    /// vault needs.
+    /// Goes on after ``CloudDataCleared``, or with the new account after
+    /// ``CloudAccountChanged``. The next syncs put back what the vault needs.
     public func startAgain() async throws {
         do { try await database.makeZone() } catch { throw Self.translate(error, "") }
-        listing = nil
-        refreshedAt = nil
+        (listing, refreshedAt, savedAt, checkedAt) = (nil, nil, nil, nil)
         saved.remove()
     }
 
@@ -117,10 +138,27 @@ public actor CloudKitObjectStore: ObjectStore {
         case CloudError.exists: ObjectStoreError.alreadyExists(name)
         case CloudError.notFound: ObjectStoreError.notFound(name)
         case CloudError.cleared: CloudDataCleared()
+        case CloudError.otherAccount: CloudAccountChanged()
         case let CloudError.unavailable(reason): ObjectStoreError.unavailable(reason)
         case CloudError.noZone, CloudError.tokenExpired: ObjectStoreError.unavailable("iCloud changed meanwhile")
         default: error
         }
+    }
+
+    /// The account's name. Throws when it isn't the one that the list is of, so
+    /// that nothing is mixed into what someone else has in their iCloud.
+    @discardableResult
+    private func checkAccount() async throws -> String {
+        if let account = listing?.account, isRecent(checkedAt, within: interval) { return account }
+        let account = try await database.account()
+        if listing == nil { listing = saved.read() ?? Listing(account: account) }
+        guard listing?.account == account else { throw CloudError.otherAccount }
+        checkedAt = clock()
+        return account
+    }
+
+    private func isRecent(_ date: Date?, within seconds: TimeInterval) -> Bool {
+        date.map { (0..<seconds).contains(clock().timeIntervalSince($0)) } ?? false
     }
 
     // MARK: The list of names
@@ -136,7 +174,7 @@ public actor CloudKitObjectStore: ObjectStore {
         if let refreshing {
             do { return try await refreshing.value } catch { throw Self.translate(error, "") }
         }
-        if let refreshedAt, (0..<interval).contains(clock().timeIntervalSince(refreshedAt)) { return }
+        if isRecent(refreshedAt, within: interval) { return }
         let task = Task { try await fetchChanges() }
         refreshing = task
         defer { (refreshing, written) = (nil, [:]) }
@@ -145,11 +183,8 @@ public actor CloudKitObjectStore: ObjectStore {
     }
 
     private func fetchChanges() async throws {
-        refreshedAt = nil
-        let account = try await database.account()
-        if listing?.account != account {
-            listing = saved.read().flatMap { $0.account == account ? $0 : nil } ?? Listing(account: account)
-        }
+        (refreshedAt, checkedAt) = (nil, nil)
+        let account = try await checkAccount()
         let before = listing?.token
         var token = before, hasMore = true, hasRestarted = false
         while hasMore {
@@ -171,7 +206,12 @@ public actor CloudKitObjectStore: ObjectStore {
             (token, hasMore) = (page.token, page.hasMore)
             listing = Listing(account: account, names: names, token: token)
         }
-        if let listing, listing.token != before { saved.write(listing) }
+        // While much goes up, the list changes all the time, and it can be long.
+        // An old one with its token is as good.
+        if let listing, listing.token != before, !isRecent(savedAt, within: Self.savedEvery) {
+            saved.write(listing)
+            savedAt = clock()
+        }
     }
 }
 

@@ -338,14 +338,17 @@ private final class LateStore: ObjectStore, @unchecked Sendable {
         try await expectSame(devices)
     }
 
-    /// Both devices are in another iCloud account from now on.
+    /// Another iCloud account is signed in, and the person wants the library there.
     @Test func anotherAccountGetsThePhotosToo() async throws {
-        let clock = TestClock(), (mac, _) = try cloudDevice("Mac", clock)
+        let clock = TestClock(), (mac, macStore) = try cloudDevice("Mac", clock)
         try await mac.engine.start(savedCode: RecoveryCode())
         _ = try await mac.engine.attach(content(1000, seed: 1), to: entityID("photo:a"), as: "original")
         try await mac.sync()
         try await mac.engine.uploadBlobs()
         cloud.signIn("grace")
+        await #expect(throws: CloudAccountChanged.self) { try await mac.sync() }
+        #expect(cloud.names.isEmpty)
+        try await macStore.startAgain()
         for _ in 0..<15 { try await mac.sync(); _ = try await mac.engine.uploadBlobs(); clock.advance(days: 3) }
         #expect(cloud.names.contains { $0.hasPrefix("snap/") })
         #expect(cloud.names.contains { $0.hasPrefix("blob/") })

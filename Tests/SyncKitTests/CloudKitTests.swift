@@ -139,16 +139,27 @@ final class MemoryCloud: CloudDatabase, @unchecked Sendable {
         #expect(try await Set(store.list("")) == ["log/a/0", "log/a/2", "log/a/7"])
     }
 
-    /// The list of one account says nothing about another's.
-    @Test func anotherAccountHasItsOwnList() async throws {
+    /// A library doesn't move to whoever signs in next without being asked.
+    @Test func anotherAccountGetsNothingUntilAsked() async throws {
         let folder = try temporaryFolder(), store = store(folder)
         try await fill(store, 0..<3)
         #expect(try await store.list("").count == 3)
         cloud.signIn("grace")
-        #expect(try await store.list("").isEmpty)
-        #expect(try await self.store(folder).list("").isEmpty)
+        await #expect(throws: CloudAccountChanged.self) { try await store.list("") }
+        await #expect(throws: CloudAccountChanged.self) { try await self.store(folder).list("") }
+        await #expect(throws: CloudAccountChanged.self) { try await self.fill(store, 3..<4) }
+        // Nor when they use the app too.
+        try await cloud.makeZone()
+        try await cloud.save("log/b/0", Data())
+        await #expect(throws: CloudAccountChanged.self) { try await self.fill(store, 3..<4) }
+        await #expect(throws: CloudAccountChanged.self) { try await self.fill(self.store(folder), 3..<4) }
+        await #expect(throws: CloudAccountChanged.self) { try await store.get("log/a/0") }
+        await #expect(throws: CloudAccountChanged.self) { try await store.delete("log/b/0") }
+        #expect(cloud.names == ["log/b/0"])
+        try await store.startAgain()
+        #expect(try await store.list("") == ["log/b/0"])
         try await fill(store, 0..<1)
-        #expect(cloud.names == ["log/a/0"])
+        #expect(try await Set(self.store(folder).list("")) == ["log/a/0", "log/b/0"])
     }
 
     /// Someone who deletes the app's data in iCloud doesn't want it back

@@ -179,7 +179,7 @@ extension SyncEngine {
         }
         for encoded in [changes, document].compactMap(\.self) { try HistoryLimit.merged.check(encoded) }
         let start = entity.heads, own = entity.document.fork()
-        var other = try document.map { try Document($0) }, wasMerged = true
+        var other = try document.map { try Document($0) }, wasMerged = true, isNewClash = false
         if let changes {
             do { try apply(changes, to: entity.document) } catch SyncError.incomplete { throw SyncError.incomplete } catch {
                 // They may be a whole history that this one doesn't go with.
@@ -189,19 +189,26 @@ extension SyncEngine {
         }
         if let other {
             try other.requireSound(since: [])
+            let theirs = other.heads(), unmerged = (document: entity.document.fork(), published: entity.published)
             wasMerged = entity.merge(other, by: replica.state.device, at: now, limit: replica.largestMerged)
+            if !wasMerged {
+                // The same one may come again, such as in a snapshot that can
+                // never be read to the end. It has nothing more to give.
+                isNewClash = try replica.noteClash(id, theirs)
+                if !isNewClash { (entity.document, entity.published) = unmerged }
+            }
         }
         entity.dropSurplusMarks()
-        let heads = entity.heads
+        let heads = entity.heads, isChanged = heads != before || entity.marks != marks
         // After a merge that failed, all of the document goes out again, also
         // when nothing in it is new here: the other device needs it.
-        guard heads != before || entity.marks != marks || !wasMerged else { return }
+        guard isChanged || isNewClash else { return }
         if heads != before { try entity.document.requireSound(since: wasMerged ? start : []) }
         // What arrived needn't be sent again, unless it's mixed with edits
         // that haven't gone out.
         if wasSent, isSent, wasMerged { entity.published = heads.raw() }
         try replica.save(entity)
         let isDead = entity.isDead
-        if !(isDead && (wasDead || known == nil)) { try replica.noteChange(id, isRevived: wasDead && !isDead) }
+        if isChanged, !(isDead && (wasDead || known == nil)) { try replica.noteChange(id, isRevived: wasDead && !isDead) }
     }
 }

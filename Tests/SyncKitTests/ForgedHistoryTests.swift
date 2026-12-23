@@ -303,4 +303,35 @@ import Testing
         for _ in 0..<3 { try await vault.settle(honest, rounds: 1) }
         #expect(vault.store.names("log").count == writes)
     }
+
+    /// A stolen device's snapshot has a clashing document in its first part and
+    /// junk in its second, so it's never finished and is read in every sync.
+    @Test func aSnapshotThatNeverEndsIsAnsweredOnce() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPad", "iPhone"), honest = Array(devices[0..<2]), phone = devices[2]
+        let thief = try await Thief(phone, vault), actor = SyncEngine.newActor(thief.id)
+        var covers = await phone.engine.state.applied
+        covers[thief.id, default: 0] += 1
+        func document(_ text: String) throws -> Data {
+            let document = Document()
+            document.actor = actor
+            try document.put(obj: .ROOT, key: "k", value: .String(text))
+            document.commitWith(message: nil, timestamp: vault.clock.now)
+            return document.save()
+        }
+        for text in ["one", "two"] {
+            let snapshot = "snap/\(thief.id)/\(Self.uuid())"
+            try await thief.write(snapshot + "/1", SnapshotPart(entities: [.init(entity: "doc:a", document: document(text))]))
+            try await thief.write(snapshot + "/2", SnapshotPart(entities: [.init(entity: "doc:b", document: Data([1]))]))
+            try await thief.write(snapshot + "/index", SnapshotIndex(covers: covers, tags: [:], at: Date(), parts: 2, dropped: [], erased: Data()))
+        }
+        var counts: [Int] = [], changed: [Int] = []
+        for _ in 0..<20 {
+            var news = 0
+            for device in honest { news += try await device.sync().changed.count }
+            changed.append(news)
+            counts.append(vault.store.names("log").count)
+        }
+        #expect(counts[8] == counts[19], "\(counts)")
+        #expect(changed.last == 0, "\(changed)")
+    }
 }

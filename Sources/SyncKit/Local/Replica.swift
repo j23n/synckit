@@ -1,4 +1,5 @@
 import Automerge
+import Crypto
 import Foundation
 
 /// An entity as this device holds it.
@@ -156,6 +157,9 @@ final class Replica: @unchecked Sendable {
             // Blobs of which the store already had some objects when they were
             // to go up, and nobody has looked whether those are whole.
             "unchecked (blob TEXT PRIMARY KEY) WITHOUT ROWID",
+            // Documents that Automerge couldn't merge, by entity and heads,
+            // hashed. Each is answered once.
+            "clashes (name BLOB PRIMARY KEY) WITHOUT ROWID",
         ] { try database.run("CREATE TABLE IF NOT EXISTS " + table) }
         try database.run("CREATE INDEX IF NOT EXISTS unsent ON entities (id) WHERE unsent = 1")
         try database.run("CREATE INDEX IF NOT EXISTS dead ON entities (id) WHERE dead = 1")
@@ -239,6 +243,16 @@ final class Replica: @unchecked Sendable {
         precondition(database.inTransaction)
         try setReferences(id, [])
         try database.run("DELETE FROM entities WHERE id = ?", .text(id.description))
+    }
+
+    /// Notes that a document with these heads doesn't go with the entity's.
+    /// Returns whether that's new.
+    func noteClash(_ id: EntityID, _ heads: Set<ChangeHash>) throws -> Bool {
+        precondition(database.inTransaction)
+        let name = Data(SHA256.hash(data: Data(id.description.utf8) + heads.raw()).prefix(16))
+        guard try database.run("SELECT 1 FROM clashes WHERE name = ?", .blob(name)).isEmpty else { return false }
+        try database.run("INSERT INTO clashes VALUES (?)", .blob(name))
+        return true
     }
 
     func isErased(_ id: EntityID) throws -> Bool {
@@ -352,7 +366,7 @@ final class Replica: @unchecked Sendable {
 
     func removeAllEntities() throws {
         precondition(database.inTransaction)
-        for table in ["entities", "refs", "dropped", "restored", "outbox"] { try database.run("DELETE FROM \(table)") }
+        for table in ["entities", "refs", "dropped", "restored", "outbox", "clashes"] { try database.run("DELETE FROM \(table)") }
     }
 
     // MARK: Waiting to erase

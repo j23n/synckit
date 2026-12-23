@@ -9,6 +9,20 @@ import Testing
 @Suite struct HostileDataTests {
     static func uuid() -> String { UUID().uuidString.lowercased() }
 
+    /// A stolen device refers to blobs that never existed, and then no more.
+    @Test func aMadeUpBlobIsntDeletedChunkByChunk() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1]
+        let reference = "\(await phone.id)/\(Self.uuid())/\(1 << 40)/\(Data(count: 32).hex)"
+        try await phone.set("album:a", "blob.x", reference)
+        try await vault.settle(devices)
+        try await phone.set("album:a", "blob.x", nil)
+        try await phone.sync()
+        let before = vault.store.writes
+        try await mac.engine.remove(await phone.id)
+        for _ in 0..<4 { try await mac.sync(); vault.clock.advance(days: 1) }
+        #expect(vault.store.writes - before < 100, "\(vault.store.writes - before) writes")
+    }
+
     /// A stolen device refers to someone's photo with another size and hash,
     /// and then no more. The photo's own entity still refers to it.
     @Test(arguments: [false, true]) func aFalseReferenceDeletesNoPhoto(isRemovedAtOnce: Bool) async throws {
@@ -34,5 +48,24 @@ import Testing
             #expect(device.engine.isOnDevice(reference), "\(device.name)")
         }
         #expect(!vault.store.names("blob").isEmpty)
+    }
+
+    /// The same made-up blob keeps the thief from being removed: the sync
+    /// before the removal deletes its chunks one by one.
+    @Test func aMadeUpBlobDoesntDelayTheRemoval() async throws {
+        let vault = TestVault(), store = HookStore(vault.store), phone = try vault.device("iPhone"), mac = try TestDevice("Mac", store, vault.clock)
+        try await mac.engine.start(savedCode: vault.code)
+        try await vault.pair(phone, via: mac)
+        try await vault.settle([mac, phone])
+        let reference = "\(await phone.id)/\(Self.uuid())/\(1 << 40)/\(Data(count: 32).hex)"
+        try await phone.set("album:a", "blob.x", reference)
+        try await vault.settle([mac, phone])
+        try await phone.set("album:a", "blob.x", nil)
+        try await phone.sync()
+        let keys = vault.store.names("keys").count, deleted = Box<Int>()
+        deleted.value = 0
+        store.on(delete: { _ in if vault.store.names("keys").count == keys { deleted.value = (deleted.value ?? 0) + 1 } })
+        try await mac.engine.remove(await phone.id)
+        #expect((deleted.value ?? 0) < 100, "\(deleted.value ?? 0) requests before the thief was out")
     }
 }

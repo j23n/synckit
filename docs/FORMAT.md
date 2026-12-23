@@ -107,7 +107,7 @@ Chunk `k`, from 1, is the object `blob/<writer>/<id>/<k>`. `id` is the first 16 
 - Once a week, and when the store has lost keyring versions, a device lists the blobs in the store. If some that it has a file of are missing, and still are a day later, it uploads them again. Otherwise nobody might notice until the last device with the file is gone, such as after the person deleted the app's data in iCloud.
 - A device that was left out or removed and comes back sends its blobs again, because the others may have taken them for leftovers.
 
-**Collecting.** When nothing on a device refers to a blob any more, the device notes it as dropped, with how far it had read. Once that is settled in the sense of "Erasing", it deletes the blob's objects. Snapshots list dropped blobs, so that a device that starts from one deletes them too if the others stop.
+**Collecting.** When nothing on a device refers to a blob any more, the device notes it as dropped, with how far it had read. Once that is settled in the sense of "Erasing", it deletes those of the blob's objects that the store lists. Snapshots list dropped blobs, so that a device that starts from one deletes them too if the others stop.
 
 **Referring to a dropped blob again**, as an undo does, works while some device still has the blob's file. Another device may delete the objects before it knows. So each device that had noted the blob as dropped watches it until every device has read the new reference, settled as above. When it has the file and objects are missing, it uploads the blob again. Until then it doesn't drop its own copy. Without a vault, dropped blobs go when the app starts again. Once the deletion was settled, the files are gone too, and the reference leads nowhere.
 

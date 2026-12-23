@@ -235,6 +235,7 @@ extension SyncEngine {
 
     /// Deletes what is damaged in the store and puts the blob in line again.
     private func sendAgain(_ reference: BlobReference, _ session: Session) async throws {
+        guard isOnDevice(reference) else { return }
         let damaged = try await damagedObjects(of: reference, session)
         guard !damaged.isEmpty, isOnDevice(reference), try main.isReferenced(reference.description) else { return }
         // In line first, so that the file stays meanwhile, and again
@@ -478,9 +479,14 @@ extension SyncEngine {
 
     /// Deletes blobs that nothing refers to on any device.
     func collectBlobs(_ session: Session) async throws {
+        var stored: [String: [String]]?
         for (blob, noted) in try main.droppedBlobs() {
             guard let noted, isSettled(noted, session), let reference = BlobReference(blob), reference != uploading else { continue }
-            for name in reference.objectNames { try await session.objects.delete(name) }
+            // Only what is there: a made-up reference may name 262,144 chunks.
+            if stored == nil {
+                stored = Dictionary(grouping: try await session.objects.list("blob/")) { String($0.prefix(through: $0.lastIndex(of: "/") ?? $0.startIndex)) }
+            }
+            for name in stored?[reference.objectPrefix] ?? [] { try await session.objects.delete(name) }
             // An edit made meanwhile may refer to it again; then it stays
             // here, if it is here, and goes up again.
             try main.change { state in

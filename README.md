@@ -59,7 +59,7 @@ try await engine.uploadBlobs()
 
 **When a sync throws,** some of it may have been done. Call `unhandledChanges()` then, and when the app starts, for the entities it changed.
 
-**What the app must show** is in ["What an app shows"](#what-an-app-shows): a row for everything a report or an error says that only the person can act on.
+**What the app must show** is in ["What an app shows"](#what-an-app-shows), and [`SyncKitUI`](#the-screens) shows it: a row for everything a report or an error says that only the person can act on.
 
 **When something deleted comes back.** `revived` names the entities that one device deleted and another edited without knowing. They stay, so nothing is lost. `revival(of:)` says which devices those were, and `returned()` lists them until the app calls `keep(_:)` or deletes them again. The app says that the entity is back, and lets the person delete it.
 
@@ -116,6 +116,53 @@ SyncKit decides what it can. The rest is in each `SyncReport` and in the errors 
 | `ObjectStoreError.unavailable` | Says that the other devices can't be reached. Tries again by itself. With `CloudKitObjectStore.storageFull` or `.signedOut` as the reason, only the person can end it: asks them to. |
 
 Every app also shows the devices from `devices()` with a way to remove one, when it last synced, and a way to change the recovery code. Each field and error is documented where it's declared.
+
+## The screens
+
+`SyncKitUI`, the package's second library, has every screen that an app needs for sync, so that all apps look and work the same: the first launch, turning on sync, adding a device, the recovery code, and a card for each row of the tables above. An app writes no text for them.
+
+```swift
+struct MusicSync: SyncService {
+    let engine: SyncEngine
+    let cloud: CloudKitObjectStore?
+
+    func contents() async -> SyncContents? { SyncContents("212 songs and 9 playlists", bytes: 3_800_000_000) }   // nil when there's nothing
+    func title(of id: EntityID) async -> String? { /* what the person calls it */ }
+    func apply(_ report: SyncReport) async throws { /* work your own tables out again */ }
+}
+
+let model = SyncModel(
+    app: SyncAppInfo(name: "LocalMusic", tagline: "Your own music, on your own devices", content: "music", isPlural: false),
+    service: MusicSync(engine: engine, cloud: cloud))
+await model.start()        // once the library is open
+model.setActive(true)      // while the app is in front
+model.requestSync()        // after an edit, and when a push arrives
+```
+
+| Screen | Where it goes |
+| --- | --- |
+| `SyncWelcomeView` | The first launch. The app decides when, and never shows it on a device that has something. |
+| `SyncOfferView` | Above the library. A card that offers sync once there is something to lose. Not Now hides it for 30 days. |
+| `SyncProgressView` | Above the library, while a device fetches it. |
+| `SyncArrivalView` | In place of the library while `isGettingLibrary`, in an app that shows it only once all of it is there. |
+| `SyncView` | A page of the settings or of a sidebar. `wayToSync` tells the person how to find it. |
+| `SyncOpeningFailureView` | When `SyncEngine.init` throws. |
+
+`badge` counts what needs the person, for a dot on the way to `SyncView`. The accent color is the app's `tint`.
+
+**The rules.** The app holds the library, and never asks where to keep it. Sync goes through iCloud and is off until the person turns it on. Importing copies files in, as often as the person wants, and has nothing to do with sync.
+
+**What an app adds.** `appCards` are its own cards at the top, each with up to two buttons. `SyncView` takes two groups of sections: `questions` above the devices, counted in `appQuestions`, and `options` below them. `transfers()` says how many files are on their way, in the app's own unit. Every method of `SyncService` can be replaced, such as `start(savedCode:besidesOthers:)` in an app that first moves an older library.
+
+**Joining.** `joinQuestion()` is asked each time. By default, a device that isn't in a library asks whether to add what it has or to remove it. One that was in it before keeps what it hasn't sent. An app whose library takes the place of what's there answers `.replace` and says what becomes of the old one.
+
+**Without iCloud.** A build that isn't signed for iCloud must not make a `CloudKitObjectStore`. It gives the engine a store that always throws `ObjectStoreError.unavailable`, and answers `false` for `hasStore`. A test build can use a `FolderObjectStore` instead. Then `cloud` is `nil` and `hasStore` stays `true`.
+
+**Info.plist.** `NSCameraUsageDescription`, to scan a code on an iPhone or iPad: without it, the person types the code. `NSFaceIDUsageDescription`: changes to the devices and to the recovery code ask for Face ID, Touch ID or the passcode.
+
+**CloudKit's environments.** An app that Xcode installs uses the development environment, and one from TestFlight or the App Store the production one. They never see each other's data. Before the first TestFlight build, sync once from Xcode with a file larger than 200 KB in the library, then choose Deploy Schema Changes in the CloudKit Console.
+
+**Trying it.** `tools/sample.sh open` opens a sample app on a Mac, with two made-up devices side by side. `SyncPicture` has every screen with made-up content, for previews. It's in Debug builds only.
 
 ## Three kinds of app
 

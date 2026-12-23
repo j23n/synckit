@@ -310,11 +310,16 @@ extension SyncEngine {
     /// - Parameter sendingAll: whether all of it goes out again as this
     ///   device's own.
     func install(_ fresh: Replica, keeping: Kept, sendingAll: Bool = false, _ change: (inout SyncState) throws -> Void) throws {
-        var before: [EntityID: Set<String>] = [:]
+        /// What the app reads of an entity. Who deleted it is part of that.
+        struct Shown: Equatable { var isDead: Bool, heads: Set<ChangeHash>, tombstones: Set<Tombstone> }
+        func shown(_ entity: StoredEntity) -> Shown {
+            Shown(isDead: entity.isDead, heads: entity.heads, tombstones: Set(entity.marks.map(\.tombstone)))
+        }
+        var before: [EntityID: Shown] = [:]
         try main.change { state in
             let mine = keeping == .nothing ? [] : try main.allIDs().compactMap { try main.entity($0) }
             let overfull = keeping == .nothing ? [] : try main.overfull(), kept = Set(overfull.compactMap(\.erasedName))
-            for id in try main.livingIDs(kind: nil) { before[id] = try main.entity(id).map { Set($0.heads.map(\.debugDescription)) } }
+            for id in try main.allIDs() { before[id] = try main.entity(id).map(shown) }
             let dropped = try (main.droppedBlobs() + main.restoredBlobs() + fresh.restoredBlobs()).map(\.blob)
             try change(&state)
             (state.applied, state.tags) = (fresh.state.applied, fresh.state.tags)
@@ -359,10 +364,10 @@ extension SyncEngine {
             }
             for blob in try main.blobUploads() where try !main.isReferenced(blob) { try main.finishUpload(blob) }
             for id in try main.livingIDs(kind: nil) {
-                let heads = try main.entity(id).map { Set($0.heads.map(\.debugDescription)) }
-                if before.removeValue(forKey: id) != heads { try main.noteChange(id) }
+                let old = before.removeValue(forKey: id)
+                if try main.entity(id).map(shown) != old { try main.noteChange(id, isRevived: old?.isDead == true) }
             }
-            for id in before.keys { try main.noteChange(id) }
+            for (id, old) in before where !old.isDead { try main.noteChange(id) }
         }
         actor = Self.newActor(device)
         Self.sweepBlobs(folder: folder, main, besides: attaching)

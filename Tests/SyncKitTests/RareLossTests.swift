@@ -37,6 +37,30 @@ import Testing
         }
     }
 
+    /// The iPhone goes back to a backup. Meanwhile, the Mac deleted a photo
+    /// without knowing the iPhone's edit of it. The photo is as it was, but
+    /// the app has to hear that somebody deleted it.
+    @Test func aRestoredDeviceReportsWhoDeletedWhatIsBack() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1]
+        let photo = try #require(EntityID.random(kind: "photo"))
+        try await mac.set(photo.description, "place", "Rome")
+        try await vault.settle(devices)
+        try await phone.set(photo.description, "place", "Paris")
+        try await phone.sync()
+        let backup = try await phone.backup()
+        try await phone.set("person:ada", "phone", "x")
+        try await phone.sync()
+        try await mac.engine.delete(photo)
+        try await mac.sync()
+
+        try await phone.restore(backup)
+        try await phone.engine.handled(phone.engine.unhandledChanges())
+        let report = try await phone.sync()
+        #expect(try await phone.value(photo.description, "place") == "Paris")
+        #expect(try await phone.engine.revival(of: photo)?.deletedOn == mac.id)
+        #expect(report.changed.contains(photo))
+    }
+
     private func added(_ vault: TestVault, _ body: () async throws -> Void) async throws -> Set<String> {
         let before = Set(vault.store.all.keys)
         try await body()

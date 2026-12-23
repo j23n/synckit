@@ -100,6 +100,9 @@ final class RoughStore: ObjectStore, @unchecked Sendable {
         var random = Seeded(seed + 31)
         let vault = TestVault()
         var devices: [TestDevice] = [], stores: [RoughStore] = [], backups: [Int: URL] = [:], photos: [EntityID] = [], refs: [(EntityID, BlobReference)] = []
+        /// Files that went with a backup's restoring, perhaps before they went
+        /// up.
+        var gone: Set<BlobReference> = []
         for index in 0..<4 {
             let store = RoughStore(vault.store, seed: seed * 10 + index + 1)
             store.calm()
@@ -136,7 +139,7 @@ final class RoughStore: ObjectStore, @unchecked Sendable {
             switch Int.random(in: 0..<24, using: &random) {
             case 0..<5 where phase == .on:
                 try await device.set("person:\(step % 4)", "v\(step)", "\(step)")
-            case 5, 6 where phase == .on:
+            case 5 where phase == .on, 6 where phase == .on:
                 let photo = EntityID.random(kind: "photo")!
                 try await tolerant {
                     let reference = try await device.engine.attach(device.file(40 + step), to: photo, as: "o")
@@ -156,7 +159,9 @@ final class RoughStore: ObjectStore, @unchecked Sendable {
             case 11: backups[index] = try await device.backup()
             case 12:
                 guard let backup = backups.removeValue(forKey: index) else { continue }
+                let files = refs.map(\.1).filter(device.engine.isOnDevice)
                 try await device.restore(backup)
+                gone.formUnion(files.filter { !device.engine.isOnDevice($0) })
                 continue
             case 13:
                 stores[index].stop(after: Int.random(in: 0..<6, using: &random))
@@ -196,9 +201,12 @@ final class RoughStore: ObjectStore, @unchecked Sendable {
         for device in devices { expected.formUnion(try await Self.fields(device)) }
         let isFight = Self.fights
         var held: Set<BlobReference> = []
-        for (_, reference) in refs { for device in devices where device.engine.isOnDevice(reference) {
-            if try await device.engine.main.isReferenced(reference.description) { held.insert(reference) }
-        } }
+        // What only something deleted refers to may go.
+        for device in devices {
+            for id in try await device.engine.entities() {
+                held.formUnion(try await device.engine.main.entity(id)?.references.filter(device.engine.isOnDevice) ?? [])
+            }
+        }
         var main = 0
         for (index, device) in devices.enumerated().reversed() { if await device.engine.phase == .on { main = index } }
         for round in 0..<20 {
@@ -257,7 +265,7 @@ final class RoughStore: ObjectStore, @unchecked Sendable {
             for device in devices where device.engine.isOnDevice(reference) { holder = true }
             let whole = reference.objectNames.allSatisfy { name in vault.store.names("blob").contains { $0.hasSuffix(name.split(separator: "/").dropFirst().joined(separator: "/")) } }
             if holder && !whole { Issue.record("seed \(seed): \(reference) isn't in the store") }
-            if !holder && !whole, !Self.damage { Issue.record("seed \(seed): \(reference) is gone; refs \(id)") }
+            if !holder && !whole, !Self.damage, !gone.contains(reference) { Issue.record("seed \(seed): \(reference) is gone; refs \(id)") }
         }
     }
 }

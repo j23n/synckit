@@ -133,7 +133,9 @@ public actor CloudKitObjectStore: ObjectStore {
     /// Fetches what changed in the list, unless that was just done. Callers at
     /// the same time share one fetch.
     private func refresh() async throws {
-        if let refreshing { return try await refreshing.value }
+        if let refreshing {
+            do { return try await refreshing.value } catch { throw Self.translate(error, "") }
+        }
         if let refreshedAt, (0..<interval).contains(clock().timeIntervalSince(refreshedAt)) { return }
         let task = Task { try await fetchChanges() }
         refreshing = task

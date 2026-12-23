@@ -210,7 +210,9 @@ private final class History {
                     if !report.behind.isDisjoint(with: current) { problems.append("\(device.name) is behind") }
                 } catch SyncError.removed {} catch { problems.append("\(device.name): \(error)") }
             }
-            if isDisputed { problems = problems.filter { !$0.hasSuffix("is behind") } } else {
+            // Until the code, one may lack what a device on another side wrote
+            // (docs/FORMAT.md, "Known limits").
+            if isDisputed { problems = problems.filter { !$0.hasSuffix("is behind") && !$0.hasSuffix("waits") } } else {
                 if followed.count > 1 { problems.append("\(followed.count) versions are followed") }
                 if followed.values.contains(where: { $0.count > 1 }) { problems.append("they hold different things") }
             }

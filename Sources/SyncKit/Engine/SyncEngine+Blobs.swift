@@ -477,16 +477,28 @@ extension SyncEngine {
 
     // MARK: Collecting
 
+    /// How many chunks that the store doesn't list one sync deletes.
+    private static let mostUnlisted = 64
+
     /// Deletes blobs that nothing refers to on any device.
     func collectBlobs(_ session: Session) async throws {
-        var stored: [String: [String]]?
+        var stored: [String: [String]]?, guesses = 0
         for (blob, noted) in try main.droppedBlobs() {
             guard let noted, isSettled(noted, session), let reference = BlobReference(blob), reference != uploading else { continue }
-            // Only what is there: a made-up reference may name 262,144 chunks.
+            // The store may list a chunk late, so a few that it doesn't list
+            // are deleted too. A made-up reference may name 262,144 of them.
             if stored == nil {
                 stored = Dictionary(grouping: try await session.objects.list("blob/")) { String($0.prefix(through: $0.lastIndex(of: "/") ?? $0.startIndex)) }
             }
-            for name in stored?[reference.objectPrefix] ?? [] { try await session.objects.delete(name) }
+            var names = Set(stored?[reference.objectPrefix] ?? [])
+            if reference.chunks <= Self.mostUnlisted {
+                let unlisted = Set(reference.objectNames).subtracting(names)
+                // The rest with the next sync.
+                guard guesses + unlisted.count <= Self.mostUnlisted else { continue }
+                guesses += unlisted.count
+                names.formUnion(unlisted)
+            }
+            for name in names.sorted() { try await session.objects.delete(name) }
             // An edit made meanwhile may refer to it again; then it stays
             // here, if it is here, and goes up again.
             try main.change { state in

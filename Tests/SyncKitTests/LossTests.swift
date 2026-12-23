@@ -387,4 +387,20 @@ import Testing
             for device in devices { #expect((try? await device.blob(photo)) == content(1000, seed: 1), "seed \(seed)") }
         }
     }
+
+    /// The store doesn't list a chunk yet when the blob is collected.
+    @Test func aChunkThatIsListedLateIsCollected() async throws {
+        let vault = TestVault(), mac = try await vault.first(), photo = entityID("album:a")
+        try await mac.engine.attach(content(5_000_000, seed: 1), to: photo, as: "x")
+        try await mac.sync()
+        try await mac.engine.uploadBlobs()
+        #expect(vault.store.names("blob").count == 3)
+        try await mac.set("album:a", "blob.x", nil)
+        vault.store.hide { $0.hasPrefix("blob/") && $0.hasSuffix("/2") }
+        try await mac.sync()
+        try await mac.sync()
+        vault.store.hide()
+        for _ in 0..<20 { try await mac.sync(); vault.clock.advance(days: 5) }
+        #expect(vault.store.names("blob").isEmpty, "\(vault.store.names("blob"))")
+    }
 }

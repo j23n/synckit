@@ -1,0 +1,292 @@
+#if canImport(SwiftUI)
+import SwiftUI
+import SyncKit
+
+/// The app's page for sync: what needs the person, whether everything is where
+/// it should be, the devices, and the recovery code.
+///
+/// It's a form, for a page of the settings or of a sidebar. It opens its own
+/// sheets.
+public struct SyncView<Questions: View, Options: View>: View {
+    private let model: SyncModel
+    private let questions: Questions
+    private let options: Options
+    @State private var sheet: SyncSheet?
+    @State private var asked: SyncCard.Action?
+
+    /// - Parameters:
+    ///   - questions: the app's own sections above the devices, such as edits
+    ///     that contradict each other. Count them in
+    ///     ``SyncModel/appQuestions``. A single one can be a ``SyncCard``
+    ///     instead (``SyncModel/appCards``).
+    ///   - options: the app's own sections below the devices, such as whether to
+    ///     keep every file here. Shown while sync is on.
+    public init(model: SyncModel, @ViewBuilder questions: () -> Questions = { EmptyView() }, @ViewBuilder options: () -> Options = { EmptyView() }) {
+        self.model = model
+        self.questions = questions()
+        self.options = options()
+    }
+
+    private var app: SyncAppInfo { model.app }
+    private var device: String { model.text.device }
+
+    public var body: some View {
+        Form {
+            ForEach(model.cards) { card in CardSection(card: card, perform: perform) }
+            ForEach(model.appCards) { card in CardSection(card: card, perform: perform) }
+            if !model.status.hasStore { noStore } else {
+                switch model.status.phase {
+                case .off: off
+                case .removed: recovery
+                case .on, .catchingUp: on
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("Sync")
+        .refreshable { await model.sync() }
+        .task { await model.refresh() }
+        .syncSheets(model, $sheet)
+        .errorAlert(Binding { model.problem } set: { model.problem = $0 })
+        .confirmationDialog(asked?.confirmation?.title ?? "", isPresented: Binding { asked != nil } set: { if !$0 { asked = nil } }, titleVisibility: .visible, presenting: asked) { action in
+            Button(action.confirmation?.button ?? action.title, role: .destructive) { run(action) }
+        } message: { action in Text(action.confirmation?.text ?? "") }
+    }
+
+    private func perform(_ action: SyncCard.Action) {
+        if action.confirmation == nil { run(action) } else { asked = action }
+    }
+
+    private func run(_ action: SyncCard.Action) {
+        switch action.work {
+        case .app(let work): work()
+        case .step(let step): Task { if let next = await model.perform(step) { sheet = next } }
+        }
+    }
+
+    // MARK: Off
+
+    @ViewBuilder private var off: some View {
+        questions
+        if model.status.trouble == .signedOut {
+            Section {
+                Hero(symbol: "icloud.slash", title: "iCloud isn’t available",
+                     text: "Sign in to iCloud on this \(device) to sync. Until then your \(app.content) \(app.isPlural ? "stay" : "stays") here, and everything else works.") {
+                    Button("Open Settings") { SystemSettings.openCloud() }.buttonStyle(.borderedProminent)
+                }
+            }
+        } else {
+            Section {
+                Hero(symbol: "icloud", title: "Sync is off", text: offText) {
+                    Button("Turn On Sync") { sheet = .turnOn }.buttonStyle(.borderedProminent)
+                }
+            }
+            Section("Already syncing?") {
+                Row(title: "Join Another Device", detail: "With a code from that device", symbol: "iphone") { sheet = .join }
+                recoveryRow
+            }
+        }
+    }
+
+    private var offText: String {
+        let size = model.status.contents?.bytes.map { " It needs about \(SyncText.size($0)) of your iCloud storage." } ?? ""
+        return "Your \(app.content) \(app.isOrAre) only on this \(device). Sync brings \(app.itOrThem) to all your devices through your iCloud. It’s end-to-end encrypted, so only your devices can read it.\(size)"
+    }
+
+    private var noStore: some View {
+        Section {
+            Hero(symbol: "icloud.slash", title: "iCloud isn’t available",
+                 text: "This copy of \(app.name) can’t use iCloud, so your \(app.content) \(app.isPlural ? "stay" : "stays") on this \(device). Everything else works.") { EmptyView() }
+        }
+    }
+
+    private var recovery: some View { Section { recoveryRow } }
+
+    private var recoveryRow: some View {
+        Row(title: "Use Recovery Code", detail: "If you have none of your devices", symbol: "key") { sheet = .recover }
+    }
+
+    // MARK: On
+
+    @ViewBuilder private var on: some View {
+        Section {
+            HeadlineRow(headline: model.headline)
+            Button("Sync Now") { Task { await model.sync() } }.disabled(model.isSyncing)
+        }
+        questions
+        Section {
+            ForEach(model.status.devices) { item in
+                Button { sheet = .device(item.id) } label: {
+                    HStack {
+                        DeviceRow(device: item, detail: synced(item), thisDevice: device)
+                        Spacer()
+                        Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
+                    }
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+            }
+            Button("Add a Device…") { sheet = .addDevice }
+        } header: { Text("Devices") } footer: { Text("Only these devices can read your \(app.content).") }
+        options
+        Section {
+            Row(title: "Recovery Code", detail: model.status.recoveryCodeSavedAt.map { "Saved \(SyncText.moment($0, now: model.clock()))" }, symbol: "key") { sheet = .recoveryCode }
+        }
+    }
+
+    private func synced(_ item: SyncDevice) -> String { DeviceView.synced(item, now: model.clock()) }
+}
+
+/// A row that opens something.
+private struct Row: View {
+    let title: String
+    let detail: String?
+    let symbol: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack {
+                Label {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title)
+                        if let detail { Text(detail).font(.subheadline).foregroundStyle(.secondary) }
+                    }
+                } icon: { RowSymbol(name: symbol) }
+                Spacer()
+                Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true)
+            }
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// The large first section while sync is off.
+private struct Hero<Action: View>: View {
+    let symbol: String
+    let title: String
+    let text: String
+    @ViewBuilder let action: Action
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Image(systemName: symbol).font(.system(size: 44)).foregroundStyle(.tint).accessibilityHidden(true)
+            Text(title).font(.title2.bold())
+            Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            action.controlSize(.large).fontWeight(.semibold).padding(.top, 8)
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+    }
+}
+
+private struct HeadlineRow: View {
+    let headline: SyncHeadline
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Group {
+                switch headline.kind {
+                case .good: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                case .busy: ProgressView().controlSize(.small)
+                case .waits: Image(systemName: "pause.circle").foregroundStyle(.secondary)
+                }
+            }
+            .font(.title2).frame(width: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(headline.title).fontWeight(.semibold)
+                if let detail = headline.detail { Text(detail).font(.subheadline).foregroundStyle(.secondary) }
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct CardSection: View {
+    let card: SyncCard
+    let perform: (SyncCard.Action) -> Void
+
+    var body: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(alignment: .top, spacing: 12) {
+                    Image(systemName: "exclamationmark.triangle").font(.title3).foregroundStyle(.orange).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(card.title).font(.headline)
+                        Text(card.text).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                if !card.actions.isEmpty {
+                    // One above the other where they don't fit.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 10) { buttons }
+                        VStack(spacing: 10) { buttons }
+                    }
+                    .fontWeight(.semibold)
+                }
+            }
+            .padding(.vertical, 4)
+        }
+    }
+
+    @ViewBuilder private var buttons: some View {
+        ForEach(Array(card.actions.enumerated()), id: \.offset) { index, action in
+            let button = Button { perform(action) } label: { Text(action.title).lineLimit(1).fixedSize().frame(maxWidth: .infinity) }
+            if index == 0 { button.buttonStyle(.borderedProminent) } else { button.buttonStyle(.bordered) }
+        }
+    }
+}
+
+/// One device, with a way to remove it.
+struct DeviceView: View {
+    let model: SyncModel
+    let id: String
+    let close: @MainActor (Bool) -> Void
+    @State private var asks = false
+    @State private var isWorking = false
+
+    private var device: SyncDevice? { model.status.devices.first { $0.id == id } }
+
+    static func synced(_ device: SyncDevice, now: Date) -> String {
+        device.lastSynced.map { "Synced \(SyncText.moment($0, now: now))" } ?? "Added \(SyncText.moment(device.addedAt, now: now))"
+    }
+
+    var body: some View {
+        Form {
+            if let device {
+                Section {
+                    LabeledContent("Name", value: device.name)
+                    LabeledContent("Device", value: SyncText.noun(device.kind))
+                    LabeledContent("Added", value: capitalized(SyncText.moment(device.addedAt, now: model.clock())))
+                    if let synced = device.lastSynced { LabeledContent("Synced", value: capitalized(SyncText.moment(synced, now: model.clock()))) }
+                }
+                Section {
+                    if !device.isThisDevice { Button("Remove This Device…", role: .destructive) { asks = true }.disabled(isWorking) }
+                } footer: {
+                    Text(device.isThisDevice ? "To remove this \(model.text.device), open \(model.app.name) on another device."
+                        : "It keeps what’s on it, but gets nothing new.")
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .sheetTitle(device?.isThisDevice == true ? "This \(model.text.device)" : device?.name ?? "Device")
+        .toolbar { CloseButton(title: "Done") { close(false) } }
+        .confirmationDialog("Remove “\(device?.name ?? "")”?", isPresented: $asks, titleVisibility: .visible) {
+            Button("Remove", role: .destructive, action: remove)
+        } message: { Text("It keeps what’s on it, but gets nothing new. What it hasn’t sent yet doesn’t arrive.") }
+    }
+
+    private func capitalized(_ text: String) -> String { text.prefix(1).uppercased() + text.dropFirst() }
+
+    private func remove() {
+        isWorking = true
+        Task {
+            if await model.remove(id) { close(true) }
+            isWorking = false
+        }
+    }
+}
+#endif

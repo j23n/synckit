@@ -98,7 +98,8 @@ public struct SyncText: Sendable {
         return date.formatted(calendar.isDate(date, equalTo: now, toGranularity: .year) ? style : style.year())
     }
 
-    static func size(_ bytes: Int64) -> String { bytes.formatted(.byteCount(style: .file)) }
+    /// The number and its unit stay on one line.
+    static func size(_ bytes: Int64) -> String { bytes.formatted(.byteCount(style: .file)).replacing(" ", with: "\u{a0}") }
 
     static func files(_ count: Int) -> String { count == 1 ? "1 file" : "\(count.formatted()) files" }
 }

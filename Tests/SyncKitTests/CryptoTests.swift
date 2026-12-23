@@ -53,9 +53,8 @@ private let app = "com.example.notes"
     }
 
     @Test func keyringForksPickTheSameWinner() throws {
-        let deviceA = UUID().uuidString.lowercased(), deviceB = UUID().uuidString.lowercased()
-        let deviceA = keysA.id, deviceB = keysB.id
         let keysA = try PrivateKeys.generate(enclave: false), keysB = try PrivateKeys.generate(enclave: false)
+        let deviceA = keysA.id, deviceB = keysB.id
         let recovery = try RecoveryCode().keys(app: app)
         let first = try Keyring.create(app: app, keys: keysA, details: .init(name: "A", kind: "mac"), recovery: recovery, now: Date())
         let second = try first.child(signer: deviceA, keys: keysA, now: Date()) { payload, details in
@@ -158,10 +157,11 @@ private let app = "com.example.notes"
         #expect(winner(after: chain, [step, byOldCode]) == byOldCode.id)
 
         let tree = KeyringTree([first, all, step, later].map(\.checked), acks: [ids[0]: [later.id.hex], ids[1]: [step.id.hex]])
-        #expect(!tree.isSettled(later.id))
-        #expect(!tree.isSettled(all.id))
-        #expect(tree.isSettled(first.id))
-        #expect(KeyringTree([first, all, step, later].map(\.checked), acks: [ids[0]: [later.id.hex], ids[1]: [later.id.hex]]).isSettled(all.id))
+        let lineage = tree.lineage(of: later.id)
+        #expect(!tree.isSettled(later.id, in: lineage))
+        #expect(!tree.isSettled(all.id, in: lineage))
+        #expect(tree.isSettled(first.id, in: lineage))
+        #expect(KeyringTree([first, all, step, later].map(\.checked), acks: [ids[0]: [later.id.hex], ids[1]: [later.id.hex]]).isSettled(all.id, in: lineage))
     }
 
     /// The store can't make a new version by re-encoding the wrapper.

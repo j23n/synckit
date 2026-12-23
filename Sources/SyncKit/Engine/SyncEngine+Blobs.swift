@@ -174,7 +174,7 @@ extension SyncEngine {
 
     private func mayEvict(_ reference: BlobReference) throws -> Bool {
         let blob = reference.description
-        guard phase == .on, !state.isLeftOut, !state.isDisputed, state.heldFor.isEmpty, state.rebuild == nil, state.replacing == nil,
+        guard phase == .on, !state.isLeftOut, !state.isDisputed, !state.isHolding, state.rebuild == nil, state.replacing == nil,
               let session, session.ring.isCurrent(device),
               try main.upload(blob) == nil, try !main.isRestored(blob), let log = try main.lastLog(referringTo: blob) else { return false }
         let others = session.ring.devices.map(\.id).filter { $0 != device }
@@ -224,7 +224,7 @@ extension SyncEngine {
 
     /// Sends blobs again that another device couldn't fetch, if they're here.
     func sendMissingBlobs(_ session: Session) async throws {
-        guard state.heldFor.isEmpty else { return }
+        guard !state.isHolding else { return }
         for (reader, record) in state.seen.sorted(by: { $0.key < $1.key }) where session.ring.isCurrent(reader) && state.resent[reader] != record.number {
             for reference in (record.body.missingBlobs ?? []).compactMap({ BlobReference($0) }) where isOnDevice(reference) {
                 guard try main.isReferenced(reference.description), try !main.isUploading(reference.description) else { continue }
@@ -266,7 +266,7 @@ extension SyncEngine {
 
     /// The vault to upload to, while this device may.
     private var uploadSession: Session? {
-        guard phase == .on, !state.isLeftOut, state.heldFor.isEmpty, state.rebuild == nil, state.replacing == nil, let session, session.ring.isCurrent(device) else { return nil }
+        guard phase == .on, !state.isLeftOut, !state.isHolding, state.rebuild == nil, state.replacing == nil, let session, session.ring.isCurrent(device) else { return nil }
         return session
     }
 

@@ -75,7 +75,7 @@ extension SyncEngine {
         guard var replacing = state.replacing, let stored = try secrets.read(Self.keyName(replacing.id)) else { return }
         if session.ring.isCurrent(device) {
             // The snapshot would give away what this device holds back.
-            guard state.heldFor.isEmpty else {
+            guard !state.isHolding else {
                 report.isWaiting = true
                 return
             }
@@ -123,7 +123,12 @@ extension SyncEngine {
                 return
             }
             let new = Keyring.Device(id: replacing.id, keys: keys.publicKeys, addedAt: now)
-            try await writeKeyring(.replace(old: device, lastLog: replacing.lastLog, new: new))
+            do { try await writeKeyring(.replace(old: device, lastLog: replacing.lastLog, new: new)) } catch SyncError.damaged {
+                // A stolen device filled the keyring. The person can still
+                // recover the vault.
+                report.isWaiting = true
+                return
+            }
         }
         guard let keyring, keyring.isCurrent(replacing.id), let old = keyring.removed.first(where: { $0.id == device }) else { return }
         try main.change { state in

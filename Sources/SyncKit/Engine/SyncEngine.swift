@@ -76,6 +76,10 @@ public actor SyncEngine {
     /// The versions that changed the recovery code on other sides, while that
     /// isn't settled.
     var rivals: [Data] = []
+    /// By device of the version followed, the IDs it had before.
+    var formerIDs: [String: Set<String>] = [:]
+    /// The keyring versions this device wrote since it last read them all.
+    var justWritten: [Keyring.Checked] = []
     /// Keyring versions already decoded, by stored name. A version's name is
     /// the hash of its payload, so it never changes.
     var keyringCache: [String: Keyring.Checked] = [:]
@@ -312,7 +316,11 @@ public actor SyncEngine {
             // The device that removed this one may have been out itself, which
             // the store shows only now.
             do { try await readKeyring(&report) } catch let error as CancellationError { throw error } catch { throw SyncError.removed }
-            try main.change { $0.removed = false }
+            try main.change { state in
+                state.removed = false
+                // The others may have taken its blobs for leftovers.
+                try upload { $0.writer == device }
+            }
             report = SyncReport()
         }
         if state.mustCreateVault, let vault = state.vault, let first = state.first, let name = try? Keyring.decode(first).name {
@@ -350,7 +358,7 @@ public actor SyncEngine {
             return report
         }
         try acknowledge()
-        if state.heldFor.isEmpty { try await writeLogs() }
+        if !state.isHolding { try await writeLogs() }
         try writeMarker()
         try await upload(&report)
         try await cleanUp(&report)
@@ -474,7 +482,7 @@ public actor SyncEngine {
     /// with the keyring version this device follows now.
     func upload(_ report: inout SyncReport) async throws {
         var cleared: Set<String> = []
-        while let (name, body) = try main.nextOutgoing(besides: state.heldFor.isEmpty ? [] : ["log/", "snap/"]) {
+        while let (name, body) = try main.nextOutgoing(besides: state.isHolding ? ["log/", "snap/"] : []) {
             try Task.checkCancellation()
             guard let session else { throw SyncError.notSetUp }
             do { try await session.objects.create(name, seal(body, name: name)) } catch ObjectStoreError.alreadyExists {

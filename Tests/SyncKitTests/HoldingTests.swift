@@ -213,13 +213,15 @@ import Testing
         try await phone.sync()
         let new = try await change(phone, vault, takesNewID: true)
         vault.store.hide()
-        for _ in 0..<3 {
-            for device in [mac, pad] { #expect(try await device.sync().heldFor == [new]) }
+        for _ in 0..<2 {
+            #expect(try await pad.sync().heldFor == [new])
             vault.clock.advance(days: 1.5)
         }
-        try await pad.engine.remove(new)
-        try await vault.settle([mac, pad])
-        #expect(try await mac.sync().heldFor.isEmpty)
+        // The Mac makes its removal again, and that goes for the new ID too.
+        for device in [mac, pad] {
+            #expect(try await device.sync().heldFor.isEmpty)
+            #expect(Set(await device.engine.devices().map(\.name)) == ["Mac", "iPad"])
+        }
     }
 
     /// Two devices removed each other, and a third had followed neither. The

@@ -289,6 +289,7 @@ import Testing
                     for change in pending[owner.id] ?? [] where !lineage.contains(change.version) && tree.version(change.version) != nil {
                         pending[owner.id]?.removeAll { $0.version == change.version }
                         if !change.removed.isEmpty, choice.overruled.contains(change.version) { continue }
+                        if let added = change.added, tree.isRemoved(added.id) { continue }
                         write(index, removing: change.removed, adding: change.added)
                     }
                     if world.owners[index].current.id == choice.version.id, let lost = choice.lostAdditions.first { write(index, adding: lost.device) }
@@ -301,6 +302,96 @@ import Testing
             let isDisputed = inside.map { owner in if case .follow(let choice)? = tree.outcome(following: owner.current.id) { choice.isDisputed } else { false } }
             #expect(Set(inside.map(\.current.id)).count <= 1 || isDisputed.allSatisfy { $0 }, "seed \(seed)")
             #expect(inside.allSatisfy { $0.current.payload.devices.allSatisfy { !stolen.contains($0.id) } }, "seed \(seed)")
+        }
+    }
+
+    // MARK: Single cases
+
+    /// A thief writes thousands of versions that change nothing on top of one
+    /// that a device still keeps as pending.
+    @Test func aLongChainCrashesNobody() async throws {
+        var payload = Keyring.Payload(format: 1, app: "", vault: "", version: 0, parent: Data(), signer: "a", createdAt: Date(timeIntervalSince1970: 0),
+                                      devices: ["a", "b", "c"].map { .init(id: $0, keys: Self.publicKeys($0), addedAt: Date(timeIntervalSince1970: 0)) }, removed: [],
+                                      recovery: Self.publicKeys("code"), keyID: Data(), vaultKeys: [], earlier: [], details: Data())
+        var versions: [Keyring.Checked] = []
+        for number in 1...3000 {
+            payload.version = number
+            payload.parent = versions.last?.id ?? Data()
+            versions.append(.init(payload: payload, signed: .init(payload: Data("\(number)".utf8), signatures: .init(mldsa: Data(), p256: Data())), object: Data()))
+        }
+        let tree = KeyringTree(versions, acks: [:]), first = versions[0].id
+        // The size of the stack of the threads that run actors on Apple's platforms.
+        await withCheckedContinuation { done in
+            let thread = Thread { _ = tree.isSettled(first, in: [first]); done.resume() }
+            thread.stackSize = 512 * 1024
+            thread.start()
+        }
+    }
+
+    /// A version without signatures, with an ID before `other`'s if given.
+    private func make(on parent: Keyring.Checked?, by signer: String, before other: Keyring.Checked? = nil, adding: [String] = [], removing: [String] = [], newKey: Bool = false) -> Keyring.Checked {
+        var payload = parent?.payload ?? Keyring.Payload(format: 1, app: "", vault: "", version: 0, parent: Data(), signer: signer, createdAt: Date(timeIntervalSince1970: 0),
+                                                         devices: [], removed: [], recovery: Self.publicKeys("code"), keyID: Data(), vaultKeys: [], earlier: [], details: Data())
+        payload.version += 1
+        payload.parent = parent?.id ?? Data()
+        payload.signer = signer
+        for id in removing { SyncEngine.remove(id, 0, &payload) }
+        if parent == nil || !removing.isEmpty || newKey { payload.keyID = Data(UUID().uuidString.utf8) }
+        payload.devices += adding.map { .init(id: $0, keys: Self.publicKeys($0), addedAt: Date(timeIntervalSince1970: 0)) }
+        while true {
+            let version = Keyring.Checked(payload: payload, signed: .init(payload: Data(UUID().uuidString.utf8), signatures: .init(mldsa: Data(), p256: Data())), object: Data())
+            if let other, version.id.hex > other.id.hex { continue }
+            return version
+        }
+    }
+
+    /// The Mac added the iPhone, the iPad removed that, and the Mac the iPad.
+    /// Another version wins. The iPhone was removed, so nobody adds it again.
+    @Test func whatWasRemovedIsntAddedAgain() throws {
+        let first = make(on: nil, by: "studio", adding: ["studio", "mac", "ipad"]), add = make(on: first, by: "mac", adding: ["iphone"])
+        let removal = make(on: add, by: "ipad", removing: ["iphone"]), out = make(on: removal, by: "mac", removing: ["ipad"])
+        let winner = make(on: first, by: "studio", before: add, adding: ["new"]), again = make(on: winner, by: "mac", removing: ["ipad"])
+        let tree = KeyringTree([first, add, winner, removal, again, out], acks: [:])
+        guard case .follow(let choice)? = tree.outcome(following: again.id) else { Issue.record("stalemate"); return }
+        #expect(choice.version.id == again.id)
+        #expect(choice.lostAdditions.map(\.device.id) == [])
+    }
+
+    /// The Mac adds the iPhone, and the iPad removes it. The Studio's version,
+    /// which has neither, wins and uses the key that the iPhone has. Later the
+    /// Mac's side wins after all.
+    @Test func aRemovedDevicesKeyIsReplaced() throws {
+        let first = make(on: nil, by: "studio", adding: ["studio", "mac", "ipad"]), add = make(on: first, by: "mac", adding: ["iphone"])
+        let removal = make(on: add, by: "ipad", removing: ["iphone"]), other = make(on: first, by: "studio", adding: ["new"])
+        #expect(!KeyringTree([first, add, other], acks: [:]).isKeyLeaked(of: other))
+        let tree = KeyringTree([first, add, other, removal], acks: [:])
+        #expect(tree.isKeyLeaked(of: other))
+        #expect(!tree.isKeyLeaked(of: removal))
+        let changed = make(on: other, by: "mac", newKey: true)
+        #expect(!KeyringTree([first, add, other, removal, changed], acks: [:]).isKeyLeaked(of: changed))
+        // What the iPhone says itself doesn't count.
+        var claim = make(on: add, by: "iphone")
+        claim.payload.keyID = changed.payload.keyID
+        #expect(!KeyringTree([first, add, other, removal, changed, claim], acks: [:]).isKeyLeaked(of: changed))
+
+        // Someone changes the code on the Mac's side, which wins that way.
+        var code = make(on: add, by: Keyring.recoveryID, newKey: true)
+        code.payload.recovery = Self.publicKeys("new code")
+        guard case .follow(let choice)? = KeyringTree([first, add, other, removal, changed, code], acks: [:]).outcome(following: code.id) else {
+            Issue.record("stalemate")
+            return
+        }
+        #expect(choice.version.id == code.id)
+        #expect(choice.withheld[changed.payload.keyID]?.contains("iphone") == true)
+    }
+
+    /// The iPhone's version removes everyone else and is void.
+    @Test func aVoidVersionSettlesNothing() throws {
+        let first = make(on: nil, by: "mac", adding: ["mac", "iphone", "ipad"]), change = make(on: first, by: "mac", adding: ["new"])
+        let removal = make(on: change, by: "mac", removing: ["iphone"]), forged = make(on: change, by: "iphone", removing: ["mac", "ipad", "new"])
+        for versions in [[first, change, removal], [first, change, removal, forged]] {
+            let tree = KeyringTree(versions, acks: [:])
+            #expect(!tree.isSettled(change.id, in: tree.lineage(of: removal.id)))
         }
     }
 }

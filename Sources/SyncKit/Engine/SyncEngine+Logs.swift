@@ -206,7 +206,7 @@ extension SyncEngine {
     /// a new version: whoever does has passed on what a removed device wrote.
     func writeMarker() throws {
         guard let keyring else { return }
-        let isBehind = try state.catchUp != nil || (!state.heldFor.isEmpty && !main.unsentIDs().isEmpty)
+        let isBehind = try state.catchUp != nil || (state.isHolding && !main.unsentIDs().isEmpty)
         let applied = isBehind ? state.lastSeen?.applied ?? [:] : state.applied, followed = isBehind ? state.lastSeen?.keyring ?? keyring.id : keyring.id
         let late = state.stuck.filter { now.timeIntervalSince($0.value.since) > Self.patience }.mapValues(\.number), missing = late.isEmpty ? nil : late
         let lacking = state.lacking.filter { now.timeIntervalSince($0.value) > Self.patience }.keys.sorted(), most = SeenBody.mostMissingBlobs

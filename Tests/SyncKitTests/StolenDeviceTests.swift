@@ -157,10 +157,10 @@ import Testing
         case .keys: for _ in 0..<20_000 { payload.earlier.append(try seal(SymmetricKey(size: .bits256))) }
         case .bigKeys: payload.earlier.append(try seal(SymmetricKey(size: .init(bitCount: 15_000_000 * 8))))
         case .devices, .publicKeys:
-            var keys = thief.keys.publicKeys
-            if stuffing == .publicKeys { keys.agreement = Data(count: 15_000_000) }
             for _ in 0..<(stuffing == .devices ? 998 : 1) {
-                let id = UUID().uuidString.lowercased()
+                var keys = PublicKeys.madeUp()
+                if stuffing == .publicKeys { keys.agreement = Data(count: 15_000_000) }
+                let id = keys.deviceID
                 payload.devices.append(.init(id: id, keys: keys, addedAt: vault.clock.now))
                 payload.vaultKeys.append(.init(recipient: id, key: .init(encapsulated: Data(), ciphertext: Data())))
             }
@@ -306,6 +306,207 @@ import Testing
                 payload.devices.append(.init(id: id, keys: own, addedAt: vault.clock.now))
             }
             #expect(Keyring.isValidChild(added.checked, of: second.checked) == isValid)
+        }
+    }
+
+    /// The Mac adds the iPhone, which is stolen, and removes it. The person
+    /// uses the code on the iPad, which hasn't seen either.
+    @Test func aRecoveryBringsNoRemovedDeviceBack() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPad"), mac = devices[0], pad = devices[1], phone = try vault.device("iPhone")
+        let late = try await added(vault) {
+            try await vault.pair(phone, via: mac)
+            try await mac.sync()
+            try await mac.engine.remove(await phone.id)
+        }
+        let stolen = await phone.id, thief = try await Thief(phone, vault)
+        #expect(await mac.engine.devices().map(\.name).contains("iPhone") == false)
+        vault.store.hide { late.contains($0) }
+        try await pad.engine.recover(with: vault.code, keeping: [await mac.id], keepingEdits: true, acceptingLosses: true)
+        vault.store.hide()
+        let logs = try await added(vault) {
+            for _ in 0..<3 {
+                try await mac.set("person:ada", "secret", "After the removal")
+                try await mac.sync()
+                try await pad.sync()
+                vault.clock.advance(days: 2)
+            }
+        }
+        #expect(await mac.engine.devices().contains { $0.id == stolen } == false)
+        #expect(!logs.isEmpty)
+        #expect(try await readable(logs, vault, by: thief, on: mac).isEmpty)
+    }
+
+    /// The Mac adds the iPhone, and the iPad removes it. A version from before
+    /// wins, of the Studio, which hadn't seen either.
+    @Test func anAdditionMadeAgainGivesNothingAway() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPad", "Studio"), mac = devices[0], pad = devices[1], studio = devices[2]
+        let phone = try vault.device("iPhone"), parent = try #require(await mac.engine.keyring).id
+        var late = try await added(vault) {
+            try await vault.pair(phone, via: mac)
+            try await mac.sync()
+            try await pad.sync()
+        }
+        let stolen = await phone.id, thief = try await Thief(phone, vault)
+        late.formUnion(try await added(vault) { try await pad.engine.remove(stolen) })
+        try await vault.settle([mac, pad])
+        #expect(await mac.engine.devices().contains { $0.id == stolen } == false)
+        let first = try #require(try await versions(mac, thief.ring.vault).first { $0.payload.parent == parent })
+        // The Studio's version, with a lower ID.
+        let ring = try #require(await studio.engine.keyring), keys = try #require(await studio.engine.keys), studioID = await studio.id
+        let other = PublicKeys.madeUp()
+        #expect(ring.id == parent)
+        var wins = ring
+        for attempt in 1... {
+            wins = try ring.child(signer: studioID, keys: keys, now: vault.clock.now.addingTimeInterval(Double(attempt))) { payload, _ in
+                payload.devices.append(.init(id: other.deviceID, keys: other, addedAt: vault.clock.now))
+            }
+            if wins.id.hex < first.id.hex { break }
+        }
+        try await VaultStore(base: vault.store, vault: ring.vault).create(wins.name, wins.object)
+        try await mac.set("person:ada", "secret", "After the removal")
+        let logs = try await added(vault) {
+            try await mac.sync()
+        }
+        #expect(!logs.isEmpty)
+        #expect(try await readable(logs, vault, by: thief, on: mac).isEmpty)
+    }
+
+    /// The thief's version adds a device and has a key for the Mac and the
+    /// iPad that doesn't open. It loses.
+    @Test func aLosingVersionStopsNobody() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone", "iPad"), mac = devices[0], pad = devices[2]
+        let thief = try await Thief(devices[1], vault), helper = PublicKeys.madeUp()
+        try await vault.pair(try vault.device("New"), via: mac)
+        let winner = try #require(await mac.engine.keyring)
+        for attempt in 1... {
+            var payload = thief.next
+            payload.createdAt = Date(timeIntervalSince1970: Double(attempt))
+            payload.devices.append(.init(id: helper.deviceID, keys: helper, addedAt: vault.clock.now))
+            payload.vaultKeys = payload.devices.map { .init(recipient: $0.id, key: .init(encapsulated: Data(), ciphertext: Data())) } + [.init(recipient: "recovery", key: .init(encapsulated: Data(), ciphertext: Data()))]
+            let forged = try thief.sign(payload)
+            guard forged.id.hex > winner.id.hex else { continue }
+            #expect(Keyring.isValidChild(forged, of: thief.ring.checked))
+            try await thief.store.create(forged.name, forged.object)
+            break
+        }
+        for device in [mac, pad] {
+            do { try await device.sync() } catch { Issue.record("\(device.name) can't sync: \(error)") }
+        }
+        do { try await mac.engine.remove(thief.id) } catch { Issue.record("the Mac can't remove it: \(error)") }
+        #expect(await mac.engine.devices().contains { $0.id == thief.id } == false)
+        vault.clock.advance(days: 30)
+        for device in [mac, pad] { do { try await device.sync() } catch { Issue.record("\(device.name) still can't sync: \(error)") } }
+    }
+
+    /// It writes a full version next to the one that added the iPad.
+    @Test func aFullVersionNextToAnAdditionStopsNobody() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone", "iPad"), mac = devices[0]
+        let thief = try await Thief(devices[1], vault), padID = await devices[2].id, all = try await versions(mac, thief.ring.vault)
+        let withPad = try #require(all.first { $0.payload.devices.contains { $0.id == padID } }), before = try #require(all.first { $0.id == withPad.payload.parent })
+        var payload = before.payload
+        payload.version += 1
+        payload.parent = before.id
+        payload.signer = thief.id
+        for _ in 0..<997 {
+            let keys = PublicKeys.madeUp(), id = keys.deviceID
+            payload.devices.append(.init(id: id, keys: keys, addedAt: vault.clock.now))
+            payload.vaultKeys.append(.init(recipient: id, key: .init(encapsulated: Data(), ciphertext: Data())))
+        }
+        for attempt in 1... {
+            payload.createdAt = Date(timeIntervalSince1970: Double(attempt))
+            guard try Keyring.id(Wire.encode(payload)).hex < withPad.id.hex else { continue }
+            let forged = try thief.sign(payload)
+            #expect(Keyring.isValidChild(forged, of: before))
+            try await thief.store.create(forged.name, forged.object)
+            break
+        }
+        // Everyone makes additions again after a day.
+        vault.clock.advance(days: 2)
+        do { try await mac.sync() } catch { Issue.record("the Mac can't sync: \(error)") }
+        do { try await mac.engine.remove(thief.id) } catch { Issue.record("the Mac can't remove it: \(error)") }
+        #expect(await mac.engine.devices().contains { $0.id == thief.id } == false)
+        // With the code it goes on.
+        try await mac.engine.recover(with: vault.code, keepingEdits: true, acceptingLosses: true)
+        for _ in 0..<2 { try await mac.sync(); vault.clock.advance(days: 2) }
+    }
+
+    /// The person removes it by the ID that the list still showed.
+    @Test func removingADeviceThatTookANewIDRemovesIt() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone", "iPad"), mac = devices[0]
+        let thief = try await Thief(devices[1], vault)
+        let own = try thief.takingNewID(.generate(enclave: false))
+        try await thief.store.create(own.name, own.object)
+        // The list still showed the first ID.
+        try await mac.engine.remove(thief.id)
+        #expect(await mac.engine.devices().map(\.name).contains("iPhone") == false)
+    }
+
+    /// It had five IDs, and signs a version with each.
+    @Test func aRemovedDeviceAsksOnlyOnceWhateverIDsItHad() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone", "iPad"), mac = devices[0], pad = devices[2]
+        let thief = try await Thief(devices[1], vault)
+        var rings = [thief.ring], ids = [thief.id], keys = [thief.keys]
+        for number in 1...4 {
+            let newKeys = try PrivateKeys.generate(enclave: false), new = newKeys.id, old = ids[number - 1], ring = rings[number - 1]
+            let next = try ring.child(signer: old, keys: keys[number - 1], now: vault.clock.now, newKey: SymmetricKey(size: .bits256)) { payload, details in
+                SyncEngine.remove(old, 1, &payload)
+                payload.devices.append(.init(id: new, keys: newKeys.publicKeys, addedAt: vault.clock.now))
+                details[new] = details[old]
+            }
+            try await thief.store.create(next.name, next.object)
+            rings.append(next); ids.append(new); keys.append(newKeys)
+        }
+        try await vault.settle([mac, pad])
+        try await mac.engine.remove(ids[4])
+        try await vault.settle([mac, pad])
+        let macID = await mac.id
+        var asked = 0
+        for number in 0...4 {
+            let version = try rings[number].child(signer: ids[number], keys: keys[number], now: vault.clock.now, newKey: SymmetricKey(size: .bits256)) { payload, _ in
+                SyncEngine.remove(macID, 0, &payload)
+            }
+            try await thief.store.create(version.name, version.object)
+            if try await pad.sync().heldFor == [macID] { asked += 1; try await pad.engine.trust(macID) }
+        }
+        #expect(asked <= 1)
+    }
+
+    /// It takes a new ID and names a last log that it never wrote.
+    @Test func aMadeUpLastLogStopsNoRecovery() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone", "iPad"), mac = devices[0], pad = devices[2]
+        let thief = try await Thief(devices[1], vault), newKeys = try PrivateKeys.generate(enclave: false), second = newKeys.id
+        let own = try thief.ring.child(signer: thief.id, keys: thief.keys, now: vault.clock.now, newKey: SymmetricKey(size: .bits256)) { payload, details in
+            SyncEngine.remove(thief.id, 1 << 40, &payload)
+            payload.devices.append(.init(id: second, keys: newKeys.publicKeys, addedAt: vault.clock.now))
+            details[second] = details[thief.id]
+        }
+        try await thief.store.create(own.name, own.object)
+        try await vault.settle([mac, pad])
+        try await mac.engine.remove(second)
+        for _ in 0..<10 { try await vault.settle([mac, pad], rounds: 1); vault.clock.advance(days: 4) }
+        // It says so for good, but nothing goes up because of that.
+        #expect(try await mac.sync().behind == [thief.id])
+        let snapshots = vault.store.names("snap")
+        for _ in 0..<5 { try await vault.settle([mac, pad], rounds: 1); vault.clock.advance(days: 4) }
+        #expect(vault.store.names("snap") == snapshots)
+        let padID = await pad.id
+        await #expect(throws: SyncError.incomplete) { try await mac.engine.recover(with: vault.code, keeping: [padID], keepingEdits: true) }
+        try await mac.engine.recover(with: vault.code, keeping: [padID], keepingEdits: true, acceptingLosses: true)
+        #expect(await mac.engine.devices().count == 2)
+    }
+
+    /// The versions of the thief's vault that `device` has.
+    private func versions(_ device: TestDevice, _ vault: String) async throws -> [Keyring.Checked] {
+        try await device.engine.main.keyrings(vault).values.map(Keyring.decode).sorted { $0.version < $1.version }
+    }
+
+    /// The logs that open with a key the thief gets from any version `device`
+    /// has.
+    private func readable(_ names: Set<String>, _ vault: TestVault, by thief: Thief, on device: TestDevice) async throws -> Set<String> {
+        let rings = try await versions(device, thief.ring.vault).compactMap { try? Keyring.open($0, reader: thief.id, keys: thief.keys) }
+        return names.filter { $0.hasPrefix("log/") }.filter { name in
+            let inner = "log/" + name.split(separator: "/").dropFirst(2).joined(separator: "/")
+            return rings.contains { (try? $0.sealer.open(vault.store.all[name]!.dropLast(Signatures.mldsaSize + Signatures.p256Size), name: inner)) != nil }
         }
     }
 }

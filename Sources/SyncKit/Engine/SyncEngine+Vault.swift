@@ -439,6 +439,8 @@ extension SyncEngine {
     /// The device keeps what it had, and while it can still reach the store,
     /// it can open the blobs that went up before.
     ///
+    /// A device that has taken a new ID meanwhile goes with that one.
+    ///
     /// When it throws, the device may have been removed all the same: sync and
     /// look at ``devices()``.
     @discardableResult
@@ -447,24 +449,28 @@ extension SyncEngine {
             guard id != device else { throw SyncError.thisDevice }
             // Read as much as possible of what it wrote before drawing the line.
             let before = try await run()
+            let listed = id, id = keyring.map { currentID(of: listed, in: $0) } ?? listed
+            guard id != device else { throw SyncError.thisDevice }
             // A device that names keyring versions nobody has holds up
             // everyone. That must not keep it from being removed, also when
             // there are several.
             // One that would start over but holds its edits back can still do
             // this.
-            guard phase == .on, !before.isWaiting || !state.heldFor.isEmpty, before.waitingFor.isEmpty || before.waitingFor.contains(id) else {
+            guard phase == .on, !before.isWaiting || state.isHolding, before.waitingFor.isEmpty || before.waitingFor.contains(id) else {
                 throw SyncError.notReady
             }
             if var session {
                 session.removing = id
                 var ignored = SyncReport()
                 // It starts over once it holds nothing back any more.
-                do { try await readLogs(session, into: main, &ignored) } catch SyncError.replaced where !state.heldFor.isEmpty {}
+                do { try await readLogs(session, into: main, &ignored) } catch SyncError.replaced where state.isHolding {}
             }
             try await coverLogs(of: id)
             try await writeKeyring(.remove([id: state.applied[id] ?? 0]))
             var report = try await run()
             report.rejected.formUnion(before.rejected)
+            // It may have taken another ID just then, or been added elsewhere.
+            if let keyring, keyring.isCurrent(currentID(of: id, in: keyring)) { throw SyncError.notReady }
             return report
         }
     }
@@ -479,7 +485,7 @@ extension SyncEngine {
         }
         // While edits are held back, a snapshot would give them away. The one
         // after the removal has the logs then.
-        guard !isCovered, state.heldFor.isEmpty, let session else { return }
+        guard !isCovered, !state.isHolding, let session else { return }
         var ignored = SyncReport()
         // An edit made meanwhile puts the snapshot off.
         for _ in 0..<10 {

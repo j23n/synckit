@@ -33,6 +33,11 @@ struct SyncState: Codable, Sendable, Equatable {
     /// nothing meanwhile.
     var questions: [String: Set<String>] = [:]
     var heldFor: Set<String> { Set(questions.keys) }
+    /// Whether a device that was removed elsewhere, and that the version
+    /// followed doesn't list, has its vault key.
+    var mustChangeKey = false
+    /// Whether this device sends nothing for now that others could read.
+    var isHolding: Bool { !questions.isEmpty || mustChangeKey }
     /// By device, what the person's word that it may stay has settled.
     var answered: [String: Set<String>] = [:]
     /// The name under which this device first saw each device. A stolen one
@@ -205,6 +210,8 @@ enum PendingChange: Codable, Sendable, Equatable {
     /// This device's old ID replaced by a new one, after its database went
     /// back. Signed with the old ID's keys.
     case replace(old: String, lastLog: Int, new: Keyring.Device)
+
+    var isReplacement: Bool { if case .replace = self { true } else { false } }
 
     var needsNewKey: Bool {
         switch self {

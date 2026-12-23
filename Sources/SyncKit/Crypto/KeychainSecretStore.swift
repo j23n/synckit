@@ -58,6 +58,28 @@ public struct KeychainSecretStore: SecretStore {
         return query
     }
 
+    #if os(macOS)
+    /// Whether this build may use the Keychain that iOS has too. A Mac build
+    /// that isn't signed by a team is told that nothing is there when it
+    /// looks, and is refused only when it adds something. So this adds an
+    /// item and removes it again, once.
+    private static let mayUseDeviceKeychain: Bool = {
+        let item: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword,
+            kSecAttrService: "SyncKit.KeychainSecretStore.probe",
+            kSecAttrAccount: UUID().uuidString,
+            kSecUseDataProtectionKeychain: true,
+            kSecAttrSynchronizable: false,
+        ]
+        var added = item
+        added[kSecValueData] = Data([0])
+        added[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let status = SecItemAdd(added as CFDictionary, nil)
+        if status == errSecSuccess { SecItemDelete(item as CFDictionary) }
+        return status != errSecMissingEntitlement
+    }()
+    #endif
+
     /// Whether `status` only says that this build may not use `place`, and
     /// there's another one to try.
     private func isRefused(_ status: OSStatus, in place: Place) -> Bool {
@@ -66,14 +88,18 @@ public struct KeychainSecretStore: SecretStore {
 
     /// `nil` only when there is no such secret. SyncKit takes that as a sign
     /// that this device lost its keys, so everything else throws, a locked
-    /// Keychain included.
+    /// Keychain included, and a build that may not use the Keychain.
     public func read(_ name: String) throws -> Data? {
         for place in places {
             var query = query(name, in: place)
             query[kSecReturnData] = true
             query[kSecMatchLimit] = kSecMatchLimitOne
             var result: CFTypeRef?
-            let status = SecItemCopyMatching(query as CFDictionary, &result)
+            var status = SecItemCopyMatching(query as CFDictionary, &result)
+            #if os(macOS)
+            // Nothing found may only mean that this build may not look.
+            if status == errSecItemNotFound, place == .device, !Self.mayUseDeviceKeychain { status = errSecMissingEntitlement }
+            #endif
             if status == errSecItemNotFound || isRefused(status, in: place) { continue }
             guard status == errSecSuccess else { throw Failure(status: status) }
             guard let data = result as? Data else { throw Failure(status: errSecDecode) }

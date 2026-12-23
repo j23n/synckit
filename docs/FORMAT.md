@@ -69,12 +69,20 @@ A stolen device can sign changes that Automerge applies, but after which nobody 
 - each new change but an actor's first names that actor's last one before it among those it builds on, as Automerge does,
 - no new change increments a counter in a list, because Automerge 0.7.2 can't load a list with something inserted after such a counter,
 - no new change has more than 256 MB before compression,
-- the changes that arrive together, and the document afterwards, have at most 2,000,000 operations and 512 MB before compression, and
+- it fits (below), and
 - the operations of each new change are numbered from one more than the highest number in the changes it builds on, or from 1. That is what Automerge does. A gap could use up the numbers, which have 32 bits.
 
-Otherwise it refuses the log or the snapshot as a damaged one. An edit made on the device that breaks a rule fails, and nothing of it is saved. The same goes for an edit after which the document has more than 1,000,000 operations or 256 MB, so that what several devices add at once still fits.
+Otherwise it refuses the log or the snapshot as a damaged one. An edit made on the device that breaks a rule fails, and nothing of it is saved.
 
-Automerge packs repeated values: 100 bytes can hold a billion operations, which would take all of the app's memory. So a device counts them before it gives the changes or the document to Automerge. For each change or saved document it takes the column with the most values, where the numbers in a group column count as that many, so that the operations that one replaces, a document's changes, and what those build on are limited too.
+**How much fits.** Automerge packs repeated values: 100 bytes can hold a billion operations, which would take all of the app's memory. So a device counts what a log or a part of a snapshot holds before it gives any of it to Automerge, and refuses the whole object when that's more than
+
+- 2,000,000 entries,
+- 256 MB before compression, where each key or mark name counts as often as it's used, or
+- 4,096 heads in one document,
+
+or when an actor is longer than 32 bytes. For a change, the entries are its operations, or if that's more, the operations that those replace, the changes it builds on, or the other actors it names, and at least one. For a saved document they are its operations, the operations that replaced them, its changes, what those build on, and its actors or heads, all added up. So the changes of a document never come to more than the document. A device splits what it writes into logs and parts that others take.
+
+A document must keep to the same limits once the changes are in it, and be under 200 MB as saved. Several devices can go over that together without doing anything wrong, and a refused log would stop everything after it. So a device that finds that leaves out these changes, applies the rest of the log or snapshot, tombstones included, and goes on. From then on it also leaves out changes to that entity that build on some it doesn't have. It reports the entity as too large until it's deleted. Devices may have left out different changes, so the person deletes it on each. An edit fails when the document has more than half as much afterwards: 1,000,000 entries, 128 MB before compression, or 100 MB as saved.
 
 **Histories that clash.** A stolen device can also make two different changes with the same actor and number, and give one to each of two devices. Automerge can't merge their documents then. A device that meets the other document goes on with the one that has the lowest change hash that isn't in both, compared as hex, so that all devices end up with the same. It then copies into it, as a change of its own under a new actor, what the other one has under keys that this one lacks, also inside maps that both have, up to 64 levels deep. Where both have something else under a key, the value in the chosen document stays. It leaves out what it can't read there. It copies nothing when the tombstones hold all heads of the other one, or when the result would break a rule or come to 200 MB. All of the document goes out again in this device's next log, from its first change, also when the device had the chosen one already. It does this once for each document that it can't merge, by the entity and the heads, and then ignores that one: a snapshot that can never be read to the end brings it again in every sync. The same happens with a log whose changes are such a whole history. A log with only a part of one can't be applied, and a snapshot answers it ("Stuck devices").
 
@@ -84,7 +92,7 @@ A deleted entity gets a **tombstone**, `{heads, at, device}`, where `heads` are 
 
 - The entity is dead while its tombstones together hold every one of the document's current heads.
 - An edit made on another device without knowing about the deletion adds a head that no tombstone holds, so the entity comes back. The sync report lists it as revived. It can be deleted again.
-- A tombstone has at most 256 heads, and its `device` is a device ID. A log or snapshot part with any other counts as damaged. Before a document with more heads is deleted, the device adds a change that builds on all of them.
+- A tombstone has at most 256 heads, and its `device` is a device ID. A log or snapshot part with any other counts as damaged. A device that deletes a document with more heads writes several, which together hold them all.
 - An entity keeps at most 32 tombstones: first those that hold a head of the document that no newer one holds, then the newest by `at`.
 - An entity with a random name is never edited while it's dead. Bringing it back makes a copy under a new ID, because another device may have erased the original. An entity with a natural key can be made again under the same ID; its document goes on. When it's made again with just what it held, the device still adds a change, because only a new head brings it back.
 
@@ -520,7 +528,7 @@ Deleted objects may stay with the store for a while; iCloud Drive keeps some for
 - **A `lastLog` that a stolen device made up** for its old ID can be a log that nobody has. Every device then reports that ID as one it can't read to the end, for good, and recovering needs the person to accept the loss.
 - **A photo of an entity with a natural key** goes with it. Deleting such an entity deletes its `blob.*` fields too, so an edit made at the same time brings it back without them.
 - **Undo** can't bring back a blob that was collected on every device that had its file.
-- **Size.** Every device has every entity, and every snapshot holds all of them. An edit that makes a document 100 MB or bigger is refused. What several devices added at once may come to 200 MB together. The same goes for one that brings it over a million operations, where each character typed into a text is one ("Histories"). Blobs go up one chunk at a time.
+- **Size.** Every device has every entity, and every snapshot holds all of them. An edit that makes a document 100 MB or bigger is refused. So is one that brings it over about a million operations, where each character typed into a text is one, and the history counts too. What several devices added at once may come to twice that together. Beyond it, each device leaves something out and says so ("Histories"). Blobs go up one chunk at a time.
 
 ## Differences from the first design
 

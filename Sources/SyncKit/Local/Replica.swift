@@ -51,10 +51,11 @@ struct StoredEntity {
     /// number, and give one to each of two devices. Automerge can't merge what
     /// they have then. So every device goes on with the same one of the two,
     /// and copies into it, as a change by `device`, what only the other one
-    /// has, if the result is smaller than `limit`. All of it goes out again.
+    /// has, if the result is smaller than `limit` and within `merged`. All of
+    /// it goes out again.
     /// Returns whether Automerge could merge them.
     @discardableResult
-    mutating func merge(_ other: Document, by device: String, at now: Date, limit: Int) -> Bool {
+    mutating func merge(_ other: Document, by device: String, at now: Date, limit: Int, within merged: HistoryLimit = .merged) -> Bool {
         // After a merge that fails, neither can be used.
         let own = document.fork(), theirs = other.fork()
         do {
@@ -72,7 +73,7 @@ struct StoredEntity {
             copy.commitWith(message: nil, timestamp: now)
             // The other one wasn't deleted, and may be what the person wants.
             if copy.heads() == heads, isDead { try copy.touch(at: now) }
-            try copy.requireSound(since: heads)
+            try copy.requireSound(since: heads, within: merged)
             if copy.save().count < limit { document = copy }
         } catch {
             // All devices must go on with the same history, also without what
@@ -115,6 +116,8 @@ final class Replica: @unchecked Sendable {
     /// How big one may get by merging. Twice that is still under what a reader
     /// accepts in one object.
     var largestMerged: Int { 2 * largestDocument }
+    /// What a document may hold after an edit made here, and after merging.
+    var edited = HistoryLimit.edited, merged = HistoryLimit.merged
 
     /// - Parameter key: gives the key once nobody else can open the file. Its
     ///   parameter says whether the file is new.
@@ -157,6 +160,9 @@ final class Replica: @unchecked Sendable {
             // Blobs of which the store already had some objects when they were
             // to go up, and nobody has looked whether those are whole.
             "unchecked (blob TEXT PRIMARY KEY) WITHOUT ROWID",
+            // Entities of which something was left out, because the document
+            // would have become too big.
+            "overfull (id TEXT PRIMARY KEY) WITHOUT ROWID",
             // Documents that Automerge couldn't merge, by entity and heads,
             // hashed. Each is answered once.
             "clashes (name BLOB PRIMARY KEY) WITHOUT ROWID",
@@ -233,7 +239,7 @@ final class Replica: @unchecked Sendable {
         precondition(database.inTransaction)
         guard let name = id.erasedName else { return }
         try setReferences(id, [])
-        try database.run("DELETE FROM entities WHERE id = ?", .text(id.description))
+        for table in ["entities", "overfull"] { try database.run("DELETE FROM \(table) WHERE id = ?", .text(id.description)) }
         try database.run("INSERT OR IGNORE INTO erased VALUES (?, NULL)", .blob(name))
     }
 
@@ -242,8 +248,18 @@ final class Replica: @unchecked Sendable {
     func forget(_ id: EntityID) throws {
         precondition(database.inTransaction)
         try setReferences(id, [])
-        try database.run("DELETE FROM entities WHERE id = ?", .text(id.description))
+        for table in ["entities", "overfull"] { try database.run("DELETE FROM \(table) WHERE id = ?", .text(id.description)) }
     }
+
+    func noteOverfull(_ id: EntityID) throws {
+        precondition(database.inTransaction)
+        try database.run("INSERT OR IGNORE INTO overfull VALUES (?)", .text(id.description))
+    }
+
+    func isOverfull(_ id: EntityID) throws -> Bool { try !database.run("SELECT 1 FROM overfull WHERE id = ?", .text(id.description)).isEmpty }
+
+    /// Those of them that nobody has deleted.
+    func overfull() throws -> [EntityID] { try ids(where: "dead = 0 AND id IN (SELECT id FROM overfull)") }
 
     /// Notes that a document with these heads doesn't go with the entity's.
     /// Returns whether that's new.
@@ -366,7 +382,7 @@ final class Replica: @unchecked Sendable {
 
     func removeAllEntities() throws {
         precondition(database.inTransaction)
-        for table in ["entities", "refs", "dropped", "restored", "outbox", "clashes"] { try database.run("DELETE FROM \(table)") }
+        for table in ["entities", "refs", "dropped", "restored", "outbox", "overfull", "clashes"] { try database.run("DELETE FROM \(table)") }
     }
 
     // MARK: Waiting to erase

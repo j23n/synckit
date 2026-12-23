@@ -106,6 +106,7 @@ extension SyncEngine {
                     let isSentAgain = body.after.contains { other, number in (!ring.isCurrent(other) || lastLogs[other] != nil) && number > lastLogs[other] ?? 0 }
                     let mayMiss = isLast || ((isSentAgain || state.sentAgainFor.contains(writer)) && triedSnapshots && writer == session.removing)
                     do {
+                        try body.check(within: main.merged)
                         try replica.change { state in
                             for operation in body.operations {
                                 do {
@@ -191,18 +192,19 @@ extension SyncEngine {
     }
 
     /// Puts what hasn't gone out in this device's next logs, in parts of
-    /// about 1 MB.
+    /// about 1 MB that others take (``LogBody/check(within:)``).
     func writeLogs() async throws {
         var remaining = try main.unsentIDs()[...]
         while !remaining.isEmpty {
             try main.change { state in
                 let number = (state.applied[state.device] ?? 0) + 1
-                var operations: [Operation] = [], size = 0
+                var operations: [Operation] = [], size = 0, room = main.merged
                 while let id = remaining.first {
                     guard var entity = try main.entity(id) else { remaining.removeFirst(); continue }
                     let heads = entity.heads
                     let changes = heads == entity.publishedHeads ? nil : try entity.document.encodeChangesSince(heads: entity.publishedHeads)
-                    if size > 0, size + (changes?.count ?? 0) > Self.logBytes { break }
+                    let fits = changes.map { (try? room.take($0)) != nil } ?? true
+                    if size > 0, !fits || size + (changes?.count ?? 0) > Self.logBytes { break }
                     let tombstones = entity.marks.filter { !$0.isSent }.map(\.tombstone)
                     operations.append(Operation(entity: id.description, changes: changes, heads: changes == nil ? nil : heads.raw(), tombstones: tombstones.isEmpty ? nil : tombstones))
                     size += (changes?.count ?? 0) + tombstones.reduce(200) { $0 + $1.heads.count }
@@ -359,6 +361,7 @@ extension SyncEngine {
                     continue next
                 }
                 do {
+                    try part.check(within: main.merged)
                     try replica.change { state in
                         if number < info.parts, !state.begun.contains(where: { $0.name == info.name }) { state.begun.append(info) }
                         for entity in part.entities {
@@ -407,15 +410,17 @@ extension SyncEngine {
     func makeSnapshot(of replica: Replica, by device: String, put: (String, Data) async throws -> Void) async throws -> SyncState.SnapshotInfo? {
         var info = SyncState.SnapshotInfo(device: device, random: UUID().uuidString.lowercased(), read: replica.state.applied,
                                           tags: replica.state.lastTags, covers: replica.state.applied, parts: 0, at: now)
-        var entities: [SnapshotEntity] = [], size = 0
+        var entities: [SnapshotEntity] = [], size = 0, room = main.merged
         for id in try replica.allIDs() {
             guard let entity = try replica.entity(id) else { continue }
             if replica === main, entity.isUnsent { return nil }
             let document = entity.document.save()
-            if size > 0, size + document.count > Self.partBytes {
+            let fits = (try? room.take(document)) != nil
+            if size > 0, !fits || size + document.count > Self.partBytes {
                 info.parts += 1
                 try await put(info.part(info.parts), body(SnapshotPart(entities: entities)))
-                (entities, size) = ([], 0)
+                (entities, size, room) = ([], 0, main.merged)
+                try? room.take(document)
             }
             let tombstones = entity.marks.map(\.tombstone)
             entities.append(SnapshotEntity(entity: id.description, document: document, tombstones: tombstones.isEmpty ? nil : tombstones))

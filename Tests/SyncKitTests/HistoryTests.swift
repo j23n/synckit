@@ -125,10 +125,52 @@ import Testing
         }
         document.commitWith(message: nil, timestamp: Date(timeIntervalSince1970: 0))
         for encoded in [try document.encodeChangesSince(heads: []), document.save()] {
-            try HistoryLimit(entries: 4 * UInt64(most), bytes: 1 << 20).check(encoded)
+            try HistoryLimit(entries: 5 * UInt64(most), bytes: 1 << 20).check(encoded)
             let limit = HistoryLimit(entries: UInt64(most) / 2, bytes: 1 << 20)
             #expect(throws: Wire.CompressionError.self) { try limit.check(encoded) }
         }
+    }
+
+    /// A name counts as often as it's used, because Automerge copies it. So
+    /// does whatever comes without any operation.
+    @Test func whatRepeatsIsCounted() throws {
+        let document = Document()
+        for number in 0..<100 { try document.put(obj: .ROOT, key: String(repeating: "k", count: 1000), value: .Int(Int64(number))) }
+        document.commitWith(message: nil, timestamp: Date())
+        for encoded in [try document.encodeChangesSince(heads: []), document.save()] {
+            try HistoryLimit(entries: 1000, bytes: 103_000).check(encoded)
+            #expect(throws: Wire.CompressionError.self) { try HistoryLimit(entries: 1000, bytes: 99_000).check(encoded) }
+        }
+        func change(actor: Data, others: Int) -> Data {
+            ForgedChangeTests.fixed(Data([0]) + uleb(UInt64(actor.count)) + actor + [1, 1, 0, 0] + uleb(UInt64(others)) + Data(count: others) + [0])
+        }
+        let empty = change(actor: Data([7]), others: 0), limit = HistoryLimit(entries: 100, bytes: 1_000_000)
+        for (count, others, fits) in [(100, 0, true), (101, 0, false), (1, 100, true), (1, 101, false)] {
+            let encoded = (0..<count).reduce(into: Data()) { all, _ in all += others == 0 ? empty : change(actor: Data([7]), others: others) }
+            #expect(((try? limit.check(encoded)) != nil) == fits, "\(count) changes, \(others) actors")
+        }
+        try limit.check(change(actor: Data(count: 32), others: 0))
+        #expect(throws: (any Error).self) { try limit.check(change(actor: Data(count: 33), others: 0)) }
+    }
+
+    /// Each change on its own never comes to more than the saved document, so
+    /// what fits into a snapshot fits into a log.
+    @Test(arguments: 0..<20) func changesAreNoMoreThanTheirDocument(seed: Int) throws {
+        var random = Seeded(seed + 100)
+        let documents = [Document(), Document()]
+        for _ in 0..<60 {
+            for document in documents {
+                for _ in 0..<Int.random(in: 1...4, using: &random) { try edit(document, &random) }
+                document.commitWith(message: nil, timestamp: Date())
+            }
+            if Int.random(in: 0..<5, using: &random) == 0 { try documents[0].merge(other: documents[1]) }
+        }
+        func entries(_ encoded: Data) throws -> UInt64 {
+            var room = HistoryLimit.merged
+            try room.take(encoded)
+            return HistoryLimit.merged.entries - room.entries
+        }
+        #expect(try entries(documents[0].encodeChangesSince(heads: [])) <= entries(documents[0].save()))
     }
 
     /// Before compression, also of single columns.
@@ -138,8 +180,8 @@ import Testing
         document.commitWith(message: nil, timestamp: Date())
         for encoded in [try document.encodeChangesSince(heads: []), document.save()] {
             #expect(encoded.count < 1000)
-            try HistoryLimit(entries: 1, bytes: 101_000).check(encoded)
-            #expect(throws: Wire.CompressionError.self) { try HistoryLimit(entries: 1, bytes: 99_000).check(encoded) }
+            try HistoryLimit(entries: 3, bytes: 101_000).check(encoded)
+            #expect(throws: Wire.CompressionError.self) { try HistoryLimit(entries: 3, bytes: 99_000).check(encoded) }
         }
     }
 

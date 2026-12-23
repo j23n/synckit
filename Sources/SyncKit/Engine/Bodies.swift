@@ -94,6 +94,13 @@ struct LogBody: Codable, Sendable {
     /// known. Whoever read another log under that number doesn't go on here.
     var previous: Data?
     var operations: [Operation]
+
+    /// Throws when the changes in it are too much for one step. A stolen
+    /// device could otherwise keep the app busy for hours.
+    func check(within limit: HistoryLimit) throws {
+        var room = limit
+        for operation in operations { if let changes = operation.changes { try room.take(changes) } }
+    }
 }
 
 struct SnapshotIndex: Codable, Sendable {
@@ -114,6 +121,12 @@ struct SnapshotIndex: Codable, Sendable {
 
 struct SnapshotPart: Codable, Sendable {
     var entities: [SnapshotEntity]
+
+    /// As ``LogBody/check(within:)``.
+    func check(within limit: HistoryLimit) throws {
+        var room = limit
+        for entity in entities { try room.take(entity.document) }
+    }
 }
 
 struct SnapshotEntity: Codable, Sendable {

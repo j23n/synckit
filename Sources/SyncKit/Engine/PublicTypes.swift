@@ -58,6 +58,11 @@ public struct SyncReport: Sendable, Equatable {
     /// edited on another that didn't know. Also in `changed`.
     /// ``SyncEngine/revival(of:)`` says which devices those were.
     public var revived: Set<EntityID> = []
+    /// Entities that several devices together made too big, so that this
+    /// device left something out. Others may have left out something else.
+    /// They stay here until they're deleted. Ask the person to do that on
+    /// each device, and to split what they hold.
+    public var tooLarge: Set<EntityID> = []
     /// Objects that couldn't be opened, weren't signed by a device that
     /// counts, or build on something that isn't there. They aren't applied,
     /// and stop that device's log. One that stays here is worth telling the

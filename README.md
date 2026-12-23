@@ -57,7 +57,7 @@ try await engine.uploadBlobs()
 
 **When a sync throws,** some of it may have been done. Call `unhandledChanges()` then, and when the app starts, for the entities it changed.
 
-**What the app must show:** devices from `devices()` with a way to remove one, `quietDevices`, objects that stay in `rejected` and devices that stay in `behind`, `isLeftOut`, `isKeyringDisputed`, `heldFor`, `recoveryCodeChanged`, `otherVault`, and the errors `keyringStalemate`, `keyringIncomplete`, `notOnEverySide`, `removed`, `needsNewerApp`, `contentLost` and `unreadableCopy`. A report also says when it `needsNewerApp`. Each is documented where it's declared.
+**What the app must show:** devices from `devices()` with a way to remove one, `quietDevices`, objects that stay in `rejected` and devices that stay in `behind`, entities that are `tooLarge`, `isLeftOut`, `isKeyringDisputed`, `heldFor`, `recoveryCodeChanged`, `otherVault`, and the errors `keyringStalemate`, `keyringIncomplete`, `notOnEverySide`, `removed`, `needsNewerApp`, `contentLost` and `unreadableCopy`. A report also says when it `needsNewerApp`. Each is documented where it's declared.
 
 **When something deleted comes back.** `revived` names the entities that one device deleted and another edited without knowing. `revival(of:)` says which devices, so the app can ask whether to keep them.
 

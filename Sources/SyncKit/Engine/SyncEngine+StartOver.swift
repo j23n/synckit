@@ -271,6 +271,10 @@ extension SyncEngine {
                         guard note(error, log.name, &report) else { throw error }
                         continue
                     }
+                    do { try body.check(within: main.merged) } catch {
+                        report.rejected.insert(log.name)
+                        continue
+                    }
                     try main.change { state in
                         guard let index = state.formers.firstIndex(where: { $0.id == former.id }) else { return }
                         var isComplete = true
@@ -316,6 +320,7 @@ extension SyncEngine {
             try main.removeAllEntities()
             // The store may have lost the log that deleted one.
             for id in try fresh.allIDs() where try !main.isErased(id) { if let entity = try fresh.entity(id) { try main.save(entity) } }
+            for id in try fresh.overfull() { try main.noteOverfull(id) }
             try main.addErased(fresh.erasedNames(), in: nil)
             for dropped in try fresh.droppedBlobs() { try main.drop(dropped.blob) }
 
@@ -325,9 +330,15 @@ extension SyncEngine {
                 // have lost a deletion in this one, and others lack it.
                 if try known == nil && (main.isErased(entity.id) || (entity.isDead && keeping == .withAllBlobs)) { continue }
                 var target = try known ?? newEntity(entity.id)
-                target.merge(entity.document, by: state.device, at: now, limit: main.largestMerged)
+                target.merge(entity.document, by: state.device, at: now, limit: main.largestMerged, within: main.merged)
                 target.add(entity.marks.map(\.tombstone), sent: false)
                 target.dropSurplusMarks()
+                // Nobody could read a snapshot with one that's too big.
+                let saved = target.document.save()
+                if let known, saved.count >= main.largestMerged || (try? main.merged.check(saved)) == nil {
+                    try main.noteOverfull(entity.id)
+                    target = known
+                }
                 try main.save(target)
             }
             if sendingAll { try main.sendEverythingAgain() }

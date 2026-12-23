@@ -55,6 +55,30 @@ enum Wire {
         return output.prefix(expected)
     }
 
+    /// Decompresses a DEFLATE stream without a header, as Automerge writes
+    /// one, up to `limit` bytes.
+    static func decompressRaw(_ data: Data, limit: Int = 256_000_000) throws -> Data {
+        var stream = z_stream(), output = Data(), buffer = [UInt8](repeating: 0, count: 1 << 16), input = [UInt8](data)
+        let start = inflateInit2_(&stream, -MAX_WBITS, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size))
+        guard start == Z_OK else { throw CompressionError.failed(start) }
+        defer { inflateEnd(&stream) }
+        return try input.withUnsafeMutableBufferPointer { input in
+            stream.next_in = input.baseAddress
+            stream.avail_in = uInt(input.count)
+            while true {
+                let (status, count) = buffer.withUnsafeMutableBufferPointer { buffer in
+                    stream.next_out = buffer.baseAddress
+                    stream.avail_out = uInt(buffer.count)
+                    return (inflate(&stream, Z_NO_FLUSH), buffer.count - Int(stream.avail_out))
+                }
+                output += buffer.prefix(count)
+                guard output.count <= limit else { throw CompressionError.tooLarge }
+                if status == Z_STREAM_END { return output }
+                guard status == Z_OK, count > 0 else { throw CompressionError.failed(status) }
+            }
+        }
+    }
+
     /// The padded plaintext: the length (4 bytes, big-endian), `data`, then
     /// zeros up to 4 KiB, or above that up to the next multiple of
     /// 2^(⌊log2 n⌋ − 3) bytes, which adds at most 12.5%.

@@ -1,0 +1,109 @@
+import Automerge
+import Crypto
+import Foundation
+import Testing
+@testable import SyncKit
+
+/// The rules for a document's history (docs/FORMAT.md, "Histories").
+@Suite struct HistoryTests {
+    private static let kinds = 0..<9
+
+    /// One random edit of the kinds that apps make.
+    private func edit(_ document: Document, _ random: inout Seeded) throws {
+        func object(_ key: String, _ type: ObjType) throws -> ObjId {
+            if case .Object(let object, _)? = try document.get(obj: .ROOT, key: key) { return object }
+            return try document.putObject(obj: .ROOT, key: key, ty: type)
+        }
+        let key = "k\(Int.random(in: 0..<4, using: &random))", number = Int.random(in: 0..<100, using: &random)
+        switch Self.kinds.randomElement(using: &random) ?? 0 {
+        case 0: try document.put(obj: .ROOT, key: key, value: .String(String(repeating: "\(number)", count: number)))
+        case 1: try document.delete(obj: .ROOT, key: key)
+        case 2: try document.put(obj: object("map", .Map), key: key, value: .Timestamp(Date(timeIntervalSince1970: Double(number))))
+        case 3: try document.insert(obj: object("list", .List), index: 0, value: .Bytes(Data(count: number)))
+        case 4: _ = try document.insertObject(obj: object("list", .List), index: 0, ty: .Map)
+        case 5:
+            let text = try object("text", .Text)
+            try document.spliceText(obj: text, start: 0, delete: Int64(min(3, document.length(obj: text))), value: "some text \(number) 👋🏽")
+            try document.mark(obj: text, start: 0, end: 4, expand: .both, name: key, value: .Boolean(true))
+        case 6:
+            let text = try object("text", .Text)
+            try document.updateText(obj: text, value: document.text(obj: text) + "\(number)")
+        case 7: try document.put(obj: object("map", .Map), key: "counter", value: .Counter(3))
+        default: if case .Scalar(.Counter)? = try document.get(obj: object("map", .Map), key: "counter") { try document.increment(obj: object("map", .Map), key: "counter", by: 2) }
+        }
+    }
+
+    /// What honest devices write always passes, however they edit and merge.
+    @Test(arguments: 0..<20) func whatDevicesWriteIsSound(seed: Int) throws {
+        var random = Seeded(seed + 1), known: [Set<ChangeHash>] = [[], [], []]
+        var documents = [Document(), Document(), Document()]
+        for _ in 0..<60 {
+            let index = Int.random(in: 0..<3, using: &random), document = documents[index]
+            if Int.random(in: 0..<3, using: &random) == 0 {
+                try document.merge(other: documents[(index + Int.random(in: 1...2, using: &random)) % 3])
+            } else {
+                for _ in 0..<Int.random(in: 1...20, using: &random) { try edit(document, &random) }
+                document.commitWith(message: Bool.random(using: &random) ? "m" : nil, timestamp: Date())
+            }
+            try document.requireSound(since: known[index])
+            try document.requireSound(since: [])
+            known[index] = document.heads()
+            if Bool.random(using: &random) { documents[index] = try Document(document.save()) }
+        }
+    }
+
+    /// A change that numbers its operations from anywhere else is refused, so
+    /// that nobody can use the numbers up.
+    @Test(arguments: [(3, 4), (3, 2), (3, 100), (3, 1 << 31), (3, (1 << 32) - 3)] as [(UInt64, UInt64)])
+    func aGapInTheNumbersIsRefused(right: UInt64, wrong: UInt64) throws {
+        let base = Document()
+        for key in ["a", "b"] { try base.put(obj: .ROOT, key: key, value: .Int(1)) }
+        base.commitWith(message: nil, timestamp: Date())
+        let next = base.fork()
+        try next.put(obj: .ROOT, key: "c", value: .Int(1))
+        next.commitWith(message: nil, timestamp: Date())
+        let change = try next.encodeChangesSince(heads: base.heads())
+        for (number, isSound) in [(right, true), (wrong, false)] {
+            let copy = base.fork()
+            try? copy.applyEncodedChanges(encoded: forged(change, startOp: number))
+            guard copy.heads() != base.heads() else { #expect(!isSound); continue }
+            #expect((try? copy.requireSound(since: base.heads())) != nil || !isSound)
+            if !isSound { #expect(throws: (any Error).self) { try copy.requireSound(since: base.heads()) } }
+        }
+    }
+
+    /// Two documents that Automerge can't merge: every device picks the same
+    /// one, and what only the other one has comes along.
+    @Test func whatOnlyOneHasComesAlong() throws {
+        let actor = ActorId()
+        func document(_ name: String) throws -> Document {
+            let document = Document()
+            document.actor = actor
+            try document.put(obj: .ROOT, key: "name", value: .String(name))
+            document.commitWith(message: nil, timestamp: Date())
+            let both = try document.putObject(obj: .ROOT, key: "both", ty: .Map), list = try document.putObject(obj: .ROOT, key: "list" + name, ty: .List)
+            try document.put(obj: both, key: name, value: .Counter(2))
+            try document.insert(obj: list, index: 0, value: .Boolean(true))
+            let text = try document.insertObject(obj: list, index: 1, ty: .Text), map = try document.insertObject(obj: list, index: 2, ty: .Map)
+            try document.spliceText(obj: text, start: 0, delete: 0, value: "He👋🏽llo")
+            try document.mark(obj: text, start: 1, end: 4, expand: .both, name: "bold", value: .Boolean(true))
+            try document.put(obj: map, key: "k", value: .Null)
+            document.commitWith(message: nil, timestamp: Date())
+            return document
+        }
+        let one = try document("One"), two = try document("Two")
+        var entities = [StoredEntity(id: entityID("doc:a"), document: one.fork()), StoredEntity(id: entityID("doc:a"), document: two.fork())]
+        #expect(try !entities[0].merge(two, by: UUID().uuidString.lowercased(), at: Date()))
+        #expect(try !entities[1].merge(one, by: UUID().uuidString.lowercased(), at: Date()))
+        let texts = entities.map { render(.ROOT, .Map, $0.document) }
+        #expect(texts[0] == texts[1])
+        for name in ["One", "Two"] {
+            #expect(texts[0].contains("list\(name):[Boolean(true),\"He👋🏽llo\",{k:Null()}]"), "\(texts[0])")
+            #expect(texts[0].contains("\(name):Counter(2)"))
+        }
+        for entity in entities { try entity.document.requireSound(since: []) }
+        let other = entities[1].document
+        #expect(try entities[0].merge(other, by: UUID().uuidString.lowercased(), at: Date()))
+        #expect(render(.ROOT, .Map, entities[0].document) == texts[0])
+    }
+}

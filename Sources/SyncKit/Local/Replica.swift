@@ -10,7 +10,7 @@ struct StoredEntity {
     }
 
     let id: EntityID
-    let document: Document
+    var document: Document
     /// The document's heads when everything up to them had gone into a log.
     /// `nil` sends all of it.
     var published: Data?
@@ -42,6 +42,34 @@ struct StoredEntity {
             }
         }
         return result
+    }
+
+    /// Merges another device's document, or one of this device's from before.
+    ///
+    /// A stolen device can make two different changes with the same actor and
+    /// number, and give one to each of two devices. Automerge can't merge what
+    /// they have then. So every device goes on with the same one of the two,
+    /// and copies into it, as a change by `device`, what only the other one
+    /// has. All of it goes out again. Returns whether Automerge could merge them.
+    @discardableResult
+    mutating func merge(_ other: Document, by device: String, at now: Date) throws -> Bool {
+        // A merge that fails may leave part of the changes behind.
+        let own = document.fork()
+        do {
+            try document.merge(other: other)
+            return true
+        } catch {}
+        let left: Document
+        (document, left) = Document.chosen(own, other)
+        document.actor = SyncEngine.newActor(device)
+        published = nil
+        guard !left.heads().isSubset(of: deletedHeads) else { return false }
+        let before = heads
+        try document.takeOver(left)
+        document.commitWith(message: nil, timestamp: now)
+        // The other one wasn't deleted, and may be what the person wants.
+        if heads == before, isDead { try document.touch(at: now) }
+        return false
     }
 
     mutating func add(_ tombstones: [Tombstone], sent: Bool) {

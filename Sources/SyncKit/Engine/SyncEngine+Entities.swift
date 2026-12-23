@@ -91,9 +91,7 @@ extension SyncEngine {
         entity.document.commitWith(message: nil, timestamp: now)
         if entity.isDead, entity.heads == before {
             // It comes back with just what it held. Only a change says so.
-            try entity.document.put(obj: .ROOT, key: "-", value: .Null)
-            try entity.document.delete(obj: .ROOT, key: "-")
-            entity.document.commitWith(message: nil, timestamp: now)
+            try entity.document.touch(at: now)
         }
         if entity.heads != before { try main.save(entity, isEdit: !isDeletion) }
         return result
@@ -161,15 +159,27 @@ extension SyncEngine {
             entity = try newEntity(id)
         }
         let wasSent = known.map { !$0.isUnsent } ?? true, wasDead = entity.isDead, before = known?.heads, marks = entity.marks
-        if let changes { try entity.document.applyEncodedChanges(encoded: changes) }
-        for head in expected?.heads() ?? [] where entity.document.change(hash: head) == nil { throw SyncError.incomplete }
-        if let document { try entity.document.merge(other: Document(document)) }
         entity.add(tombstones, sent: isSent)
+        func apply(_ changes: Data, to document: Document) throws {
+            try document.applyEncodedChanges(encoded: changes)
+            for head in expected?.heads() ?? [] where document.change(hash: head) == nil { throw SyncError.incomplete }
+        }
+        let start = entity.heads, own = entity.document.fork()
+        var other = try document.map { try Document($0) }, wasMerged = true
+        if let changes {
+            do { try apply(changes, to: entity.document) } catch SyncError.incomplete { throw SyncError.incomplete } catch {
+                // They may be a whole history that this one doesn't go with.
+                (entity.document, other) = (own, Document())
+                if let other { try apply(changes, to: other) }
+            }
+        }
+        if let other { wasMerged = try entity.merge(other, by: replica.state.device, at: now) }
         let heads = entity.heads
         guard heads != before || entity.marks != marks else { return }
+        if heads != before { try entity.document.requireSound(since: wasMerged ? start : []) }
         // What arrived needn't be sent again, unless it's mixed with edits
         // that haven't gone out.
-        if wasSent, isSent { entity.published = heads.raw() }
+        if wasSent, isSent, wasMerged { entity.published = heads.raw() }
         try replica.save(entity)
         let isDead = entity.isDead
         if !(isDead && (wasDead || known == nil)) { try replica.noteChange(id, isRevived: wasDead && !isDead) }

@@ -125,6 +125,7 @@ import Testing
             for needle in needles { #expect(bytes.range(of: needle) == nil, "\(name)") }
             #expect(!name.contains("secret"))
         }
+        withExtendedLifetime(devices) {}
     }
 
     @Test func aChangedMovedOrReplacedObjectIsNotApplied() async throws {

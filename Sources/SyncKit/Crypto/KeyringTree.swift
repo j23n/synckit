@@ -184,6 +184,10 @@ struct KeyringTree {
         /// By device, the IDs it had before.
         fileprivate(set) var formerIDs: [String: Set<String>] = [:]
 
+        /// The devices that `version` lists though one that counts, and isn't
+        /// followed, removed them. Whatever they sign next is void.
+        fileprivate(set) var voided: Set<String> = []
+
         /// By the key ID of a version that isn't followed, who mustn't get that
         /// key from this device, unless the version followed has given it to
         /// them.
@@ -355,6 +359,9 @@ struct KeyringTree {
         undecided = undecided.filter { $0.value >= chosen && mine.contains($0.key) }
         choice.formerIDs = (formerIDs[version.id] ?? [:]).mapValues(Set.init)
         choice.contested = contested
+        choice.voided = Set(version.payload.devices.map(\.id).filter { id in
+            removers[id]?.contains { alive.contains($0.id) && !path.contains($0.id) && plain[$0.id] == .counts } == true
+        })
         choice.overruled = overruled.subtracting(unopposed.keys).subtracting(undecided.keys)
         var lost = standing.filter { alive.contains($0.key) && !path.contains($0.key) }
         for id in unopposed.keys { lost[id] = .counts }

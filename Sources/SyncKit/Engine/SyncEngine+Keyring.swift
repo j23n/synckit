@@ -168,9 +168,12 @@ extension SyncEngine {
         keyring?.withheld = withheld(readable, choice)
         keyring?.knownKeys = knownKeys
         let last = choice.version
-        report.isKeyringDisputed = choice.isDisputed
+        // Whatever this device signs is void for the others, so to make its
+        // changes again would never end. The recovery code settles it.
+        let isVoided = choice.voided.contains(device), isDisputed = choice.isDisputed || isVoided
+        report.isKeyringDisputed = isDisputed
         (rivals, contested, formerIDs) = (choice.rivals, choice.contested, choice.formerIDs)
-        if state.isDisputed != choice.isDisputed { try main.change { $0.isDisputed = choice.isDisputed } }
+        if state.isDisputed != isDisputed { try main.change { $0.isDisputed = isDisputed } }
         if last.payload.format > SyncFormat.version { throw SyncError.needsNewerApp }
         if last.id != current.id {
             let opened: Keyring?
@@ -203,10 +206,10 @@ extension SyncEngine {
             keyring?.knownKeys = knownKeys
         }
         let pending = state.pending
-        if state.catchUp == nil, state.rebuild == nil { try await removeAgain(choice) }
-        try await settle(pending, tree, choice)
+        if state.catchUp == nil, state.rebuild == nil, !isVoided { try await removeAgain(choice) }
+        try await settle(pending, tree, choice, isVoided: isVoided)
         if state.catchUp == nil, state.rebuild == nil { try await changeKey() }
-        if keyring?.id == last.id, state.catchUp == nil, state.rebuild == nil { try await passOn(tree, choice) }
+        if keyring?.id == last.id, state.catchUp == nil, state.rebuild == nil, !isVoided { try await passOn(tree, choice) }
         // What this device wrote may have changed who is in the vault, and so
         // who mustn't read what it sends next.
         if let written = keyring, written.id != last.id,
@@ -286,8 +289,9 @@ extension SyncEngine {
     }
 
     /// Forgets this device's changes that can't lose any more, and writes
-    /// those whose versions lost again on top of the version followed.
-    private func settle(_ changes: [PendingRecord], _ tree: KeyringTree, _ choice: KeyringTree.Choice) async throws {
+    /// those whose versions lost again on top of the version followed, unless
+    /// that would be void too.
+    private func settle(_ changes: [PendingRecord], _ tree: KeyringTree, _ choice: KeyringTree.Choice, isVoided: Bool) async throws {
         let lineage = tree.lineage(of: choice.version.id)
         func forget(_ pending: PendingRecord) throws { try main.change { state in state.pending.removeAll { $0.name == pending.name } } }
         for pending in changes {
@@ -310,6 +314,8 @@ extension SyncEngine {
             if case .remove = pending.change, let written, choice.overruled.contains(written.id) { try forget(pending); continue }
             // It may be stolen.
             if case let .add(added, _) = pending.change, tree.isRemoved(added.id) { try forget(pending); continue }
+            // A new ID isn't void, because the removal doesn't name it.
+            if isVoided, !pending.change.isReplacement { continue }
             do { try await writeKeyring(pending.change, again: pending.name) } catch SyncError.damaged where pending.change.isReplacement {
                 // The keyring has no room for a new ID. This device waits.
             }

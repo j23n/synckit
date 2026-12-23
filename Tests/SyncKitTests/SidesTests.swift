@@ -36,6 +36,48 @@ import Testing
         #expect(counts[20] == counts[35], "\(counts)")
     }
 
+    /// The Mac adds the Studio while the iPhone adds the Mini, and the Studio
+    /// removes the Mac. All go on with the iPhone's version, which lists the
+    /// Mac but not the Studio, and the person says that the Mac stays.
+    /// Whatever the Mac signs is void all the same.
+    @Test func aDeviceWhoseVersionsAreVoidWritesNoMore() async throws {
+        for _ in 0..<30 {
+            let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone", "iPad"), mac = devices[0], phone = devices[1], pad = devices[2]
+            let studio = try vault.device("Studio"), mini = try vault.device("Mini")
+            let first = try await added(vault) { try await vault.pair(studio, via: mac); try await studio.engine.remove(await mac.id) }
+            vault.store.hide { first.contains($0) }
+            try await vault.pair(mini, via: phone)
+            vault.store.hide()
+            guard let added = await phone.engine.keyring?.id.hex, vault.store.names("keys").first(where: { $0.contains("/4/") })?.hasSuffix(added) == true else { continue }
+            var counts: [Int] = [], isDisputed = false
+            for _ in 0..<12 {
+                for device in [mac, phone, pad, mini, studio] {
+                    let report = try await device.sync()
+                    for id in report.heldFor { try await device.engine.trust(id) }
+                    if device.name == "Mac" { isDisputed = report.isKeyringDisputed }
+                }
+                counts.append(vault.store.names("keys").count)
+                vault.clock.advance(days: 1.5)
+            }
+            #expect(counts[5] == counts[11], "\(counts)")
+            #expect(isDisputed)
+            var versions: Set<Data?> = []
+            for device in [mac, phone, pad, mini] { versions.insert(await device.engine.keyring?.id) }
+            #expect(versions.count == 1)
+
+            // The code settles it, and the Mac adds the Studio again.
+            try await phone.engine.recover(with: vault.code, keeping: [await mac.id, await pad.id, await mini.id], keepingEdits: true, acceptingLosses: true)
+            for _ in 0..<4 { try await vault.settle([mac, phone, pad, mini, studio], rounds: 1); vault.clock.advance(days: 1.5) }
+            for device in [mac, phone, pad, mini, studio] {
+                let report = try await device.sync()
+                #expect(!report.isKeyringDisputed && !report.isLeftOut && report.heldFor.isEmpty, "\(device.name)")
+                #expect(await device.engine.devices().count == 5, "\(device.name)")
+            }
+            return
+        }
+        Issue.record("the iPhone's version never won")
+    }
+
     /// The Mac and the iPhone remove each other. On the iPad, the person says
     /// that both stay, and adds a device there. All three sync once a day.
     @Test(arguments: [false, true]) func aThirdDeviceThatKeepsBothWritesVersionsForever(adds: Bool) async throws {

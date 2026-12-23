@@ -97,7 +97,9 @@ public struct SyncReport: Sendable, Equatable {
     /// on a device that the person still has does. Also when the recovery
     /// code was changed on two devices at once: then add the devices with the
     /// one code again from a device with the other, remove their old IDs, and
-    /// call ``SyncEngine/giveUpOtherSides()``. Until it's settled, nothing is
+    /// call ``SyncEngine/giveUpOtherSides()``. It's also true on a device
+    /// whose own changes to the list the others ignore, because one that isn't
+    /// in the vault any more removed it. Until it's settled, nothing is
     /// deleted from the store.
     public var isKeyringDisputed = false
     /// Devices that someone removed and that are in the vault all the same:

@@ -46,6 +46,9 @@ public enum SyncError: Error, Equatable, Sendable {
     case deleted(EntityID)
     /// The entity's document has become too big to sync.
     case tooLarge(EntityID)
+    /// Automerge couldn't go on with the entity's document after this edit, so
+    /// it wasn't saved. That's so for an increment of a counter in a list.
+    case unsound(EntityID)
     /// Another engine, perhaps in another process, has the folder open.
     case inUse
     /// The folder can't be read: its key isn't in the ``SecretStore``, or

@@ -69,9 +69,10 @@ enum Wire {
                 let (status, count) = buffer.withUnsafeMutableBufferPointer { buffer in
                     stream.next_out = buffer.baseAddress
                     stream.avail_out = uInt(buffer.count)
-                    return (inflate(&stream, Z_NO_FLUSH), buffer.count - Int(stream.avail_out))
+                    let status = inflate(&stream, Z_NO_FLUSH), count = buffer.count - Int(stream.avail_out)
+                    if let start = buffer.baseAddress { output.append(start, count: count) }
+                    return (status, count)
                 }
-                output += buffer.prefix(count)
                 guard output.count <= limit else { throw CompressionError.tooLarge }
                 if status == Z_STREAM_END { return output }
                 guard status == Z_OK, count > 0 else { throw CompressionError.failed(status) }

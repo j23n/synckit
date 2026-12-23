@@ -324,7 +324,7 @@ extension SyncEngine {
                 // have lost a deletion in this one, and others lack it.
                 if try known == nil && (main.isErased(entity.id) || (entity.isDead && keeping == .withAllBlobs)) { continue }
                 var target = try known ?? newEntity(entity.id)
-                try target.merge(entity.document, by: state.device, at: now)
+                target.merge(entity.document, by: state.device, at: now, limit: main.largestMerged)
                 target.add(entity.marks.map(\.tombstone), sent: false)
                 target.dropSurplusMarks()
                 try main.save(target)

@@ -50,25 +50,33 @@ struct StoredEntity {
     /// number, and give one to each of two devices. Automerge can't merge what
     /// they have then. So every device goes on with the same one of the two,
     /// and copies into it, as a change by `device`, what only the other one
-    /// has. All of it goes out again. Returns whether Automerge could merge them.
+    /// has, if the result is smaller than `limit`. All of it goes out again.
+    /// Returns whether Automerge could merge them.
     @discardableResult
-    mutating func merge(_ other: Document, by device: String, at now: Date) throws -> Bool {
-        // A merge that fails may leave part of the changes behind.
-        let own = document.fork()
+    mutating func merge(_ other: Document, by device: String, at now: Date, limit: Int) -> Bool {
+        // After a merge that fails, neither can be used.
+        let own = document.fork(), theirs = other.fork()
         do {
             try document.merge(other: other)
             return true
         } catch {}
         let left: Document
-        (document, left) = Document.chosen(own, other)
-        document.actor = SyncEngine.newActor(device)
+        (document, left) = Document.chosen(own, theirs)
         published = nil
         guard !left.heads().isSubset(of: deletedHeads) else { return false }
-        let before = heads
-        try document.takeOver(left)
-        document.commitWith(message: nil, timestamp: now)
-        // The other one wasn't deleted, and may be what the person wants.
-        if heads == before, isDead { try document.touch(at: now) }
+        let copy = document.fork()
+        copy.actor = SyncEngine.newActor(device)
+        do {
+            try copy.takeOver(left)
+            copy.commitWith(message: nil, timestamp: now)
+            // The other one wasn't deleted, and may be what the person wants.
+            if copy.heads() == heads, isDead { try copy.touch(at: now) }
+            try copy.requireSound(since: heads)
+            if copy.save().count < limit { document = copy }
+        } catch {
+            // All devices must go on with the same history, also without what
+            // can't be copied.
+        }
         return false
     }
 
@@ -103,6 +111,9 @@ final class Replica: @unchecked Sendable {
     private(set) var state: SyncState
     /// How big a document may get by an edit made here, in bytes.
     var largestDocument = 100_000_000
+    /// How big one may get by merging. Twice that is still under what a reader
+    /// accepts in one object.
+    var largestMerged: Int { 2 * largestDocument }
 
     /// - Parameter key: gives the key once nobody else can open the file. Its
     ///   parameter says whether the file is new.
@@ -205,8 +216,7 @@ final class Replica: @unchecked Sendable {
     func save(_ entity: StoredEntity, isEdit: Bool = false) throws {
         precondition(database.inTransaction)
         let id = SQLValue.text(entity.id.description), document = entity.document.save()
-        // Twice that is still under what a reader accepts in one object.
-        guard document.count < (isEdit ? 1 : 2) * largestDocument else { throw SyncError.tooLarge(entity.id) }
+        guard document.count < (isEdit ? largestDocument : largestMerged) else { throw SyncError.tooLarge(entity.id) }
         try database.run(
             "INSERT OR REPLACE INTO entities VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)", id, .text(entity.id.kind), .blob(document),
             SQLValue(entity.published), .integer(entity.sentIn), entity.marks.isEmpty ? .null : .blob(try Wire.encode(entity.marks)),

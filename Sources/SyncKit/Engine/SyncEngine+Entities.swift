@@ -93,7 +93,11 @@ extension SyncEngine {
             // It comes back with just what it held. Only a change says so.
             try entity.document.touch(at: now)
         }
-        if entity.heads != before { try main.save(entity, isEdit: !isDeletion) }
+        if entity.heads != before {
+            // The others would refuse it.
+            do { try entity.document.requireSound(since: before) } catch Wire.CompressionError.tooLarge { throw SyncError.tooLarge(id) } catch { throw SyncError.unsound(id) }
+            try main.save(entity, isEdit: !isDeletion)
+        }
         return result
     }
 
@@ -167,7 +171,10 @@ extension SyncEngine {
         let wasSent = known.map { !$0.isUnsent } ?? true, wasDead = entity.isDead, before = known?.heads, marks = entity.marks
         entity.add(tombstones, sent: isSent)
         func apply(_ changes: Data, to document: Document) throws {
+            let known = document.heads()
             try document.applyEncodedChanges(encoded: changes)
+            // Throws where asking for a single change would stop the app.
+            _ = try document.encodeChangesSince(heads: known)
             for head in expected?.heads() ?? [] where document.change(hash: head) == nil { throw SyncError.incomplete }
         }
         let start = entity.heads, own = entity.document.fork()
@@ -179,7 +186,10 @@ extension SyncEngine {
                 if let other { try apply(changes, to: other) }
             }
         }
-        if let other { wasMerged = try entity.merge(other, by: replica.state.device, at: now) }
+        if let other {
+            try other.requireSound(since: [])
+            wasMerged = entity.merge(other, by: replica.state.device, at: now, limit: replica.largestMerged)
+        }
         entity.dropSurplusMarks()
         let heads = entity.heads
         guard heads != before || entity.marks != marks else { return }

@@ -8,30 +8,32 @@ import Foundation
 
 extension Document {
     /// Throws unless every device can go on with this document: it loads
-    /// again, no change in it waits for another, and the operations of each
-    /// change after `known` are numbered from right after those it builds on.
-    /// Automerge applies changes that break these rules, and a later edit, or
-    /// loading the document again, then fails for good.
+    /// again, no change in it waits for another, and each change after `known`
+    /// builds on its actor's last one, numbers its operations from right after
+    /// those it builds on, and increments nothing in a list. Automerge applies
+    /// changes that break these rules, and a later edit, a merge, or loading
+    /// the document again then fails for good, or stops the app.
     func requireSound(since known: Set<ChangeHash>) throws {
+        // First, because this throws where saving would stop the app.
+        var changes = ByteReader(try encodeChangesSince(heads: known)), read: [Data: ChangeNumbers] = [:]
+        while !changes.isAtEnd {
+            let change = try ChangeNumbers(changes.chunk())
+            let deps = try change.deps.map { dep in
+                if let numbers = read[dep] { return numbers }
+                guard let hash = dep.heads()?.first, let known = self.change(hash: hash) else { throw SyncError.damaged("history") }
+                var reader = ByteReader(known.bytes)
+                let numbers = try ChangeNumbers(reader.chunk())
+                read[dep] = numbers
+                return numbers
+            }
+            guard change.number == 1 || deps.contains(where: { $0.actor == change.actor && $0.number == change.number - 1 }),
+                  change.firstOperation == (deps.map(\.lastOperation).max() ?? 0) + 1, !change.incrementsInList else { throw SyncError.damaged("history") }
+            read[change.hash] = change
+        }
         let saved = save()
         var rest = ByteReader(saved)
         // A change that waits is saved as a chunk of its own.
         guard try rest.chunk().type == .document, rest.isAtEnd, try Document(saved).heads() == heads() else { throw SyncError.damaged("document") }
-        var last: [Data: UInt64] = [:]
-        func lastOperation(_ dep: Data) throws -> UInt64 {
-            if let number = last[dep] { return number }
-            guard let hash = dep.heads()?.first, let change = change(hash: hash) else { throw SyncError.damaged("history") }
-            var reader = ByteReader(change.bytes)
-            let number = try ChangeNumbers(reader.chunk()).lastOperation
-            last[dep] = number
-            return number
-        }
-        var changes = ByteReader(try encodeChangesSince(heads: known))
-        while !changes.isAtEnd {
-            let change = try ChangeNumbers(changes.chunk())
-            guard change.firstOperation == (try change.deps.map(lastOperation).max() ?? 0) + 1 else { throw SyncError.damaged("operation number") }
-            last[change.hash] = change.lastOperation
-        }
     }
 
     /// Which of two documents that Automerge can't merge every device goes on
@@ -51,11 +53,12 @@ extension Document {
     }
 
     /// Copies what `other` has under keys that this document lacks, also in
-    /// maps that both have.
+    /// maps that both have. Leaves out what can't be read there, because a
+    /// stolen device may have made it so.
     func takeOver(_ other: Document) throws { try takeOver(other, .ROOT, into: .ROOT, depth: 0) }
 
     private func takeOver(_ other: Document, _ source: ObjId, into target: ObjId, depth: Int) throws {
-        for (key, value) in try other.mapEntries(obj: source) {
+        for (key, value) in (try? other.mapEntries(obj: source)) ?? [] {
             switch (value, try get(obj: target, key: key)) {
             case let (.Scalar(scalar), nil): if Self.isCopied(scalar) { try put(obj: target, key: key, value: scalar) }
             case let (.Object(object, type), nil):
@@ -71,11 +74,11 @@ extension Document {
         switch type {
         case .Map: try takeOver(other, source, into: target, depth: depth)
         case .Text:
-            try spliceText(obj: target, start: 0, delete: 0, value: other.text(obj: source))
-            for mark in try other.marks(obj: source) { try self.mark(obj: target, start: mark.start, end: mark.end, expand: .none, name: mark.name, value: mark.value) }
+            try spliceText(obj: target, start: 0, delete: 0, value: (try? other.text(obj: source)) ?? "")
+            for mark in (try? other.marks(obj: source)) ?? [] where Self.isCopied(mark.value) { try self.mark(obj: target, start: mark.start, end: mark.end, expand: .none, name: mark.name, value: mark.value) }
         case .List:
             var index: UInt64 = 0
-            for value in try other.values(obj: source) {
+            for value in (try? other.values(obj: source)) ?? [] {
                 switch value {
                 case let .Scalar(scalar):
                     guard Self.isCopied(scalar) else { continue }
@@ -100,14 +103,17 @@ extension Document {
     }
 }
 
-/// The part of an encoded Automerge change that says which numbers its
-/// operations have (https://automerge.org/automerge-binary-format-spec).
+/// The part of an encoded Automerge change that says which numbers it and its
+/// operations have, and whether it increments a counter in a list (https://automerge.org/automerge-binary-format-spec).
 private struct ChangeNumbers {
     let hash: Data
     let deps: [Data]
+    let actor: Data
+    let number: UInt64
     let firstOperation: UInt64
     /// One less than `firstOperation` for a change without operations.
     let lastOperation: UInt64
+    private(set) var incrementsInList = false
 
     init(_ chunk: ByteReader.Chunk) throws {
         let content: Data
@@ -119,30 +125,52 @@ private struct ChangeNumbers {
         hash = Data(SHA256.hash(data: Data([ByteReader.ChunkType.change.rawValue]) + ByteReader.encode(UInt64(content.count)) + content))
         var reader = ByteReader(content)
         deps = try (0..<reader.count()).map { _ in try reader.bytes(32) }
-        _ = try reader.bytes(reader.count()) // the actor
-        _ = try reader.number() // the change's number
+        actor = try reader.bytes(reader.count())
+        number = try reader.number()
         firstOperation = try reader.number()
         _ = try reader.number() // the time
         _ = try reader.bytes(reader.count()) // the message
         for _ in 0..<(try reader.count()) { _ = try reader.bytes(reader.count()) } // the other actors
         let columns = try (0..<reader.count()).map { _ in (kind: try reader.number(), size: try reader.count()) }
-        var count: UInt64 = 0
+        // Every operation has an action. It has a key unless it's in a list
+        // or a text.
+        var actions: [Run<UInt64>] = [], keys: [Run<Int>] = []
         for column in columns {
             var values = ByteReader(try reader.bytes(column.size))
-            // Every operation has a value in the column of actions, which is
-            // encoded in runs.
-            while column.kind == Self.actions, !values.isAtEnd {
-                let run = try values.signedNumber()
-                if run > 0 { _ = try values.number() } else { for _ in 0..<run.magnitude { _ = try values.number() } }
-                guard run != 0, run.magnitude < 1 << 32 else { throw SyncError.damaged("change") }
-                count += run.magnitude
+            switch column.kind {
+            case Self.actions: actions = try values.runs { try $0.number() }
+            case Self.keys: keys = try values.runs { reader in
+                let size = try reader.count()
+                return try reader.bytes(size).count
+            }
+            default: break
             }
         }
-        guard firstOperation > 0, firstOperation < 1 << 32, count < 1 << 32 else { throw SyncError.damaged("change") }
+        let count = actions.reduce(0) { $0 + $1.count }
+        guard firstOperation > 0, firstOperation < 1 << 32, count < 1 << 32, actions.allSatisfy({ $0.value != nil }) else { throw SyncError.damaged("change") }
         lastOperation = firstOperation + count - 1
+        var start: UInt64 = 0, place = 0, keyStart: UInt64 = 0
+        for action in actions {
+            // The runs of keys that this one of actions overlaps.
+            let end = start + action.count, isIncrement = action.value == Self.increment
+            while place < keys.count, keyStart < end {
+                let keyEnd = keyStart + keys[place].count
+                if isIncrement, keys[place].value == nil, keyEnd > start { incrementsInList = true }
+                guard keyEnd <= end else { break }
+                (keyStart, place) = (keyEnd, place + 1)
+            }
+            if isIncrement, place == keys.count, keyStart < end { incrementsInList = true }
+            start = end
+        }
     }
 
-    private static let actions: UInt64 = 0x42
+    private static let actions: UInt64 = 0x42, keys: UInt64 = 0x15, increment: UInt64 = 5
+}
+
+/// The same value several times. `nil` stands for none.
+private struct Run<Value> {
+    var count: UInt64
+    var value: Value?
 }
 
 /// Reads Automerge's encoding.
@@ -171,6 +199,24 @@ private struct ByteReader {
         let (value, bits) = try digits()
         let isNegative = bits < 64 && value >> (bits - 1) & 1 == 1
         return Int64(bitPattern: isNegative ? value | ~0 << bits : value)
+    }
+
+    /// A column: how often the next value comes, less than zero for that many
+    /// different ones, or zero for a number of operations without one.
+    mutating func runs<Value>(_ next: (inout ByteReader) throws -> Value) throws -> [Run<Value>] {
+        var result: [Run<Value>] = []
+        while !isAtEnd {
+            let run = try signedNumber()
+            guard run.magnitude < 1 << 32 else { throw SyncError.damaged("change") }
+            if run > 0 { result.append(Run(count: run.magnitude, value: try next(&self))) } else if run < 0 {
+                for _ in 0..<run.magnitude { result.append(Run(count: 1, value: try next(&self))) }
+            } else {
+                let count = try number()
+                guard count < 1 << 32 else { throw SyncError.damaged("change") }
+                result.append(Run(count: count))
+            }
+        }
+        return result
     }
 
     mutating func count() throws -> Int {

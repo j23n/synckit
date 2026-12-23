@@ -55,21 +55,25 @@ An entity is one Automerge document. It is the unit that merges, that's deleted,
 - **Fields** sit in the root map. Their names are part of the app's format: never rename one, and keep fields you don't know. Names that start with `blob.` belong to SyncKit ("Blobs").
 - **Text that two devices may edit at once** is an Automerge `Text` object, changed with `updateText`. Everything else is replaced whole.
 - **Keyed records inside one document** are a map from the record's key to the record, never a list, so that two devices adding the same record share one entry.
+- **Counters** are values in a map, never in a list ("Histories").
 - **Nested maps made on two devices at once don't merge.** One map wins whole. Avoid it with IDs from natural keys, by flattening keys (`contacts.name`), or with a genesis change.
 - **Genesis changes** make the containers that every copy of a document needs. Every device builds the change byte for byte the same: the actor is the first 16 bytes of `SHA-256("j23n-sync/1/genesis/<kind>/<n>")`, the timestamp 0, no message, and the same operations in the same order. It never changes. A kind that needs different containers gets number `n + 1`. The app tests each genesis change's hash against a fixed value.
 - **Actors** say which device made a change. An Automerge actor is 32 bytes: the 16 bytes of the device's ID, then 16 random ones. A device picks new random bytes every time the app starts, and after it reads everything again: an actor and a change number name a change in Automerge, so two different changes must never share them, and with the ID alone, a database that went back to a backup would make them share. A device has its keys, and with them its ID ("Keys"), before it's in a vault, and keeps both when it starts or first joins one. Changes keep their actor in snapshots, and the keyring's `details` have the names of removed devices too. Genesis changes have no device. An actor is a claim by whoever wrote the log, so it's for showing, not for trusting.
 
 ### Histories
 
-A stolen device can sign changes that Automerge applies, but after which nobody can load the document any more, or edit it. So a device takes changes or a document into an entity only when, afterwards,
+A stolen device can sign changes that Automerge applies, but after which nobody can load, merge or edit the document any more. So a device takes changes or a document into an entity only when, afterwards,
 
 - the document, saved and loaded again, has the same heads,
-- no change in it waits for one that isn't there, and
+- no change in it waits for one that isn't there,
+- each new change but an actor's first names that actor's last one before it among those it builds on, as Automerge does,
+- no new change increments a counter in a list, because Automerge 0.7.2 can't load a list with something inserted after such a counter,
+- no new change has more than 256 MB before compression, and
 - the operations of each new change are numbered from one more than the highest number in the changes it builds on, or from 1. That is what Automerge does. A gap could use up the numbers, which have 32 bits.
 
-Otherwise it refuses the log or the snapshot as a damaged one.
+Otherwise it refuses the log or the snapshot as a damaged one. An edit made on the device that breaks a rule fails, and nothing of it is saved.
 
-**Histories that clash.** A stolen device can also make two different changes with the same actor and number, and give one to each of two devices. Automerge can't merge their documents then. A device that meets the other document goes on with the one that has the lowest change hash that isn't in both, compared as hex, so that all devices end up with the same. It then copies into it, as a change of its own under a new actor, what the other one has under keys that this one lacks, also inside maps that both have, up to 64 levels deep. Where both have something else under a key, the value in the chosen document stays. It copies nothing when the tombstones hold all heads of the other one. All of the document goes out again in this device's next log, from its first change. The same happens with a log whose changes are such a whole history. A log with only a part of one can't be applied, and a snapshot answers it ("Stuck devices").
+**Histories that clash.** A stolen device can also make two different changes with the same actor and number, and give one to each of two devices. Automerge can't merge their documents then. A device that meets the other document goes on with the one that has the lowest change hash that isn't in both, compared as hex, so that all devices end up with the same. It then copies into it, as a change of its own under a new actor, what the other one has under keys that this one lacks, also inside maps that both have, up to 64 levels deep. Where both have something else under a key, the value in the chosen document stays. It leaves out what it can't read there. It copies nothing when the tombstones hold all heads of the other one, or when the result would break a rule or come to 200 MB. All of the document goes out again in this device's next log, from its first change. The same happens with a log whose changes are such a whole history. A log with only a part of one can't be applied, and a snapshot answers it ("Stuck devices").
 
 ### Deleting
 

@@ -72,6 +72,34 @@ import Testing
         }
     }
 
+    /// Which operations are in a list is worked out from two columns of a
+    /// change, each in runs of its own.
+    @Test(arguments: 0..<40) func incrementsInListsAreFound(seed: Int) throws {
+        var random = Seeded(seed + 1), isInList = false
+        let document = Document(), list = try document.putObject(obj: .ROOT, key: "list", ty: .List)
+        try document.insert(obj: list, index: 0, value: .Counter(1))
+        try document.put(obj: .ROOT, key: "map", value: .Counter(1))
+        document.commitWith(message: nil, timestamp: Date())
+        try document.requireSound(since: [])
+        let known = document.heads()
+        for _ in 0..<Int.random(in: 1...6, using: &random) {
+            let kind = [0, 1, 2, 2, 3].randomElement(using: &random) ?? 0
+            for _ in 0..<Int.random(in: 1...3, using: &random) {
+                switch kind {
+                case 0: try document.insert(obj: list, index: 1, value: .Int(1))
+                case 1: try document.put(obj: .ROOT, key: "k\(Int.random(in: 0..<3, using: &random))", value: .Int(1))
+                case 2: try document.increment(obj: .ROOT, key: "map", by: 1)
+                default:
+                    guard seed % 2 == 0 else { continue }
+                    try document.increment(obj: list, index: 0, by: 1)
+                    isInList = true
+                }
+            }
+        }
+        document.commitWith(message: nil, timestamp: Date())
+        if isInList { #expect(throws: (any Error).self) { try document.requireSound(since: known) } } else { try document.requireSound(since: known) }
+    }
+
     /// Two documents that Automerge can't merge: every device picks the same
     /// one, and what only the other one has comes along.
     @Test func whatOnlyOneHasComesAlong() throws {
@@ -93,8 +121,9 @@ import Testing
         }
         let one = try document("One"), two = try document("Two")
         var entities = [StoredEntity(id: entityID("doc:a"), document: one.fork()), StoredEntity(id: entityID("doc:a"), document: two.fork())]
-        #expect(try !entities[0].merge(two, by: UUID().uuidString.lowercased(), at: Date()))
-        #expect(try !entities[1].merge(one, by: UUID().uuidString.lowercased(), at: Date()))
+        var merged: [Bool] = []
+        merged.append(!entities[0].merge(two, by: UUID().uuidString.lowercased(), at: Date(), limit: 1_000_000))
+        merged.append(!entities[1].merge(one, by: UUID().uuidString.lowercased(), at: Date(), limit: 1_000_000))
         let texts = entities.map { render(.ROOT, .Map, $0.document) }
         #expect(texts[0] == texts[1])
         for name in ["One", "Two"] {
@@ -103,7 +132,8 @@ import Testing
         }
         for entity in entities { try entity.document.requireSound(since: []) }
         let other = entities[1].document
-        #expect(try entities[0].merge(other, by: UUID().uuidString.lowercased(), at: Date()))
+        merged.append(entities[0].merge(other, by: UUID().uuidString.lowercased(), at: Date(), limit: 1_000_000))
+        #expect(merged == [true, true, true])
         #expect(render(.ROOT, .Map, entities[0].document) == texts[0])
     }
 }

@@ -339,11 +339,14 @@ extension SyncEngine {
 
     /// Applies the snapshots that hold anything `replica` hasn't read, the
     /// newest first.
-    func readSnapshots(_ session: Session, into replica: Replica, _ report: inout SyncReport) async throws {
+    ///
+    /// - Parameter own: whether also those that only have more of what this
+    ///   device wrote, before its database went back.
+    func readSnapshots(_ session: Session, into replica: Replica, own: Bool = false, _ report: inout SyncReport) async throws {
         // What was erased comes first, because older ones may still hold it.
         let found = try await indexes(session, known: replica === main ? state.snapshots : [], &report)
         try replica.change { _ in for info in found.snapshots.reversed() { try replica.addErased(found.erased[info.name] ?? [], in: info.name) } }
-        next: for info in found.snapshots where info.addsTo(replica.state.applied, except: replica.state.device) {
+        next: for info in found.snapshots where info.addsTo(replica.state.applied, except: own ? "" : replica.state.device) {
             let dropped: [String]
             do { dropped = try await open(SnapshotIndex.self, info.index, by: info.device, session).dropped } catch {
                 guard note(error, info.index, &report) else { throw error }

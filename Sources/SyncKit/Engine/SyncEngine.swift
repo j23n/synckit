@@ -493,6 +493,9 @@ public actor SyncEngine {
         switch error {
         case ObjectStoreError.notFound: return true
         case ObjectStoreError.unavailable: report.unavailable.insert(name)
+        // Sealed on another side, where devices removed each other. Nobody
+        // there gives this device the key, so there's nothing to wait for.
+        case SyncError.unknownKeyring(let key) where state.isDisputed && keyring?.knownKeys.contains(where: { $0.hex == key }) == true: break
         case SyncError.unknownKeyring: report.waitingFor.insert(name.split(separator: "/").dropFirst().first.map(String.init) ?? name)
         case SyncError.needsNewerApp: report.needsNewerApp = true
         case is SyncError: report.rejected.insert(name)

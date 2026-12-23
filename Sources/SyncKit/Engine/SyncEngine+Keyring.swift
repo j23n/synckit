@@ -156,9 +156,13 @@ extension SyncEngine {
         let isLeaked = tree.isKeyLeaked(of: choice.version)
         if state.questions != questions || state.mustChangeKey != isLeaked { try main.change { ($0.questions, $0.mustChangeKey) = (questions, isLeaked) } }
         // Whoever may stay, as far as the person knows, may have the keys too.
+        // But not those that another side may still use: that side would see
+        // it and change its key, and so on without end.
         let staying = Set(state.answered.keys).subtracting(state.heldFor).union(state.oldIDs + [device])
         func withheld(_ ring: Keyring, _ choice: KeyringTree.Choice) -> [Data: Set<String>] {
-            choice.withheld(for: state.device).filter { !ring.shared.contains($0.key) }.mapValues { $0.subtracting(staying) }
+            choice.withheld(for: state.device).filter { !ring.shared.contains($0.key) }.reduce(into: [:]) {
+                $0[$1.key] = choice.openKeys.contains($1.key) ? $1.value : $1.value.subtracting(staying)
+            }
         }
         let knownKeys = Set(versions.map(\.payload.keyID))
         keyring?.withheld = withheld(readable, choice)
@@ -386,7 +390,9 @@ extension SyncEngine {
                     for (id, lastLog) in lastLogs.sorted(by: { $0.key < $1.key }) {
                         // It may have had another ID then.
                         let known = [id] + (formerIDs[id] ?? [])
-                        if let listed = known.first(where: base.isCurrent) { Self.remove(listed, lastLog.number, tag: listed == id ? lastLog.tag : nil, &payload) }
+                        guard let listed = known.first(where: base.isCurrent) else { continue }
+                        let last = listed == id ? lastLog : self.lastLog(of: listed)
+                        Self.remove(listed, last.number, tag: last.tag, &payload)
                     }
                     if !rivals.isEmpty { payload.settles = rivals }
                 }
@@ -418,30 +424,33 @@ extension SyncEngine {
         return (id, try PrivateKeys(serialized: stored))
     }
 
-    /// The version to remove devices from when one of them signed a version on
-    /// the way to `ring` that others don't follow, because it and they removed
-    /// each other: the one before that. Then the removal voids that version,
-    /// and all devices come together again. On top of it, the removal would be
-    /// part of that side.
+    /// The version to remove devices from when one of them began the side that
+    /// this device is on, because it and others removed each other: the one
+    /// before that. Then the removal voids that side, and all devices come
+    /// together again. On top of it, the removal would be part of that side.
+    ///
+    /// `nil` when anyone else has changed who is in the vault on this side,
+    /// because that would be undone too.
     private func besideContested(_ gone: [String: LastLog], _ ring: Keyring, _ signer: String) throws -> Keyring? {
         let ids = gone.keys.reduce(into: Set(gone.keys)) { $0.formUnion(formerIDs[$1] ?? []) }
-        guard let vault = state.vault, let first = contested.first(where: { ids.contains($0.payload.signer) }) else { return nil }
+        guard let vault = state.vault, let first = contested.first, ids.contains(first.payload.signer) else { return nil }
         let versions = try main.keyrings(vault).values.map(Keyring.decode), byID = Dictionary(versions.map { ($0.id, $0) }) { first, _ in first }
         // This device may have come since. Then it can't sign there.
         guard let before = byID[first.payload.parent], before.payload.devices.contains(where: { $0.id == signer }),
               var base = try Self.open(before, for: state, secrets) else { return nil }
+        var next = ring.checked
+        while next.id != before.id {
+            guard let parent = byID[next.payload.parent] else { return nil }
+            let isUnchanged = Set(next.payload.devices.map(\.id)) == Set(parent.payload.devices.map(\.id)) && next.payload.recovery == parent.payload.recovery
+            guard isUnchanged || ids.contains(next.payload.signer) else { return nil }
+            next = parent
+        }
         base = base.adding(readKeys: ring.sealer.keys)
         base.withheld = ring.withheld
         base.knownKeys = ring.knownKeys
-        // Whoever isn't in a version on this side mustn't get its key.
-        let listed = Set(before.payload.devices.map(\.id))
-        var next: Keyring.Checked? = ring.checked
-        while let version = next, version.version > before.version {
-            if !base.shared.contains(version.payload.keyID) {
-                base.withheld[version.payload.keyID, default: []].formUnion(listed.subtracting(version.payload.devices.map(\.id)))
-            }
-            next = byID[version.payload.parent]
-        }
+        // Whoever isn't on this side mustn't get the keys that it has.
+        let unlisted = Set(before.payload.devices.map(\.id)).subtracting(ring.devices.map(\.id))
+        for key in ring.sealer.keys.keys where !base.shared.contains(key) { base.withheld[key, default: []].formUnion(unlisted) }
         return base
     }
 

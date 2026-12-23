@@ -474,6 +474,12 @@ extension SyncEngine {
             guard phase == .on, isStartingOver || (!before.isWaiting || state.isHolding) && !isWaitingForOthers else {
                 throw SyncError.notReady
             }
+            // Its snapshots may be the only ones with what this device wrote
+            // before it went back.
+            if let session, state.snapshots.contains(where: { $0.device == id && $0.addsTo(state.applied, except: "") }) {
+                var ignored = SyncReport()
+                try await readSnapshots(session, into: main, own: true, &ignored)
+            }
             if isStartingOver {
                 // What it wrote counts only through this device, which sends all
                 // it has again anyway. So it needn't read those logs under its
@@ -656,8 +662,9 @@ extension SyncEngine {
     /// to ``recover(with:keeping:keepingEdits:side:acceptingLosses:)``.
     public func keyringSides(with code: RecoveryCode) async throws -> [KeyringSide] {
         try await exclusively {
-            let recovery = try code.keys(app: app.id), found = try await findVault(recovery), common = onEverySide(found)
-            return try candidates(found, recovery).map { version in
+            let recovery = try code.keys(app: app.id), found = try await findVault(recovery)
+            let candidates = candidates(found, recovery), common = onEverySide(found, candidates)
+            return try candidates.map { version in
                 let details = try goingOn(from: version, found, recovery).details
                 return KeyringSide(id: version.id.hex, changedAt: version.payload.createdAt, devices: version.payload.devices.map { entry in
                     SyncDevice(entry, details[entry.id], isThisDevice: entry.id == device)
@@ -668,8 +675,8 @@ extension SyncEngine {
 
     /// The devices that every side lists. A stolen device can add any others
     /// to its own.
-    private func onEverySide(_ found: Found) -> Set<String> {
-        let sides = found.tree.sides().map { Set($0.payload.devices.map(\.id)) }
+    private func onEverySide(_ found: Found, _ candidates: [Keyring.Checked]) -> Set<String> {
+        let sides = (found.tree.sides() + candidates).map { Set($0.payload.devices.map(\.id)) }
         return sides.dropFirst().reduce(sides.first ?? []) { $0.intersection($1) }
     }
 
@@ -727,7 +734,7 @@ extension SyncEngine {
             // Going on without the versions in between would shut out every
             // device they added and lose what it wrote.
             guard side != nil || !found.isIncomplete else { throw SyncError.keyringIncomplete }
-            let common = onEverySide(found)
+            let common = onEverySide(found, candidates)
             if let odd = keeping.first(where: { !common.contains($0) }) { throw SyncError.notOnEverySide(odd) }
             guard acceptingLosses || last.payload.format <= SyncFormat.version else { throw SyncError.needsNewerApp }
             let wasHere = state.vault == found.vault.vault

@@ -178,6 +178,9 @@ struct KeyringTree {
         /// as a device may still be there.
         fileprivate(set) var rivals: [Data] = []
 
+        /// The key IDs of versions that a device on another side may follow.
+        fileprivate(set) var openKeys: Set<Data> = []
+
         /// By device, the IDs it had before.
         fileprivate(set) var formerIDs: [String: Set<String>] = [:]
 
@@ -355,6 +358,12 @@ struct KeyringTree {
         var lost = standing.filter { alive.contains($0.key) && !path.contains($0.key) }
         for id in unopposed.keys { lost[id] = .counts }
         for id in undecided.keys { lost[id] = .open }
+        // For whoever isn't on this side.
+        let plainly = contested.first.map { first in
+            standings(alive, accepting: path.filter { byID[$0].map { $0.version < first.version } == true })
+        } ?? standing
+        let others = plainly.filter { $0.value == .open && !path.contains($0.key) }.map(\.key) + choice.rivals.compactMap { byID[$0] }.flatMap(descendants)
+        choice.openKeys = Set(others.compactMap { byID[$0]?.payload.keyID })
         addDoubts(to: &choice, path: path, since: chosen)
         addLost(to: &choice, path: path, mine: mine, lost)
         return .follow(choice)
@@ -452,7 +461,9 @@ struct KeyringTree {
             guard seen.insert(next).inserted else { continue }
             switch outcome(following: next, mayStay: false) {
             case .follow(let choice): if !result.contains(where: { $0.id == choice.version.id }) { result.append(choice.version) }
-            case .stalemate(let children): open += children.map(\.id)
+            case .stalemate(let possible):
+                // Then a device may also stay at any that nothing builds on.
+                open += possible.map(\.id) + versions.filter { children[$0.id]?.isEmpty != false }.map(\.id)
             case nil: break
             }
         }

@@ -41,10 +41,15 @@ extension ObjectStore {
 }
 
 /// How ``FolderObjectStore`` reaches its folder. The default is the local
-/// file system. An app whose folder is in iCloud Drive passes an access that
-/// coordinates reads and writes and downloads files first.
+/// file system. An app whose folder is in iCloud Drive passes a
+/// ``CoordinatedFolderAccess``, which coordinates reads and writes and
+/// downloads files first.
 public protocol FolderAccess: Sendable {
     /// The paths of every file under `folder`, relative to it, with `/`.
+    /// Empty for a folder that nobody has made yet. Throws when it can't tell,
+    /// such as for a picked folder that can't be reached, and never returns
+    /// an empty list then: a store that shows nothing looks like one that
+    /// lost everything.
     func listFiles(in folder: URL) async throws -> [String]
     func fileExists(at url: URL) async -> Bool
     func readData(at url: URL) async throws -> Data

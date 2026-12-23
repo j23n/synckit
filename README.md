@@ -2,7 +2,7 @@
 
 End-to-end encrypted sync between one person's devices, for j23n's apps. It is a Swift package: each entity is an [Automerge](https://automerge.org) document, large files are blobs, and everything goes through a store that can't read any of it.
 
-> **Unfinished.** Don't use it in an app yet. The storage format can still change, and the design and the code haven't had an outside review. Coordinated access to iCloud Drive and a Keychain store for the keys are missing, and the store for CloudKit hasn't been tried with a real account.
+> **Unfinished.** Don't use it in an app yet. The storage format can still change, and the design and the code haven't had an outside review. The Keychain store, coordinated access to a folder in iCloud Drive and the store for CloudKit haven't been tried in a shipped app.
 
 [docs/FORMAT.md](docs/FORMAT.md) is the specification: what goes into the store, the cryptography, and the rules by which devices agree.
 
@@ -22,7 +22,7 @@ let engine = try SyncEngine(
     app: SyncApp(id: "com.example.people"),
     folder: applicationSupport.appending(path: "Sync"),   // this device's own copy, encrypted
     store: FolderObjectStore(folder: container),           // where the sealed objects go
-    secrets: keychain,                                     // your SecretStore
+    secrets: KeychainSecretStore(service: "com.example.people.sync"),
     deviceName: "Ada's Mac", deviceKind: "mac")
 
 // Works with no connection and before sync is set up.
@@ -47,7 +47,7 @@ try await engine.uploadBlobs()
 
 **Reading a file.** `download(_:)` fetches a blob that isn't on the device. `read(_:in:)` returns its content or a part of it, such as for a video player. `export(_:to:)` writes a copy that other apps can read, which the app deletes afterwards.
 
-**The Keychain.** A `SecretStore` keeps its items as `AfterFirstUnlockThisDeviceOnly`, not synchronized, and throws while they can't be read. Without them, the folder can't be opened, and what hadn't gone out is lost.
+**The Keychain.** `KeychainSecretStore(service:)` keeps the keys as `AfterFirstUnlockThisDeviceOnly`, not synchronized, and throws while they can't be read. A `SecretStore` of your own does the same: `read` returns `nil` only when there is no such secret, because the engine takes that as a device that lost its keys. Without the keys, the folder can't be opened, and what hadn't gone out is lost. A Mac app that isn't signed by a team may not use that Keychain. Pass `fallsBackToLoginKeychain: true` in tests and Debug builds only, because a backup and a new Mac get a copy of the login keychain.
 
 **Backups.** The folder isn't in the device's backups, and its key never leaves the device. So until sync is on, and for what hadn't gone out, the folder is the only copy. An app that keeps its data only here says so, and offers to turn on sync or to export.
 
@@ -71,7 +71,7 @@ try await engine.uploadBlobs()
 
 **Recovery takes a while.** `recover(with:…)` returns once the whole vault, without the blobs, has gone up again under the new device's name. Show that it's working, and let the person cancel it.
 
-**Stores.** `FolderObjectStore` uses the local file system. For a folder in iCloud Drive, pass a `FolderAccess` that coordinates access, downloads files first, and says in `isUploaded(at:)` whether a file has reached iCloud. SyncKit deletes nothing that another object replaces before that one is up. A store of your own does the same with `isStored(_:)`.
+**Stores.** `FolderObjectStore` uses the local file system. For a folder in iCloud Drive, or one that another app keeps in step, pass `CoordinatedFolderAccess(inside:)`, which coordinates access, downloads files first, and says in `isUploaded(at:)` whether a file has reached iCloud. Its `inside` is a folder that is there whenever the store can be reached, such as the one the person picked or the app's iCloud container. A `FolderAccess` of your own throws from `listFiles(in:)` when it can't reach the folder, and never returns an empty list then: the engine would take that for a store that lost everything. SyncKit deletes nothing that another object replaces before that one is up. A store of your own does the same with `isStored(_:)`.
 
 ## Three kinds of app
 

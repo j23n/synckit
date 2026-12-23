@@ -7,7 +7,7 @@ End-to-end encrypted sync for the j23n apps; the README says what it does and ho
 ## Rules
 
 - **docs/FORMAT.md and the code say the same.** A change to what goes into the store, or to the rules by which devices read it, changes both in one commit. Until the first app ships with format 1, a change needs no migration. After that, it needs a new format version.
-- **Nothing here knows an app.** What an app needs goes into its `SyncApp`, `ObjectStore`, `FolderAccess` or `SecretStore`. Check a new idea against three kinds of app: files with natural keys, many small records, and a library of large photos.
+- **Nothing here knows an app.** What an app needs goes into its `SyncApp`, `ObjectStore`, `FolderAccess` or `SecretStore`. What every app needs the same way is here: `KeychainSecretStore`, `CoordinatedFolderAccess`. Check a new idea against three kinds of app: files with natural keys, many small records, and a library of large photos.
 - **No cryptography of our own.** Use CryptoKit's API, which swift-crypto has on Linux.
 - **No dependencies** besides swift-crypto, automerge-swift and SQLCipher. zlib is the system's.
 - **Nothing readable on the disk.** What this device keeps goes into the database or a `BlobFile`, never into a plain file.

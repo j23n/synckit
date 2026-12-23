@@ -59,9 +59,9 @@ try await engine.uploadBlobs()
 
 **When a sync throws,** some of it may have been done. Call `unhandledChanges()` then, and when the app starts, for the entities it changed.
 
-**What the app must show:** devices from `devices()` with a way to remove one, `quietDevices`, objects that stay in `rejected` and devices that stay in `behind`, entities that are `tooLarge`, `isLeftOut`, `isKeyringDisputed`, `heldFor`, `recoveryCodeChanged`, `otherVault`, and the errors `keyringStalemate`, `keyringIncomplete`, `notOnEverySide`, `removed`, `needsNewerApp`, `contentLost` and `unreadableCopy`. A report also says when it `needsNewerApp`. Each is documented where it's declared.
+**What the app must show** is in ["What an app shows"](#what-an-app-shows): a row for everything a report or an error says that only the person can act on.
 
-**When something deleted comes back.** `revived` names the entities that one device deleted and another edited without knowing. `revival(of:)` says which devices, so the app can ask whether to keep them.
+**When something deleted comes back.** `revived` names the entities that one device deleted and another edited without knowing. They stay, so nothing is lost. `revival(of:)` says which devices those were: the app says that the entity is back, and may ask whether to keep it.
 
 **When devices disagree.** If two devices removed each other, any other device of the vault names both in `heldFor`, and the person removes the lost one there. Without a third device, the person enters the recovery code on one they still have (`recover(with:keeping:keepingEdits:side:acceptingLosses:)`), which keeps everything it has. A new device asks `keyringSides(with:)` first and shows the lists of devices to pick from. If the recovery code was changed on two devices at once, the person adds the other side's devices again, and the app calls `giveUpOtherSides()`.
 
@@ -72,6 +72,45 @@ try await engine.uploadBlobs()
 **Recovery takes a while.** `recover(with:…)` returns once the whole vault, without the blobs, has gone up again under the new device's name. Show that it's working, and let the person cancel it.
 
 **Stores.** `FolderObjectStore` uses the local file system. For a folder in iCloud Drive, or one that another app keeps in step, pass `CoordinatedFolderAccess(inside:)`, which coordinates access, downloads files first, and says in `isUploaded(at:)` whether a file has reached iCloud. Its `inside` is a folder that is there whenever the store can be reached, such as the one the person picked or the app's iCloud container. A `FolderAccess` of your own throws from `listFiles(in:)` when it can't reach the folder, and never returns an empty list then: the engine would take that for a store that lost everything. SyncKit deletes nothing that another object replaces before that one is up. A store of your own does the same with `isStored(_:)`.
+
+## What an app shows
+
+SyncKit decides what it can. The rest is in each `SyncReport` and in the errors that `sync()` and the other calls throw, and an app that leaves a row out leaves the person stuck there. Devices are named by ID: `devices()` and `writer(_:)` have their names.
+
+| In a report | What the app does |
+| --- | --- |
+| `changed` | Works its own tables or files out again, then calls `handled(_:)`. Nothing to show. |
+| `revived` | Says that the entity is back and which devices deleted and edited it (`revival(of:)`). It may ask whether to keep it. |
+| `tooLarge` | Names the entity, and asks the person to split what it holds and to delete it on each device. |
+| `rejected` | Once an object stays there: says that something in the store is damaged or missing. |
+| `behind` | Once a device stays there for days: names it, because its changes don't arrive. |
+| `quietDevices` | Names the device. After 90 days, offers to remove it. |
+| `needsNewerApp` | Asks the person to update the app on this device. |
+| `isLeftOut` | Says that this device isn't in the list of devices. If that stays, offers to add it again. |
+| `isKeyringDisputed` | Shows the list of devices and says that two removed each other. Offers to remove the lost one, or to enter the recovery code. |
+| `heldFor` | Asks about each device: `remove(_:)` it or `trust(_:)` it. This device sends no edits until then. |
+| `recoveryCodeChanged` | Says that the saved recovery code is void, because another device changed it. |
+| `otherVault` | Asks whether another of the person's devices is setting up sync too. If so and `wins` is true, this device joins that one with `keepingEdits`. |
+| `isWaitingForKeyring`, `unavailable` | Nothing for a moment. If it stays, names the devices in `waitingFor`. |
+
+| Thrown | What the app does |
+| --- | --- |
+| `SyncError.removed` | Says that another device removed this one. The library stays. Offers to join again with `keepingEdits`. |
+| `SyncError.needsNewerApp` | Asks the person to update the app. |
+| `SyncError.keyringStalemate` | Says that the devices disagree, and asks for the recovery code (`recover(with:…)`). |
+| `SyncError.keyringIncomplete` | Says that the store doesn't show the whole list of devices yet, and tries again later. To go on without, offers the sides from `keyringSides(with:)`. |
+| `SyncError.incomplete` | While recovering: says that the store doesn't show everything the devices wrote. Tries again later, or asks whether to go on without it (`acceptingLosses`). |
+| `SyncError.notOnEverySide` | Says that this device can't be kept, and that it has to be added again afterwards. |
+| `SyncError.unreadableCopy` | Says that this device's copy can't be opened and that edits that hadn't gone out are lost with it. Then deletes the folder and joins as a new device. |
+| `SyncError.contentLost` | Names the file, and asks to attach it again. |
+| `SyncError.tooLarge`, `SyncError.unsound` | Says that the edit wasn't saved, and why. |
+| `SyncError.alreadySetUp` | Offers to join the vault that's there. |
+| `SyncError.wrongCode`, `SyncError.codeExpired`, `SyncError.untrusted` | Says so where the person entered the code. |
+| `CloudDataCleared` | Asks whether to go on with sync, then calls `startAgain()`. |
+| `CloudAccountChanged` | Asks whether the library should move to the account that is signed in, then calls `startAgain()`. |
+| `ObjectStoreError.unavailable` | Says that the other devices can't be reached. Tries again by itself. |
+
+Every app also shows the devices from `devices()` with a way to remove one, when it last synced, and a way to change the recovery code. Each field and error is documented where it's declared.
 
 ## Three kinds of app
 

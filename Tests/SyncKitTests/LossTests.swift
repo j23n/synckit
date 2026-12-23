@@ -453,4 +453,29 @@ import Testing
         #expect(try await mac.value("album:a", "blob.x") == photo.description)
         #expect(try await mac.blob(photo) == content(100, seed: 7))
     }
+
+    /// Two photos are being collected. While the first one's objects go, the
+    /// person takes back the deletion of the second, whose only copy is in the
+    /// store.
+    @Test func anUndoWhileAnotherBlobIsCollectedKeepsIt() async throws {
+        let vault = TestVault(), store = HookStore(vault.store), mac = try TestDevice("Mac", store, vault.clock)
+        try await mac.engine.start(savedCode: vault.code)
+        var photos: [BlobReference] = []
+        for number in 0..<2 { photos.append(try await mac.engine.attach(mac.file(1000, seed: UInt8(number + 1)), to: entityID("album:\(number)"), as: "cover")) }
+        try await mac.sync(); try await mac.engine.uploadBlobs(); try await mac.sync()
+        for photo in photos { #expect(try await mac.engine.evict(photo)) }
+        for number in 0..<2 { try await mac.set("album:\(number)", "blob.cover", nil) }
+        let once = Once(), all = photos
+        store.on(delete: { name in
+            guard name.hasPrefix("blob/"), once.take() else { return }
+            // The other one.
+            let index = name.contains(all[0].objectPrefix.dropFirst(5)) ? 1 : 0
+            try await mac.set("album:\(index)", "blob.cover", all[index].description)
+        })
+        try await mac.sync()
+        store.on()
+        let index = try await mac.value("album:0", "blob.cover") == nil ? 1 : 0
+        #expect(try await mac.value("album:\(index)", "blob.cover") != nil)
+        #expect(try await mac.blob(photos[index]).count == 1000)
+    }
 }

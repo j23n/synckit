@@ -165,9 +165,9 @@ struct KeyringTree {
         /// or not, unless someone recovered the vault since.
         fileprivate(set) var doubts: [Doubt] = []
         /// By the key ID of a version that isn't followed, whom it or one it
-        /// descends from removed, and whom it doesn't list though some version
-        /// removed them (``withheld(for:)``).
-        fileprivate var removedThere: [Data: Set<String>] = [:], unlisted: [Data: Set<String>] = [:]
+        /// descends from removed, by the version that did, and whom it doesn't
+        /// list though some version removed them (``withheld(for:)``).
+        fileprivate var removedThere: [Data: [Data: Set<String>]] = [:], unlisted: [Data: Set<String>] = [:]
         /// By listed device, the versions that removed it.
         fileprivate var removers: [String: Set<Data>] = [:]
         /// The versions on the way to `version` that count only for a device
@@ -191,7 +191,8 @@ struct KeyringTree {
             let ignored = Set(doubts.filter { isIgnored($0, by: device) }.map(\.version))
             // Nobody would ever be asked about the others.
             let doubted = Set(removers.filter { !$0.value.isSubset(of: ignored) }.keys)
-            return removedThere.merging(unlisted.mapValues { $0.intersection(doubted) }) { $0.union($1) }
+            let removed = removedThere.mapValues { $0.reduce(into: Set<String>()) { if !ignored.contains($1.key) { $0.formUnion($1.value) } } }
+            return removed.merging(unlisted.mapValues { $0.intersection(doubted) }) { $0.union($1) }
         }
 
         /// Whether a removal says nothing that a device should listen to: one
@@ -371,8 +372,9 @@ struct KeyringTree {
 
     private func addDoubts(to choice: inout Choice, path: Set<Data>, since chosen: Int) {
         /// By version that isn't followed, whom it and those before it removed
-        /// since they left the path, and the number of the version where.
-        var sides: [Data: (removed: Set<String>, fork: Int)] = [:]
+        /// since they left the path, by version, with the devices that these
+        /// added since; and the number of the version where they left it.
+        var sides: [Data: (removed: [Data: Set<String>], fork: Int)] = [:]
         let known = Set(versions.filter { path.contains($0.id) }.map(\.payload.keyID)), sources = sources(besides: path)
         let recovery = Self.name(of: choice.version.payload.recovery)
         let replaced = Set(versions.filter { path.contains($0.id) }.map { Self.name(of: $0.payload.recovery) }).subtracting([recovery])
@@ -390,19 +392,21 @@ struct KeyringTree {
         }
         for version in versions where !path.contains(version.id) {
             guard let parent = byID[version.payload.parent] else { continue }
-            let before = sides[parent.id] ?? ([], parent.version), gone = removed[version.id] ?? []
-            sides[version.id] = (before.removed.union(gone), before.fork)
-            guard before.fork >= chosen, let source = sources[version.id]?.last else { continue }
+            var side = sides[parent.id] ?? ([:], parent.version)
+            let gone = removed[version.id] ?? [], heirs = heirs(of: gone, after: side.fork)
+            if !gone.isEmpty { side.removed[version.id] = gone.union(heirs) }
+            sides[version.id] = side
+            guard side.fork >= chosen, let source = sources[version.id]?.last else { continue }
             if !gone.isEmpty {
                 // Whoever has a code that was replaced may have found it.
                 let isOut = Self.isRecoveryKey(source) ? replaced.contains(source) : !lists(choice.version, source)
-                choice.doubts.append(Doubt(version: version.id, source: source, isSignerOut: isOut, removed: gone, heirs: heirs(of: gone, after: before.fork)))
+                choice.doubts.append(Doubt(version: version.id, source: source, isSignerOut: isOut, removed: gone, heirs: heirs))
             }
             if !known.contains(version.payload.keyID) {
                 // Whoever wrote under that key may also have counted on it that
                 // a device that someone removed isn't listed.
-                let all = before.removed.union(gone), unlisted = Set(choice.removers.keys).subtracting(version.payload.devices.map(\.id))
-                choice.removedThere[version.payload.keyID, default: []].formUnion(all.union(heirs(of: all, after: before.fork)))
+                let unlisted = Set(choice.removers.keys).subtracting(version.payload.devices.map(\.id))
+                choice.removedThere[version.payload.keyID, default: [:]].merge(side.removed) { $1 }
                 choice.unlisted[version.payload.keyID, default: []].formUnion(unlisted)
             }
         }

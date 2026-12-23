@@ -279,31 +279,62 @@ extension SyncEngine {
 
     // MARK: Going up and down
 
-    /// Sends the blobs that haven't gone up, in the order they were added.
-    /// Goes on where it stopped, so cancel it at any time. Returns how many it
-    /// finished.
+    /// Sends the blobs that haven't gone up, the small ones first, so that
+    /// thumbnails don't wait behind videos. Goes on where it stopped, so cancel
+    /// it at any time. Takes in blobs that are added meanwhile. Returns how many
+    /// it finished.
     ///
     /// Sync first: a blob begins to go up only once the edit that refers to it
     /// is in the store. Should this device go back to a backup without that
-    /// edit, nobody else would ever delete the blob. When the content of some is gone or was changed, the
-    /// others still go up, and then it throws ``SyncError/contentLost(_:)``.
+    /// edit, nobody else would ever delete the blob. A sync can run meanwhile.
+    /// When the content of some is gone or was changed, the others still go up,
+    /// and then it throws ``SyncError/contentLost(_:)``.
+    ///
+    /// - Parameter atOnce: how many go up side by side. A store far away answers
+    ///   slowly, so one after the other would take days for many small ones.
     @discardableResult
-    public func uploadBlobs() async throws -> Int {
-        guard uploading == nil else { return 0 }
-        defer { uploading = nil }
-        var finished = 0, lost: (any Error)?
-        for blob in try main.blobUploads() {
-            guard let reference = BlobReference(blob) else { continue }
-            uploading = reference
-            do { if try await upload(reference) { finished += 1 } } catch SyncError.contentLost {
-                // All of it may be in the store already.
-                if let session, try await damagedObjects(of: reference, session).isEmpty {
-                    try main.change { _ in try main.finishUpload(blob) }
-                } else { lost = lost ?? SyncError.contentLost(reference) }
+    public func uploadBlobs(atOnce: Int = 4) async throws -> Int {
+        guard !isUploading else { return 0 }
+        isUploading = true
+        defer { isUploading = false }
+        return try await withThrowingTaskGroup(of: (Bool, SyncError?).self) { group in
+            var line = try uploadLine(), readAt = ContinuousClock.now
+            var finished = 0, lost: SyncError?, givenUp: Set<BlobReference> = []
+            while true {
+                while uploading.count < max(1, atOnce), let next = line.popLast() {
+                    guard !uploading.contains(next), !givenUp.contains(next) else { continue }
+                    uploading.insert(next)
+                    group.addTask { try await self.uploadChecked(next) }
+                }
+                guard let (isDone, error) = try await group.next() else { break }
+                if isDone { finished += 1 }
+                if case .contentLost(let reference)? = error {
+                    givenUp.insert(reference)
+                    lost = lost ?? error
+                }
+                // A long upload is no reason for new ones to wait.
+                if readAt.duration(to: .now) > .seconds(10) { (line, readAt) = (try uploadLine(), .now) }
             }
+            if let lost { throw lost }
+            return finished
         }
-        if let lost { throw lost }
-        return finished
+    }
+
+    /// The blobs to upload, the next one last.
+    private func uploadLine() throws -> [BlobReference] {
+        try blobsToUpload().enumerated().sorted { ($0.element.size, $0.offset) > ($1.element.size, $1.offset) }.map(\.element)
+    }
+
+    private func uploadChecked(_ reference: BlobReference) async throws -> (Bool, SyncError?) {
+        defer { uploading.remove(reference) }
+        do { return (try await upload(reference), nil) } catch SyncError.contentLost {
+            // All of it may be in the store already.
+            if let session, try await damagedObjects(of: reference, session).isEmpty {
+                try main.change { _ in try main.finishUpload(reference.description) }
+                return (false, nil)
+            }
+            return (false, .contentLost(reference))
+        }
     }
 
     /// The vault to upload to, while this device may.
@@ -485,7 +516,7 @@ extension SyncEngine {
         var stored: [String: [String]]?, guesses = 0
         for (blob, noted) in try main.droppedBlobs() {
             // An edit made since may refer to it again.
-            guard let noted, isSettled(noted, session), let reference = BlobReference(blob), reference != uploading, try !main.isReferenced(blob) else { continue }
+            guard let noted, isSettled(noted, session), let reference = BlobReference(blob), !uploading.contains(reference), try !main.isReferenced(blob) else { continue }
             // The store may list a chunk late, so a few that it doesn't list
             // are deleted too. A made-up reference may name 262,144 of them.
             if stored == nil {

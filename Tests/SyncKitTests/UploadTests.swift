@@ -1,0 +1,79 @@
+import Foundation
+import Testing
+@testable import SyncKit
+
+/// A store that takes a while for each object, as one far away does, and that
+/// notes what goes into it.
+actor FarStore: ObjectStore {
+    private let base: any ObjectStore
+    private var now = 0, taken = 0
+    private(set) var most = 0
+    private(set) var blobs: [String] = []
+    var failsAt: Int?
+
+    init(_ base: any ObjectStore) { self.base = base }
+
+    func fail(at count: Int?) { failsAt = count }
+
+    func create(_ name: String, _ data: Data) async throws {
+        guard name.hasPrefix("blob/") else { return try await base.create(name, data) }
+        now += 1
+        most = max(most, now)
+        defer { now -= 1 }
+        try await Task.sleep(for: .milliseconds(20))
+        if let failsAt, taken >= failsAt { throw ObjectStoreError.unavailable("No connection") }
+        taken += 1
+        try await base.create(name, data)
+        blobs.append(name)
+    }
+
+    func list(_ prefix: String) async throws -> [String] { try await base.list(prefix) }
+    func get(_ name: String) async throws -> Data { try await base.get(name) }
+    func delete(_ name: String) async throws { try await base.delete(name) }
+}
+
+@Suite struct UploadTests {
+    private func device() async throws -> (TestDevice, FarStore) {
+        let store = FarStore(FolderObjectStore(folder: try temporaryFolder())), mac = try TestDevice("Mac", store, TestClock())
+        try await mac.engine.start(savedCode: RecoveryCode())
+        return (mac, store)
+    }
+
+    @Test func smallOnesGoFirstSideBySide() async throws {
+        let (mac, store) = try await device()
+        var references: [BlobReference] = []
+        for (number, size) in [900_000, 100, 800_000, 200, 300, 400].enumerated() {
+            references.append(try await mac.engine.attach(content(size, seed: UInt8(number)), to: entityID("photo:\(number)"), as: "file"))
+        }
+        try await mac.sync()
+        #expect(try await mac.engine.uploadBlobs(atOnce: 3) == 6)
+        #expect(await store.most == 3)
+        // The vault's ID comes after `blob/` in the store.
+        func isSmall(_ name: String) -> Bool { [1, 3, 4, 5].contains { name.hasSuffix(references[$0].objectName(1).dropFirst("blob".count)) } }
+        #expect(await store.blobs.map(isSmall) == [true, true, true, true, false, false])
+        #expect(try await mac.engine.blobsToUpload().isEmpty)
+    }
+
+    @Test func goesOnAfterAFailure() async throws {
+        let (mac, store) = try await device()
+        for number in 0..<8 { _ = try await mac.engine.attach(content(100, seed: UInt8(number)), to: entityID("photo:\(number)"), as: "file") }
+        try await mac.sync()
+        await store.fail(at: 3)
+        await #expect(throws: ObjectStoreError.self) { try await mac.engine.uploadBlobs() }
+        await store.fail(at: nil)
+        let left = try await mac.engine.blobsToUpload().count
+        #expect((5...8).contains(left))
+        #expect(try await mac.engine.uploadBlobs() == left)
+        #expect(await Set(store.blobs).count == 8)
+    }
+
+    @Test func aLostOneHoldsUpNoOther() async throws {
+        let (mac, _) = try await device()
+        let lost = try await mac.engine.attach(content(100, seed: 1), to: entityID("photo:1"), as: "file")
+        _ = try await mac.engine.attach(content(200, seed: 2), to: entityID("photo:2"), as: "file")
+        try await mac.sync()
+        try FileManager.default.removeItem(at: mac.engine.file(lost).url)
+        await #expect(throws: SyncError.contentLost(lost)) { try await mac.engine.uploadBlobs() }
+        #expect(try await mac.engine.blobsToUpload() == [lost])
+    }
+}

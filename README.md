@@ -41,7 +41,9 @@ try await engine.handled(report)   // until then, every report has them again
 try await engine.uploadBlobs()
 ```
 
-**CloudKit.** `CloudKitObjectStore(container:folder:secrets:)` keeps the objects in the person's private iCloud database. Call `subscribe()` once the app has started, and `sync()` when a push arrives. If the person deletes the app's data in iCloud's settings, every sync throws `CloudDataCleared`: ask whether they want to go on, then call `startAgain()`.
+**CloudKit.** `CloudKitObjectStore(container:folder:secrets:)` keeps the objects in the person's private iCloud database. Call `subscribe()` once the app has started, and `sync()` when a push arrives. If the person deletes the app's data in iCloud's settings, every sync throws `CloudDataCleared`: ask whether they want to go on, then call `startAgain()`. Do the same when a sync throws `CloudAccountChanged`, because someone else signed in to iCloud on the device.
+
+**Sending files.** `uploadBlobs()` sends the small ones first and several at once, and can run for hours. Call it apart from `sync()`, so that edits go out and come in meanwhile.
 
 **Reading a file.** `download(_:)` fetches a blob that isn't on the device. `read(_:in:)` returns its content or a part of it, such as for a video player. `export(_:to:)` writes a copy that other apps can read, which the app deletes afterwards.
 

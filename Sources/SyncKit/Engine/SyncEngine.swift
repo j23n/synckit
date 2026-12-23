@@ -107,8 +107,9 @@ public actor SyncEngine {
     private var isBusy = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
 
-    /// The blob that is going up now, which isn't collected meanwhile.
-    var uploading: BlobReference?
+    /// The blobs that are going up now, which aren't collected meanwhile.
+    var uploading: Set<BlobReference> = []
+    var isUploading = false
     var downloads: [BlobReference: Download] = [:]
     /// The files that are being attached and that no entity refers to yet.
     var attaching: Set<String> = []

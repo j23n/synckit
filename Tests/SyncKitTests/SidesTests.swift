@@ -128,6 +128,39 @@ import Testing
         #expect(try await mini.value("person:ada", "mac") == "x")
     }
 
+    /// The iPhone removes the iPad and the Mac while the Mac removes the
+    /// iPhone and the Mini adds a device. All others go on with the Mini's
+    /// version, and the person says that everyone stays. The iPad never gets
+    /// the key of the iPhone's side, but its own edits go out all the same.
+    /// Which side the Mac and the iPhone follow depends on random IDs.
+    @Test(arguments: 1...6) func whoeverASideRemovedGoesOnWithoutItsKey(attempt: Int) async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone", "iPad", "Mini")
+        let mac = devices[0], phone = devices[1], pad = devices[2], mini = devices[3]
+        let first = try await added(vault) { try await mac.engine.remove(await phone.id) }
+        vault.store.hide { first.contains($0) }
+        let second = try await added(vault) {
+            try await phone.engine.remove(await pad.id)
+            try await phone.engine.remove(await mac.id)
+            try await phone.set("person:ada", "phone", "x")
+            try await phone.sync()
+        }
+        vault.store.hide { first.contains($0) || second.contains($0) }
+        try await vault.pair(try vault.device("New"), via: mini)
+        vault.store.hide()
+        try await pad.set("person:ada", "pad", "x")
+        var report = SyncReport()
+        for _ in 0..<8 {
+            for device in [mac, phone, mini, pad] {
+                report = try await device.sync()
+                for id in report.heldFor { try await device.engine.trust(id) }
+            }
+            vault.clock.advance(days: 1.1)
+        }
+        #expect(report.waitingFor.isEmpty && report.heldFor.isEmpty)
+        #expect(report.isKeyringDisputed)
+        #expect(try await mini.value("person:ada", "pad") == "x")
+    }
+
     /// The code was changed on the Mac and the iPad at once. Each removed
     /// another device, which the other side's person lets stay.
     @Test(arguments: [false, true]) func twoCodesWriteVersionsForever(adds: Bool) async throws {

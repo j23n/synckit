@@ -170,7 +170,12 @@ extension SyncEngine {
         let last = choice.version
         // Whatever this device signs is void for the others, so to make its
         // changes again would never end. The recovery code settles it.
-        let isVoided = choice.voided.contains(device), isDisputed = choice.isDisputed || isVoided
+        let isVoided = choice.voided.contains(device)
+        // Devices that removed each other are listed here, and one of them
+        // removed this one too. Nobody passes the key of that side on to it,
+        // so what's written there can't be read before the code settles it.
+        let isShutOut = choice.openKeys.contains { readable.sealer.keys[$0] == nil && keyring?.withheld[$0]?.contains(device) == true }
+        let isDisputed = choice.isDisputed || isVoided || isShutOut
         report.isKeyringDisputed = isDisputed
         (rivals, contested, formerIDs) = (choice.rivals, choice.contested, choice.formerIDs)
         if state.isDisputed != isDisputed { try main.change { $0.isDisputed = isDisputed } }

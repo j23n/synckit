@@ -40,7 +40,8 @@ import Testing
     /// removes the Mac. All go on with the iPhone's version, which lists the
     /// Mac but not the Studio, and the person says that the Mac stays.
     /// Whatever the Mac signs is void all the same.
-    @Test func aDeviceWhoseVersionsAreVoidWritesNoMore() async throws {
+    /// So is the new ID that it takes when its database goes back.
+    @Test(arguments: [false, true]) func aDeviceWhoseVersionsAreVoidWritesNoMore(goesBack: Bool) async throws {
         for _ in 0..<30 {
             let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone", "iPad"), mac = devices[0], phone = devices[1], pad = devices[2]
             let studio = try vault.device("Studio"), mini = try vault.device("Mini")
@@ -49,8 +50,13 @@ import Testing
             try await vault.pair(mini, via: phone)
             vault.store.hide()
             guard let added = await phone.engine.keyring?.id.hex, vault.store.names("keys").first(where: { $0.contains("/4/") })?.hasSuffix(added) == true else { continue }
-            var counts: [Int] = [], isDisputed = false
-            for _ in 0..<12 {
+            var counts: [Int] = [], isDisputed = false, backup: URL?
+            for round in 0..<12 {
+                if goesBack, round == 2 {
+                    backup = try await mac.backup()
+                    try await mac.set("person:ada", "x", "1")
+                }
+                if round == 4, let backup { try await mac.restore(backup) }
                 for device in [mac, phone, pad, mini, studio] {
                     let report = try await device.sync()
                     for id in report.heldFor { try await device.engine.trust(id) }
@@ -59,7 +65,7 @@ import Testing
                 counts.append(vault.store.names("keys").count)
                 vault.clock.advance(days: 1.5)
             }
-            #expect(counts[5] == counts[11], "\(counts)")
+            #expect(counts[6] == counts[11], "\(counts)")
             #expect(isDisputed)
             var versions: Set<Data?> = []
             for device in [mac, phone, pad, mini] { versions.insert(await device.engine.keyring?.id) }
@@ -76,6 +82,30 @@ import Testing
             return
         }
         Issue.record("the iPhone's version never won")
+    }
+
+    /// A stolen device removes everyone next to a version that wins, and
+    /// makes it look as if a removed device had the vault key in use. A new one
+    /// that nobody takes wouldn't help, so the others send no edits.
+    @Test func aVoidDeviceLeavesTheKeyAlone() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPad", "iPhone"), honest = Array(devices[0..<2]), phone = devices[2]
+        let thief = try await Thief(phone, vault), helper = try PrivateKeys.generate(enclave: false)
+        let adding = try thief.ring.child(signer: thief.id, keys: thief.keys, now: Date()) { payload, _ in
+            payload.devices.append(.init(id: helper.id, keys: helper.publicKeys, addedAt: Date()))
+        }
+        let removing = try adding.child(signer: thief.id, keys: thief.keys, now: Date(), newKey: SymmetricKey(size: .bits256)) { payload, _ in SyncEngine.remove(helper.id, 0, &payload) }
+        let all = try thief.ring.child(signer: thief.id, keys: thief.keys, now: Date(), newKey: SymmetricKey(size: .bits256)) { payload, _ in thief.removeOthers(&payload) }
+        let harmless = try thief.sibling(of: min(adding.id.hex, all.id.hex) == adding.id.hex ? adding.id : all.id, after: thief.ring, newKey: false) { _ in }
+        for version in [adding, removing, all, harmless] { try await thief.store.create(version.name, version.object) }
+        var counts: [Int] = []
+        for _ in 0..<20 {
+            for device in honest {
+                let report = try await device.sync()
+                for id in report.heldFor { try await device.engine.trust(id) }
+            }
+            counts.append(vault.store.names("keys").count)
+        }
+        #expect(counts[8] == counts[19], "\(counts)")
     }
 
     /// The Mac and the iPhone remove each other. On the iPad, the person says
@@ -148,7 +178,7 @@ import Testing
             counts.append(vault.store.names("keys").count)
             vault.clock.advance(days: 0.1)
         }
-        #expect(counts[5] == counts[11], "\(counts)")
+        #expect(counts[6] == counts[11], "\(counts)")
     }
 
     /// The iPhone removed the Mac, went back to a backup, and wrote more

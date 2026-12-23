@@ -92,8 +92,9 @@ extension SyncEngine {
         }
         guard var replacing = state.replacing, let stored = try secrets.read(Self.keyName(replacing.id)) else { return }
         if session.ring.isCurrent(device) {
-            // The snapshot would give away what this device holds back.
-            guard !state.isHolding else {
+            // The snapshot would give away what this device holds back. And the
+            // others wouldn't take a new ID that a void version adds.
+            guard !state.isHolding, !isVoided else {
                 report.isWaiting = true
                 return
             }

@@ -150,6 +150,8 @@ struct SyncState: Codable, Sendable, Equatable {
     struct SeenRecord: Codable, Sendable, Equatable {
         var number: Int
         var body: SeenBody
+        /// By this device's clock.
+        var foundAt: Date
     }
 
     struct Replacing: Codable, Sendable, Equatable {

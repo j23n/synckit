@@ -95,9 +95,9 @@ extension SyncEngine {
         // it answers at once, and the others after a day.
         for (reader, record) in state.seen where session.ring.isCurrent(reader) {
             for (writer, number) in record.body.missing ?? [:] where (session.ring.isCurrent(writer) || number <= session.lastLogs[writer] ?? 0) && state.applied[writer] ?? 0 >= number {
-                let mayWait = writer != device && now.timeIntervalSince(record.body.at) < Self.patience
+                let mayWait = writer != device && now.timeIntervalSince(record.foundAt) < Self.patience
                 // One that was there before didn't help.
-                if !mayWait, !state.snapshots.contains(where: { $0.covers[writer] ?? 0 >= number && $0.at > record.body.at }) { return true }
+                if !mayWait, !state.snapshots.contains(where: { $0.covers[writer] ?? 0 >= number && $0.at > record.foundAt }) { return true }
             }
         }
         let listed = Dictionary(grouping: logs, by: \.device).mapValues { Set($0.map(\.number)) }

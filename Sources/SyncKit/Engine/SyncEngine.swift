@@ -342,7 +342,14 @@ public actor SyncEngine {
         try await readSnapshotIndexes(&report)
         try await startOverIfNeeded(&report)
         guard !report.isWaiting else { return report }
-        if state.rebuild != nil { try await rebuild(&report) }
+        if state.rebuild != nil {
+            try await rebuild(&report)
+            // Until that is done, nothing goes into what it replaces.
+            guard state.rebuild == nil else {
+                report.isWaiting = true
+                return report
+            }
+        }
         guard let session else { throw SyncError.notSetUp }
         guard session.ring.isCurrent(device) else {
             report.isWaiting = true

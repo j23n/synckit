@@ -272,7 +272,7 @@ extension SyncEngine {
         for (writer, markers) in listed where writer != device && session.ring.isCurrent(writer) {
             for number in markers.map(\.number).sorted(by: >) where result[writer] == nil && number > known[writer] ?? 0 {
                 let name = "seen/\(writer)/\(number)"
-                do { result[writer] = .init(number: number, body: try await open(SeenBody.self, name, by: writer, session)) } catch {
+                do { result[writer] = .init(number: number, body: try await open(SeenBody.self, name, by: writer, session), foundAt: now) } catch {
                     guard note(error, name, &report) else { throw error }
                 }
             }

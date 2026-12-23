@@ -20,6 +20,28 @@ final class ViewStore: ObjectStore, @unchecked Sendable {
     func delete(_ name: String) async throws { try await base.delete(name) }
 }
 
+/// Shows the logs only from the second time on that someone lists them, as a
+/// store that lags may.
+private final class LateStore: ObjectStore, @unchecked Sendable {
+    let base: MemoryStore
+    private let lock = NSLock()
+    private var hidden: Int? = nil
+    init(_ base: MemoryStore) { self.base = base }
+    /// How many more listings of logs lack them; `nil` for none.
+    func hideLogs(for listings: Int?) { lock.withLock { hidden = listings } }
+    func list(_ prefix: String) async throws -> [String] {
+        let isHidden = lock.withLock {
+            guard prefix.hasPrefix("log/"), let left = hidden else { return false }
+            hidden = left > 1 ? left - 1 : nil
+            return true
+        }
+        return isHidden ? [] : try await base.list(prefix)
+    }
+    func get(_ name: String) async throws -> Data { try await base.get(name) }
+    func create(_ name: String, _ data: Data) async throws { try await base.create(name, data) }
+    func delete(_ name: String) async throws { try await base.delete(name) }
+}
+
 @Suite struct StoreLossTests {
     let cloud = MemoryCloud()
     private func cloudDevice(_ name: String, _ clock: TestClock) throws -> (TestDevice, CloudKitObjectStore) {
@@ -341,5 +363,52 @@ final class ViewStore: ObjectStore, @unchecked Sendable {
         let (new, _) = try cloudDevice("New", clock)
         #expect(try await new.engine.vaultExists())
         await #expect(throws: Never.self) { try await new.engine.recover(with: code, keepingEdits: false) }
+    }
+
+    /// A new device may edit as soon as it has read enough, though it still
+    /// means to read everything again. It deletes a photo then, and the store
+    /// loses the log that has the photo.
+    @Test(arguments: [false, true]) func aDeletionRightAfterJoiningCounts(isLost: Bool) async throws {
+        let vault = TestVault(), mac = try await vault.first(), store = LateStore(vault.store), new = try TestDevice("New", store, vault.clock)
+        try await mac.set("person:ada", "a", "1")
+        try await mac.sync()
+        try await new.set("person:bob", "name", "Bob")
+        store.hideLogs(for: .max)
+        try await vault.pair(new, via: mac, keepingEdits: true)
+        #expect(await new.engine.phase == .catchingUp)
+        let photo = EntityID.random(kind: "photo")!, old = Set(vault.store.names("log"))
+        try await mac.set(photo.description, "place", "Rome")
+        try await mac.sync()
+        store.hideLogs(for: 1)
+        try await new.sync()
+        for _ in 0..<3 where await new.engine.phase != .on { try await new.sync() }
+        try await new.engine.delete(photo)
+        if isLost { for name in vault.store.names("log") where !old.contains(name) { vault.store.all[name] = nil } }
+        for _ in 0..<10 { try await vault.settle([new, mac], rounds: 1); vault.clock.advance(days: 1.5) }
+        for device in [mac, new] { #expect(try await device.value(photo.description, "place") == nil, "\(device.name)") }
+        try await expectSame([mac, new])
+    }
+
+    /// The iPhone's clock is ahead, and it misses a log.
+    @Test func aFastClockCausesNoSnapshotWithEverySync() async throws {
+        let vault = TestVault(), mac = try await vault.first(), fast = TestClock()
+        fast.advance(days: 2)
+        let phone = try TestDevice("iPhone", vault.store, fast)
+        func day(_ days: Double) { vault.clock.advance(days: days); fast.advance(days: days) }
+        try await vault.pair(phone, via: mac)
+        try await vault.settle([mac, phone])
+        try await mac.set("person:ada", "a", "1")
+        try await mac.sync()
+        for name in vault.store.names("log") where name.contains(await mac.id) { vault.store.all[name]?[200] ^= 1 }
+        try await phone.sync()
+        day(1.1)
+        try await phone.sync()
+        var snapshots: Set<String> = []
+        for _ in 0..<10 {
+            try await mac.sync()
+            snapshots.formUnion(vault.store.names("snap").filter { $0.hasSuffix("index") })
+            day(0.1)
+        }
+        #expect(snapshots.count < 5, "\(snapshots.count) snapshots")
     }
 }

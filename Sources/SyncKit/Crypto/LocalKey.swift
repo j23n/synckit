@@ -31,7 +31,7 @@ struct LocalKey: Sendable {
     var database: Data { derive("database").withUnsafeBytes { Data($0) } }
 
     /// The key to one blob's file.
-    func blob(_ fileName: String) -> SymmetricKey { derive("blob/\(fileName)") }
+    func blob(_ keyName: String) -> SymmetricKey { derive("blob/\(keyName)") }
 
     private func derive(_ purpose: String) -> SymmetricKey {
         HKDF<SHA256>.deriveKey(inputKeyMaterial: secret, info: Data("j23n-sync/1/local/\(purpose)".utf8), outputByteCount: 32)

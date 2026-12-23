@@ -19,15 +19,26 @@ public struct BlobReference: Sendable, Hashable, Codable, CustomStringConvertibl
     /// The SHA-256 of the chunks' SHA-256 hashes, joined.
     public let hash: Data
 
+    /// What names the blob's objects and its file: from the whole reference,
+    /// so that one with another size or hash can't touch this one's.
+    var id: String { Data(SHA256.hash(data: Data(description.utf8)).prefix(16)).hex }
     var chunks: Int { Self.chunks(size) }
     static func chunks(_ size: Int) -> Int { max(1, (size + chunkSize - 1) / chunkSize) }
 
     /// The name of chunk `number`, from 1. Number 0 is the list of the
     /// chunks' hashes, which only a blob of more than one chunk has.
-    func objectName(_ number: Int) -> String { "blob/\(writer)/\(random)/\(number)" }
+    func objectName(_ number: Int) -> String { objectPrefix + String(number) }
+    var objectPrefix: String { "blob/\(writer)/\(id)/" }
     /// Every object of the blob.
-    var objectNames: [String] { ((chunks > 1 ? 0 : 1)...chunks).map(objectName) }
-    var fileName: String { "\(writer)-\(random)" }
+    var objectNames: [String] {
+        let prefix = objectPrefix
+        return ((chunks > 1 ? 0 : 1)...chunks).map { prefix + String($0) }
+    }
+    var fileName: String { "\(writer)-\(id)" }
+    /// What the file's key comes from. The blob's file has this name too until
+    /// all of it is written.
+    var keyName: String { Self.keyName(writer, random) }
+    static func keyName(_ writer: String, _ random: String) -> String { "\(writer)-\(random)" }
 
     init(writer: String, random: String, size: Int, chunkHashes: [Data]) {
         self.writer = writer

@@ -745,7 +745,7 @@ import Testing
         try await devices[0].sync()
         try await devices[0].engine.uploadBlobs()
         try await phone.sync()
-        let file = BlobFile(url: SyncEngine.blobFile(phone.folder, reference.fileName + ".part"), key: await phone.engine.main.key.blob(reference.fileName))
+        let file = BlobFile(url: SyncEngine.blobFile(phone.folder, reference.fileName + ".part"), key: await phone.engine.main.key.blob(reference.keyName))
         var part = Data()
         for number in 1...3 {
             let sealed = try file.seal(whole.dropFirst((number - 1) * BlobReference.chunkSize).prefix(BlobReference.chunkSize), number: number)

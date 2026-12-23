@@ -92,7 +92,7 @@ A document refers to a blob in a root field `blob.<name>`, such as `blob.origina
 - `writer` is the device ID it was added under, `random` a lowercase UUID, and `size` the content's length in bytes, in decimal.
 - The content is cut into chunks of 4 MiB − 4 bytes, the last one shorter. An empty blob has one empty chunk. `hash` is the SHA-256 of the chunks' SHA-256 hashes, joined, in hex.
 
-Chunk `k`, from 1, is the object `blob/<writer>/<random>/<k>`. A blob of more than one chunk also has `/0`, the chunks' hashes joined, which goes up first, so a reader can check each chunk as it arrives.
+Chunk `k`, from 1, is the object `blob/<writer>/<id>/<k>`. `id` is the first 16 bytes of the SHA-256 of the reference's text, in hex. So a made-up reference with the `random` of someone's blob, but another size or hash, names other objects, and whatever becomes of it leaves theirs alone. A blob of more than one chunk also has `/0`, the chunks' hashes joined, which goes up first, so a reader can check each chunk as it arrives.
 
 - Blob objects are sealed like all others but not signed. The reference is in a signed document, and its hash vouches for the content.
 - A blob never changes. Changing a file adds a new one.
@@ -121,7 +121,7 @@ A device keeps its copy in one folder, which no other device reads. So this can 
 
 - The **local key** is 32 random bytes in the app's `SecretStore`, made before the first file. Both keys below come from it with HKDF-SHA256, without a salt.
 - The **database** has everything but the content of blobs. SQLCipher encrypts it, with the raw key for info `"j23n-sync/1/local/database"`. That includes its write-ahead log.
-- **Blobs** are files in `blobs/`, named `<writer>-<random>`, with `.part` while they come down. A file is the blob's chunks one after another. Each is sealed with AES-256-GCM under the key for info `"j23n-sync/1/local/blob/<writer>-<random>"`, authenticating its number in decimal, and stored as nonce, ciphertext and tag. So each part of a video can be read on its own, and a file that was changed, cut short or swapped is noticed.
+- **Blobs** are files in `blobs/`, named `<writer>-<id>`, with `.part` while they come down. A file is the blob's chunks one after another. Each is sealed with AES-256-GCM under the key for info `"j23n-sync/1/local/blob/<writer>-<random>"`, authenticating its number in decimal, and stored as nonce, ciphertext and tag. So each part of a video can be read on its own, and a file that was changed, cut short or swapped is noticed.
 - The **CloudKit store** keeps the list of the objects' names in `cloud-listing`, sealed with AES-256-GCM under a random key of its own in the `SecretStore`, `cloud-listing-key`, and authenticated with `"j23n-sync/1/local/cloud-listing"`. Without it, all names are fetched again.
 - The app sees decrypted content in memory, or in a file that it exports itself.
 
@@ -291,7 +291,7 @@ A person who lost the recovery code can set up a new vault from a device in the 
 | `snap/<device>/<random>/<k>` | Part `k`, from 1, of every entity at one point | That device, while it's current |
 | `snap/<device>/<random>/index` | What the snapshot covers | The same |
 | `seen/<device>/<n>` | How far that device has read | That device, while it's current |
-| `blob/<writer>/<random>/<k>` | A chunk of a blob, or the hashes of its chunks | Nobody: a document's reference has its hash |
+| `blob/<writer>/<id>/<k>` | A chunk of a blob, or the hashes of its chunks | Nobody: a document's reference has its hash |
 | `pair/<place>/<commit, offer, request or reply>` | The messages that add a device | Nobody: they're protected with the pairing code |
 
 - In the store, the vault's ID follows the first part of the name: `keys/1/…` is stored as `keys/<vault ID>/1/…`. So listing `keys/` finds every vault without listing everything. Pairing messages are outside any vault.

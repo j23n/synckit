@@ -118,7 +118,7 @@ import Testing
         try await mac.engine.uploadBlobs()
         try await phone.sync()
         let part = SyncEngine.blobFile(phone.folder, reference.fileName + ".part"), chunk = BlobFile.sealedChunkSize
-        let whole = BlobFile(url: phone.folder.appendingPathComponent("whole"), key: await phone.engine.main.key.blob(reference.fileName))
+        let whole = BlobFile(url: phone.folder.appendingPathComponent("whole"), key: await phone.engine.main.key.blob(reference.keyName))
         _ = try whole.write(contentsOf: source)
         let sealed = try Data(contentsOf: whole.url)
         for damaged in [Data(count: chunk), sealed.prefix(chunk) + Data(count: chunk), sealed.prefix(chunk + 5), sealed, sealed + Data([1]), Data()] {

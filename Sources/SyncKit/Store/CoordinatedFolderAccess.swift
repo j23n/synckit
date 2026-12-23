@@ -38,7 +38,9 @@ public struct CoordinatedFolderAccess: FolderAccess {
 
     public func listFiles(in folder: URL) async throws -> [String] {
         try await run {
-            guard (try? folder.checkResourceIsReachable()) == true else {
+            do {
+                _ = try folder.checkResourceIsReachable()
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
                 // There are no files while nobody has made the folder. When
                 // the anchor can't be listed either, there's no telling.
                 guard (try? FileManager.default.contentsOfDirectory(atPath: anchor.path)) != nil else {
@@ -126,9 +128,11 @@ public struct CoordinatedFolderAccess: FolderAccess {
     public func createFile(at url: URL, with data: Data) async throws -> Bool {
         try await run {
             // Written here first, so that nobody sees half a file.
-            let temporary = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            defer { try? FileManager.default.removeItem(at: temporary) }
+            let scratch = try scratchFolder(), temporary = scratch.appendingPathComponent("object")
+            defer { try? FileManager.default.removeItem(at: scratch) }
             try data.write(to: temporary)
+            // Whoever sent it forgets it now, so it must survive a power cut.
+            try syncToDisk(temporary)
             return try Self.coordinate(for: lockPatience) { coordinator, error in
                 var result: Result<Bool, any Error>?
                 coordinator.coordinate(writingItemAt: url, options: [], error: &error) { url in
@@ -146,6 +150,18 @@ public struct CoordinatedFolderAccess: FolderAccess {
                 return result
             }
         }
+    }
+
+    /// A new folder for a file on its way into the store. It's on the
+    /// store's volume where the system offers one there, because only a move
+    /// within a volume shows the whole file at once.
+    private func scratchFolder() throws -> URL {
+        if let folder = try? FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask, appropriateFor: anchor, create: true) {
+            return folder
+        }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder
     }
 
     public func removeFile(at url: URL, in folder: URL) async throws {

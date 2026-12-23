@@ -39,6 +39,35 @@ struct AppleStoreTests {
         await #expect(throws: ObjectStoreError.self) { try await store.list("") }
     }
 
+    /// Nor must a folder that is there but can't be looked into.
+    @Test func coordinatedAccess_throwsWhenTheFolderCantBeReached() async throws {
+        let anchor = try temporaryFolder(), folder = anchor.appendingPathComponent("Sync")
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: anchor.path)
+            try? FileManager.default.removeItem(at: anchor)
+        }
+        let access = CoordinatedFolderAccess(inside: anchor)
+        #expect(try await access.createFile(at: folder.appendingPathComponent("log/a/1"), with: Data("one".utf8)))
+        #expect(try await access.listFiles(in: folder) == ["log/a/1"])
+        // The anchor can still be listed, but nothing in it can be reached.
+        try FileManager.default.setAttributes([.posixPermissions: 0o400], ofItemAtPath: anchor.path)
+        await #expect(throws: (any Error).self) { try await access.listFiles(in: folder) }
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: anchor.path)
+        #expect(try await access.listFiles(in: folder) == ["log/a/1"])
+    }
+
+    /// A file that iCloud Drive hasn't fetched counts under its own name.
+    @Test func coordinatedAccess_listsAPlaceholderAsItsFile() async throws {
+        let anchor = try temporaryFolder(), folder = anchor.appendingPathComponent("log/a")
+        defer { try? FileManager.default.removeItem(at: anchor) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data().write(to: folder.appendingPathComponent(".1.icloud"))
+        let access = CoordinatedFolderAccess(inside: anchor)
+        #expect(try await access.listFiles(in: anchor) == ["log/a/1"])
+        #expect(await access.fileExists(at: folder.appendingPathComponent("1")))
+        #expect(try await access.createFile(at: folder.appendingPathComponent("1"), with: Data("one".utf8)) == false)
+    }
+
     /// Someone else's coordinated access can go on for any time.
     @Test func coordinatedAccess_givesUpOnAFileInUse() async throws {
         let anchor = try temporaryFolder(), url = anchor.appendingPathComponent("1")
@@ -56,10 +85,12 @@ struct AppleStoreTests {
                 continuation.resume()
             }
         }
-        let access = CoordinatedFolderAccess(inside: anchor, lockPatience: 0.5)
-        await #expect(throws: (any Error).self) { try await access.createFile(at: url, with: Data("one".utf8)) }
+        let hasty = CoordinatedFolderAccess(inside: anchor, lockPatience: 0.5)
+        let error = await #expect(throws: CocoaError.self) { try await hasty.createFile(at: url, with: Data("one".utf8)) }
+        #expect(error?.code == .userCancelled)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
         isDone.signal()
-        #expect(try await access.createFile(at: url, with: Data("one".utf8)))
+        #expect(try await CoordinatedFolderAccess(inside: anchor).createFile(at: url, with: Data("one".utf8)))
     }
 
     @Test func realName_undoesPlaceholders() {

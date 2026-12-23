@@ -1,0 +1,207 @@
+import Foundation
+import Observation
+import SyncKit
+
+/// Shows a new recovery code once, then makes it count: to turn on sync, to
+/// replace the code, or to set sync up again without the old one.
+@Observable
+@MainActor
+final class NewCodeFlow {
+    enum Purpose: Equatable {
+        case turnOn
+        case change(from: RecoveryCode)
+        case startOver
+    }
+
+    let purpose: Purpose
+    let code: RecoveryCode
+    var isSaved = false
+    var error: String?
+    /// iCloud has a library already. Ask whether to join it or to set up
+    /// another one, with `use(besidesOthers: true)`.
+    var foundLibrary = false
+    private(set) var isWorking = false
+    private(set) var isDone = false
+    /// The current code turned out wrong, so the person has to type it again.
+    private(set) var isCurrentWrong = false
+
+    @ObservationIgnored private let model: SyncModel
+
+    init(_ model: SyncModel, _ purpose: Purpose, code: RecoveryCode = RecoveryCode()) { (self.model, self.purpose, self.code) = (model, purpose, code) }
+
+    var canUse: Bool { isSaved && !isWorking && !isDone }
+
+    func use(besidesOthers: Bool = false) async {
+        guard canUse, let service = model.service else { return }
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            switch purpose {
+            case .turnOn: try await turnOn(service, besidesOthers)
+            case .change(let current):
+                guard await model.confirmsOwner("Change your recovery code") else { return }
+                try await service.changeRecoveryCode(from: current, to: code)
+                try? await service.acknowledgeCodeChange()
+            case .startOver:
+                guard await model.confirmsOwner("Set up sync again") else { return }
+                try await startOver(service)
+            }
+        } catch SyncError.alreadySetUp where purpose == .turnOn {
+            foundLibrary = true
+            return
+        } catch SyncError.wrongCode {
+            isCurrentWrong = true
+            self.error = model.text.text(for: SyncError.wrongCode)
+            return
+        } catch {
+            self.error = model.text.text(for: error)
+            // The new code may count already. The same two settle it.
+            if case .change = purpose { self.error = model.text.text(for: error) + " The new code may count already. Keep both codes, and try again here." }
+            return
+        }
+        isDone = true
+        await model.changedVault(joined: false)
+    }
+
+    private func turnOn(_ service: any SyncService, _ besidesOthers: Bool) async throws {
+        do { try await service.start(savedCode: code, besidesOthers: besidesOthers) } catch {
+            // When only the first sync failed, sync is on, and goes on later.
+            guard await service.phase == .on else { throw error }
+        }
+        if besidesOthers { model.keepApart(from: nil) }
+    }
+
+    private func startOver(_ service: any SyncService) async throws {
+        let old = await service.devices().first(where: \.isThisDevice)?.id
+        do { try await service.startOver(savedCode: code) } catch {
+            // As above. In a new library, this device has a new ID.
+            guard await service.devices().first(where: \.isThisDevice)?.id != old else { throw error }
+        }
+    }
+}
+
+/// Opens the library with the recovery code: when the other devices are lost,
+/// or when they removed each other.
+@Observable
+@MainActor
+final class RecoverFlow {
+    enum Step: Equatable {
+        case code
+        /// Devices removed each other. The person picks the list that has
+        /// their devices.
+        case sides
+        case devices
+        case question(SyncJoinQuestion)
+        case working
+        case done
+    }
+
+    var typed = ""
+    var error: String?
+    /// The devices that the person still has. The others are removed.
+    var keeping: Set<String> = []
+    /// Some of what the devices wrote is missing. Ask whether to go on without
+    /// it, with `recover(acceptingLosses: true)`.
+    var isIncomplete = false
+    private(set) var step = Step.code
+    private(set) var isLooking = false
+    private(set) var sides: [KeyringSide] = []
+    private(set) var side: KeyringSide?
+
+    @ObservationIgnored private let model: SyncModel
+    @ObservationIgnored private var keepingEdits = true
+    /// Whether to name the side even if there's only one, because the list of
+    /// devices isn't complete.
+    @ObservationIgnored private var namesSide = false
+    @ObservationIgnored private var task: Task<Void, Never>?
+
+    init(_ model: SyncModel) { self.model = model }
+
+    /// For previews and pictures.
+    init(_ model: SyncModel, sides: [KeyringSide], step: Step) {
+        (self.model, self.sides, self.step, side) = (model, sides, step, sides.first)
+    }
+
+    private var code: RecoveryCode? { RecoveryCode(typed) }
+
+    var canContinue: Bool { step == .code && !isLooking && !typed.isEmpty }
+
+    /// The devices that can stay, without this one.
+    var candidates: [SyncDevice] { side.map { side in side.devices.filter { side.onEverySide.contains($0.id) && !$0.isThisDevice } } ?? [] }
+
+    /// Checks the code and looks up the devices.
+    func look() async {
+        guard canContinue, let service = model.service else { return }
+        guard let code else {
+            error = "That isn’t a whole recovery code. Check it and try again."
+            return
+        }
+        isLooking = true
+        defer { isLooking = false }
+        do {
+            sides = try await service.keyringSides(with: code)
+            guard !sides.isEmpty else { throw SyncError.wrongCode }
+            if sides.count > 1 { step = .sides } else if let only = sides.first { await pick(only) }
+        } catch SyncError.notSetUp {
+            error = "Your iCloud has no \(model.app.name) library."
+        } catch { self.error = model.text.text(for: error) }
+    }
+
+    func pick(_ side: KeyringSide) async {
+        (self.side, keeping) = (side, [])
+        if candidates.isEmpty { await askAboutContents() } else { step = .devices }
+    }
+
+    /// After the devices were chosen.
+    func askAboutContents() async {
+        guard let service = model.service else { return }
+        let question = await service.joinQuestion()
+        if question == .none { recover(keepingEdits: true) } else { step = .question(question) }
+    }
+
+    func recover(keepingEdits: Bool) {
+        self.keepingEdits = keepingEdits
+        recover()
+    }
+
+    func recover(acceptingLosses: Bool = false) {
+        guard let code, let side, let service = model.service else { return }
+        step = .working
+        task = Task { [weak self] in await self?.recover(service, code, side, acceptingLosses) }
+    }
+
+    /// Waits until `recover` is through.
+    func finished() async { await task?.value }
+
+    private func recover(_ service: any SyncService, _ code: RecoveryCode, _ side: KeyringSide, _ acceptingLosses: Bool) async {
+        do {
+            _ = try await service.recover(with: code, keeping: keeping, keepingEdits: keepingEdits, side: sides.count > 1 || namesSide ? side.id : nil, acceptingLosses: acceptingLosses)
+            step = .done
+            await model.changedVault(joined: true)
+        } catch is CancellationError { back() } catch SyncError.incomplete {
+            back()
+            isIncomplete = true
+        } catch SyncError.keyringIncomplete where !namesSide {
+            // It goes on without what's missing only if the person says so.
+            namesSide = true
+            back()
+            isIncomplete = true
+        } catch {
+            guard !Task.isCancelled else { return back() }
+            self.error = model.text.text(for: error)
+            // The sides may no longer be what was picked from.
+            if [.notOnEverySide(""), .keyringStalemate, .wrongCode].contains(where: { Self.isSame($0, error) }) { reset() } else { back() }
+        }
+    }
+
+    private static func isSame(_ expected: SyncError, _ error: any Error) -> Bool {
+        if case .notOnEverySide = expected, case .notOnEverySide? = error as? SyncError { return true }
+        return expected == error as? SyncError
+    }
+
+    private func back() { step = candidates.isEmpty ? .code : .devices }
+    private func reset() { (step, sides, side, keeping, namesSide) = (.code, [], nil, [], false) }
+
+    /// Stops a recovery that is running. The library is then as before.
+    func cancel() { if step == .working { task?.cancel() } }
+}

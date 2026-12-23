@@ -15,6 +15,8 @@ let package = Package(
     platforms: [.iOS("26.0"), .macOS("26.0")],
     products: [
         .library(name: "SyncKit", targets: ["SyncKit"]),
+        // The screens that every app shows for sync.
+        .library(name: "SyncKitUI", targets: ["SyncKitUI"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-crypto.git", from: "5.4.0"),
@@ -33,6 +35,7 @@ let package = Package(
             ],
             linkerSettings: automergeLinker
         ),
+        .target(name: "SyncKitUI", dependencies: ["SyncKit"]),
         // zlib, which compresses what SyncKit seals: the system's on Apple
         // platforms, Ubuntu's zlib1g-dev on Linux.
         .systemLibrary(name: "CZlib", providers: [.apt(["zlib1g-dev"])]),
@@ -41,5 +44,6 @@ let package = Package(
         // Linux.
         .systemLibrary(name: "CSQLCipher", providers: [.apt(["libsqlcipher-dev"])]),
         .testTarget(name: "SyncKitTests", dependencies: ["SyncKit"]),
+        .testTarget(name: "SyncKitUITests", dependencies: ["SyncKitUI", "SyncKit", .product(name: "Automerge", package: "automerge-swift")]),
     ]
 )

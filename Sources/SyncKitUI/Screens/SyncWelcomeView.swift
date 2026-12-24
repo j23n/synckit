@@ -70,8 +70,14 @@ extension View {
     /// A Mac window asks for the smallest size of what's in it. Without a
     /// width, the text would wrap at each word then, and make the card taller
     /// than the window.
-    fileprivate func libraryCard() -> some View {
-        padding(16)
+    fileprivate func libraryCard() -> some View { modifier(LibraryCard()) }
+}
+
+private struct LibraryCard: ViewModifier {
+    @Environment(\.syncCardColor) private var color
+
+    func body(content: Content) -> some View {
+        content.padding(16)
             .frame(minWidth: 280)
             .background(Color.card, in: .rect(cornerRadius: 16))
             .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.separator) }

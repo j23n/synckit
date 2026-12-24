@@ -13,6 +13,7 @@ public struct SyncView<Questions: View, Options: View>: View {
     private let options: Options
     @State private var sheet: SyncSheet?
     @State private var asked: SyncCard.Action?
+    @Environment(\.syncCardColor) private var cardColor
 
     /// - Parameters:
     ///   - questions: the app's own sections above the devices, such as edits
@@ -31,22 +32,7 @@ public struct SyncView<Questions: View, Options: View>: View {
     private var device: String { model.text.device }
 
     public var body: some View {
-        Form {
-            ForEach(model.cards) { card in CardSection(card: card, perform: perform) }
-            ForEach(model.appCards) { card in CardSection(card: card, perform: perform) }
-            if !model.status.hasStore {
-                questions
-                noStore
-            } else {
-                switch model.status.phase {
-                case .off: off
-                case .removed:
-                    questions
-                    recovery
-                case .on, .catchingUp: on
-                }
-            }
-        }
+        Form { Group { sections }.listRowBackground(cardColor) }
         .formStyle(.grouped)
         .navigationTitle("Sync")
         .refreshable { await model.sync() }
@@ -56,6 +42,23 @@ public struct SyncView<Questions: View, Options: View>: View {
         .confirmationDialog(asked?.confirmation?.title ?? "", isPresented: Binding { asked != nil } set: { if !$0 { asked = nil } }, titleVisibility: .visible, presenting: asked) { action in
             Button(action.confirmation?.button ?? action.title, role: .destructive) { run(action) }
         } message: { action in Text(action.confirmation?.text ?? "") }
+    }
+
+    @ViewBuilder private var sections: some View {
+        ForEach(model.cards) { card in CardSection(card: card, perform: perform) }
+        ForEach(model.appCards) { card in CardSection(card: card, perform: perform) }
+        if !model.status.hasStore {
+            questions
+            noStore
+        } else {
+            switch model.status.phase {
+            case .off: off
+            case .removed:
+                questions
+                recovery
+            case .on, .catchingUp: on
+            }
+        }
     }
 
     private func perform(_ action: SyncCard.Action) {

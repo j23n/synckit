@@ -13,6 +13,11 @@ extension EnvironmentValues {
     /// that hides amounts. The person couldn't read their recovery code then.
     @Entry public var marksSyncDetailsPrivate = true
 
+    /// The color of the cards on a page of the app's: those of ``SyncView``,
+    /// ``SyncOfferView`` and ``SyncProgressView``. `nil` for the system's, which
+    /// may hardly stand out from a page with a color of its own.
+    @Entry public var syncCardColor: Color?
+
     /// Whether they're hidden now, for a title that the system draws.
     var hidesPersonal: Bool { marksSyncDetailsPrivate && redactionReasons.contains(.privacy) }
 }

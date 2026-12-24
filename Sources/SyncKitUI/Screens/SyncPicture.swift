@@ -5,7 +5,7 @@ import SyncKit
 /// Every shared screen with made-up content, for previews and pictures. Only
 /// in Debug builds.
 public enum SyncPicture: String, CaseIterable, Sendable {
-    case welcome, welcomeFound = "welcome-found", offer
+    case welcome, welcomeFound = "welcome-found", welcomeTint = "welcome-tint", offer
     case off, offFound = "off-found", noCloud = "no-cloud", on, onColor = "on-color", uploading, questions, returned, full, removed
     case turnOn = "turn-on", recoveryCode = "recovery-code"
     case addDevice = "add-device", addNumber = "add-number", added
@@ -49,7 +49,7 @@ private struct PictureView: View {
         status.contents = SyncContents("212 songs and 9 playlists", bytes: 3_800_000_000)
         status.vaultExists = false
         switch picture {
-        case .welcome: status.contents = nil
+        case .welcome, .welcomeTint: status.contents = nil
         case .welcomeFound: (status.contents, status.vaultExists) = (nil, true)
         case .offFound: (status.contents, status.vaultExists) = (nil, true)
         case .noCloud: status.trouble = .signedOut
@@ -87,6 +87,8 @@ private struct PictureView: View {
         let model = SyncModel(app: app, showing: status, device: SyncText.deviceNoun, now: now)
         switch picture {
         case .welcome, .welcomeFound: SyncWelcomeView(model: model, icon: icon) {}
+        case .welcomeTint:
+            SyncWelcomeView(model: model, icon: icon) {}.background(Color.page).environment(\.syncTextOnTint, .black).tint(Color(red: 0.45, green: 0.85, blue: 0.8)).environment(\.colorScheme, .dark)
         case .offer: ScrollView { SyncOfferView(model: model).padding(16) }.background(Color.page)
         case .off, .offFound, .noCloud, .on, .uploading, .questions, .returned, .full, .removed: NavigationStack { SyncView(model: model) }
         case .onColor:

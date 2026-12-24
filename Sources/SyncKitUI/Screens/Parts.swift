@@ -18,6 +18,11 @@ extension EnvironmentValues {
     /// may hardly stand out from a page with a color of its own.
     @Entry public var syncCardColor: Color?
 
+    /// The color of the text on the prominent buttons, which have the app's
+    /// tint. `nil` for the system's, which is white. A light tint needs a dark
+    /// one.
+    @Entry public var syncTextOnTint: Color?
+
     /// Whether they're hidden now, for a title that the system draws.
     var hidesPersonal: Bool { marksSyncDetailsPrivate && redactionReasons.contains(.privacy) }
 }
@@ -32,6 +37,22 @@ private struct Personal: ViewModifier {
 extension View {
     /// A code, or a name that the person chose.
     func personal(_ isPersonal: Bool = true) -> some View { modifier(Personal(isPersonal: isPersonal)) }
+}
+
+private struct OnTint: ViewModifier {
+    let isProminent: Bool
+    @Environment(\.syncTextOnTint) private var color
+    @Environment(\.isEnabled) private var isEnabled
+
+    @ViewBuilder func body(content: Content) -> some View {
+        // Without the tint, a button that's off has the system's color.
+        if isProminent, isEnabled, let color { content.foregroundStyle(color) } else { content }
+    }
+}
+
+extension View {
+    /// The label of a prominent button.
+    func onTint(_ isProminent: Bool = true) -> some View { modifier(OnTint(isProminent: isProminent)) }
 }
 
 /// One step of a sheet: a title, what goes with it, and its buttons below.
@@ -116,6 +137,7 @@ struct WideButton: View {
                 if isWorking { ProgressView().controlSize(.small) }
             }
             .frame(maxWidth: .infinity)
+            .onTint(isProminent)
         }
         .controlSize(.large)
         .disabled(isWorking)

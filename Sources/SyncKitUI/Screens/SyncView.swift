@@ -80,13 +80,13 @@ public struct SyncView<Questions: View, Options: View>: View {
             Section {
                 Hero(symbol: "icloud.slash", title: "iCloud isn’t available",
                      text: "Sign in to iCloud on this \(device) to sync. Until then your \(app.content) \(app.isPlural ? "stay" : "stays") here, and everything else works.") {
-                    Button("Open Settings") { SystemSettings.openCloud() }.buttonStyle(.borderedProminent)
+                    Button { SystemSettings.openCloud() } label: { Text("Open Settings").onTint() }.buttonStyle(.borderedProminent)
                 }
             }
         } else {
             Section {
                 Hero(symbol: "icloud", title: "Sync is off", text: offText) {
-                    Button("Turn On Sync") { sheet = .turnOn }.buttonStyle(.borderedProminent)
+                    Button { sheet = .turnOn } label: { Text("Turn On Sync").onTint() }.buttonStyle(.borderedProminent)
                 }
             }
             Section("Already syncing?") {
@@ -246,7 +246,7 @@ struct CardSection: View {
 
     @ViewBuilder private var buttons: some View {
         ForEach(Array(card.actions.enumerated()), id: \.offset) { index, action in
-            let button = Button { perform(action) } label: { Text(action.title).lineLimit(1).fixedSize().frame(maxWidth: .infinity) }
+            let button = Button { perform(action) } label: { Text(action.title).lineLimit(1).fixedSize().frame(maxWidth: .infinity).onTint(index == 0) }
             if index == 0 { button.buttonStyle(.borderedProminent) } else { button.buttonStyle(.bordered) }
         }
     }

@@ -121,7 +121,7 @@ public struct SyncOfferView: View {
                 .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 10) {
-                Button { sheet = .turnOn } label: { Text("Turn On Sync").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent)
+                Button { sheet = .turnOn } label: { Text("Turn On Sync").frame(maxWidth: .infinity).onTint() }.buttonStyle(.borderedProminent)
                 Button { withAnimation { model.hideOffer() } } label: { Text("Not Now").frame(maxWidth: .infinity) }.buttonStyle(.bordered)
             }
             .fontWeight(.semibold)

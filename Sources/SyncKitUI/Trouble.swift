@@ -322,7 +322,7 @@ public struct SyncHeadline: Sendable, Equatable {
         } else if case .other(let reason)? = status.trouble {
             (kind, title, detail) = (.waits, "The last sync didn’t work", reason)
         } else if status.phase == .catchingUp {
-            (kind, title, detail) = (.busy, "Getting your library", "You can’t change anything here until it has arrived.")
+            (kind, title, detail) = (.busy, "Getting your library", arrivalNote)
         } else if left > 0 {
             let reason: String? = if case .waits(let reason)? = status.transferTrouble { reason } else if case .other(let reason)? = status.transferTrouble { reason } else { nil }
             (kind, title, detail) = (status.transferTrouble == nil ? .busy : .waits, "\(SyncText.files(left)) left to upload", reason ?? "You can go on using the app.")

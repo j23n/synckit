@@ -22,7 +22,8 @@ public final class SyncModel {
 
     /// Where the library is while sync is off, when it isn't only on this
     /// device, such as `Your library is in iCloud Drive.` A whole sentence. The
-    /// screens say it instead of `Your music is only on this iPhone.`
+    /// screens say it instead of `Your music is only on this iPhone.` It can also
+    /// say why sync that was on before has to be turned on again.
     public var libraryPlace: String?
 
     /// How many things need the person, for a dot on the way to ``SyncView``.

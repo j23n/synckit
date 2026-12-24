@@ -21,9 +21,14 @@ public struct SyncAppInfo: Sendable, Equatable {
     /// is lost when SyncKit's folder can't be opened, and
     /// ``SyncOpeningFailureView`` says so.
     public var keepsOwnLibrary: Bool
+    /// Whether the person can go on changing things while a device that just
+    /// joined is getting the library. The app keeps those edits then, and hands
+    /// them over once ``SyncModel/isGettingLibrary`` is over: SyncKit takes none
+    /// before.
+    public var takesEditsEarly: Bool
 
     public init(name: String, tagline: String, content: String, isPlural: Bool, wayToSync: String = "open Settings, then Sync", isInBackups: Bool = false,
-                keepsOwnLibrary: Bool = false) {
+                keepsOwnLibrary: Bool = false, takesEditsEarly: Bool = false) {
         self.name = name
         self.tagline = tagline
         self.content = content

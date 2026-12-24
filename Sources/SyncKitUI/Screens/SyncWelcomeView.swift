@@ -79,7 +79,7 @@ private struct LibraryCard: ViewModifier {
     func body(content: Content) -> some View {
         content.padding(16)
             .frame(minWidth: 280)
-            .background(Color.card, in: .rect(cornerRadius: 16))
+            .background(color ?? .card, in: .rect(cornerRadius: 16))
             .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.separator) }
     }
 }
@@ -140,7 +140,7 @@ public struct SyncProgressView: View {
 
     public var body: some View {
         if model.isGettingLibrary {
-            card("You can’t change anything here until it has arrived.") { ProgressView().progressViewStyle(.linear) }
+            card(model.app.arrivalNote) { ProgressView().progressViewStyle(.linear) }
         } else if let download = model.status.transfers.download, download.done < download.total {
             card("\(download.done.formatted()) of \(download.total.formatted()) \(download.unit). You can use the app meanwhile.") { ProgressView(value: download.fraction) }
         }

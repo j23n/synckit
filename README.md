@@ -80,7 +80,7 @@ SyncKit decides what it can. The rest is in each `SyncReport` and in the errors 
 | In a report | What the app does |
 | --- | --- |
 | `changed` | Works its own tables or files out again, then calls `handled(_:)`. Nothing to show. |
-| `revived` | Says that the entity is back and which devices deleted and edited it (`revival(of:)`), with a way to delete it. `returned()` has them all until then. |
+| `revived` | Says that the entity is back and which devices deleted and edited it (`revival(of:)`), with a way to delete it. More than three share one message. `returned()` has them all until then. |
 | `tooLarge` | Names the entity, and asks the person to split what it holds and to delete it on each device. |
 | `rejected` | Once an object stays there: says that something in the store is damaged or missing. |
 | `behind` | Once a device stays there for days: names it, because its changes don't arrive. |

@@ -118,7 +118,9 @@ public final class SyncModel {
         hasStarted = true
     }
 
-    var cards: [SyncCard] { SyncCards(text: text, status: status, now: clock()).all }
+    private var allCards: SyncCards { SyncCards(text: text, status: status, now: clock()) }
+    var cards: [SyncCard] { allCards.all }
+    var returnedItems: [ReturnedItem] { allCards.returnedItems }
 
     // MARK: Running
 
@@ -285,8 +287,9 @@ public final class SyncModel {
         case .keepQuiet(let id):
             status.quietKept[id] = clock()
             defaults.set(status.quietKept, forKey: Key.quiet)
-        case .keepEntity(let id): await run { try await $0.keep(id) }
-        case .deleteEntity(let id): await run { try await $0.delete(id) }
+        case .keepEntities(let ids): await run { for id in ids { try await $0.keep(id) } }
+        case .deleteEntities(let ids): await run { for id in ids { try await $0.delete(id) } }
+        case .showReturned: return .returned
         }
         return nil
     }
@@ -384,7 +387,7 @@ public final class SyncModel {
 
 /// What opens over a screen.
 enum SyncSheet: Hashable, Identifiable, Sendable {
-    case turnOn, join, recover, addDevice, settle, recoveryCode
+    case turnOn, join, recover, addDevice, settle, recoveryCode, returned
     case device(String)
     var id: Self { self }
 }

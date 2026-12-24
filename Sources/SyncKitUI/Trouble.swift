@@ -246,15 +246,48 @@ struct SyncCards {
             && status.quietKept[device.id].map { now.timeIntervalSince($0) >= Self.quietTime } ?? true
     }
 
-    private var returned: [SyncCard] {
-        status.returned.sorted { $0.key < $1.key }.map { id, revival in
-            let title = status.titles[id].map { "“\($0)”" } ?? "Something you deleted"
-            return SyncCard(
-                id: "returned/" + id.description, title: "\(title) is back",
-                text: "It was deleted on “\(name(revival.deletedOn))”, but changed on “\(name(revival.editedOn))” meanwhile.",
-                actions: [.init("Keep It", .keepEntity(id)), .init("Delete It", .deleteEntity(id))])
+    /// More than this many that came back share a card.
+    static let mostReturned = 3
+
+    /// What came back, by name.
+    var returnedItems: [ReturnedItem] {
+        status.returned.map { id, revival in
+            ReturnedItem(id: id, title: status.titles[id].map { "“\($0)”" },
+                         text: "It was deleted on “\(name(revival.deletedOn))”, but changed on “\(name(revival.editedOn))” meanwhile.")
+        }
+        .sorted { one, other in
+            switch (one.title, other.title) {
+            case (let title?, let next?) where title != next: title.localizedStandardCompare(next) == .orderedAscending
+            case (_?, nil): true
+            case (nil, _?): false
+            default: one.id < other.id
+            }
         }
     }
+
+    private var returned: [SyncCard] {
+        let items = returnedItems
+        guard items.count > Self.mostReturned else {
+            return items.map { item in
+                SyncCard(id: "returned/" + item.id.description, title: "\(item.title ?? "Something you deleted") is back", text: item.text,
+                         actions: [.init("Keep It", .keepEntities([item.id])), .init("Delete It", .deleteEntities([item.id]))])
+            }
+        }
+        let names = items.prefix(2).compactMap(\.title)
+        let who = names.isEmpty ? "They" : (names + ["\((items.count - names.count).formatted()) more"]).formatted(.list(type: .and))
+        return [SyncCard(
+            id: "returned", title: "\(items.count.formatted()) things you deleted are back",
+            text: "\(who) were deleted on one device, but changed or added again on another.",
+            actions: [.init("Keep All", .keepEntities(items.map(\.id))), .init("Choose…", .showReturned)])]
+    }
+}
+
+/// Something that came back after it was deleted.
+struct ReturnedItem: Identifiable, Sendable, Equatable {
+    let id: EntityID
+    /// In quotes. `nil` when the app can't tell.
+    let title: String?
+    let text: String
 }
 
 /// The first line of ``SyncView``: whether everything is where it should be.

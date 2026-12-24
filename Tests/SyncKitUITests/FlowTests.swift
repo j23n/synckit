@@ -108,6 +108,26 @@ struct FlowTests {
         #expect(join.step == .code)
     }
 
+    @Test func theNewDeviceHearsThatItWasNotAdded() async throws {
+        let mac = try await place.first(), phone = try place.device("iPhone")
+        let offer = AddDeviceFlow(mac.model), join = JoinFlow(phone.model)
+        await offer.begin()
+        guard case .code(let code)? = offer.step else { throw Unexpected() }
+        await join.use(code.text)
+        try await until { if case .number = join.step { true } else { false } }
+        try await until { if case .number = offer.step { true } else { false } }
+        await join.confirm()
+        // "It's Different" there shows a new code.
+        await offer.begin()
+        try await until { join.step == .refused }
+        #expect(join.error == nil)
+        #expect(await phone.service.phase == .off)
+        #expect(await mac.service.devices().count == 1)
+        join.restart()
+        #expect(join.step == .code)
+        await offer.cancel()
+    }
+
     @Test func theOwnerHasToConfirmANewDevice() async throws {
         let code = RecoveryCode(), mac = try place.device("Mac", kind: "mac", confirms: false), phone = try place.device("iPhone")
         try await mac.service.start(savedCode: code, besidesOthers: false)

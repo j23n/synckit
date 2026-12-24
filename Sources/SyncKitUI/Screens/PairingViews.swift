@@ -63,6 +63,10 @@ struct JoinView: View {
             StepPage(title: "This \(device) wasn’t added", text: "Different numbers can mean that someone else used the code. They got nothing. Try again with a new code from the other device.") {} buttons: {
                 WideButton(title: "Try Again") { flow.restart() }
             }
+        case .refused:
+            StepPage(title: "This \(device) wasn’t added", text: "It wasn’t confirmed on the other device. If the numbers were different, someone else may have used the code. They got nothing. Try again with a new code from the other device.") {} buttons: {
+                WideButton(title: "Try Again") { flow.restart() }
+            }
         }
     }
 

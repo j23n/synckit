@@ -55,6 +55,41 @@ import Testing
         #expect(await mac.engine.devices().count == 1)
     }
 
+    /// The new device hears that the person said no on the other one, at any
+    /// step after that one answered it. A missing message isn't a no.
+    @Test(arguments: 0..<3) func aRefusedDeviceStopsWaiting(step: Int) async throws {
+        let vault = TestVault(), code = PairingCode(app: testApp.id), offered = vault.clock.now
+        let mac = try await vault.first(), phone = try vault.device("iPhone")
+        try await phone.set("person:mine", "name", "Mine")
+        try await phone.engine.requestToJoin(with: code, keepingEdits: true)
+        #expect(try await mac.engine.joinRequest(for: code, offeredAt: offered) == nil)
+        var expected = JoinProgress.waiting
+        if step > 0 { expected = try await phone.engine.continueJoining(with: code) }
+        if step > 1 {
+            try await phone.engine.confirmJoining(with: code)
+            expected = .waitingForApproval
+        }
+        try await mac.engine.cancelOffer(code)
+        #expect(vault.store.names("pair").allSatisfy { $0.hasSuffix("/refusal") })
+        vault.store.hide { $0.hasPrefix("pair/") }
+        #expect(try await phone.engine.continueJoining(with: code) == expected)
+        vault.store.hide()
+        #expect(try await phone.engine.continueJoining(with: code) == .refused)
+        #expect(vault.store.names("pair").isEmpty)
+        await #expect(throws: SyncError.notSetUp) { try await phone.engine.continueJoining(with: code) }
+        #expect(await phone.engine.phase == .off)
+        #expect(try await phone.value("person:mine", "name") == "Mine")
+        try await vault.pair(phone, via: mac, keepingEdits: true)
+    }
+
+    /// Nobody waits for an answer to a code that nobody used.
+    @Test func anUnusedCodeLeavesNothing() async throws {
+        let vault = TestVault(), code = PairingCode(app: testApp.id), mac = try await vault.first()
+        #expect(try await mac.engine.joinRequest(for: code, offeredAt: vault.clock.now) == nil)
+        try await mac.engine.cancelOffer(code)
+        #expect(vault.store.names("pair").isEmpty)
+    }
+
     /// The new device doesn't let anything be edited until it has read what
     /// the other one had, so it never edits something it doesn't know is gone.
     @Test func aNewDeviceCatchesUpBeforeItEdits() async throws {

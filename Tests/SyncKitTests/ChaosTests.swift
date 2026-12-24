@@ -168,14 +168,18 @@ import Testing
         }
         for member in members { member.store.stopLagging() }
         do { _ = try await mac.sync() } catch SyncError.removed { return }
+        // The last round in which the Mac was still starting over. It waits a
+        // week for what the store lacks, and adds nobody meanwhile.
+        var busy = 0
         for round in 0..<9 {
+            if await mac.device.engine.state.replacing != nil { busy = round }
             for member in members {
                 var isIn = true
                 do { isIn = try await !member.sync().isLeftOut } catch SyncError.removed, SyncError.notSetUp { isIn = false }
                 // The device that added it was removed itself, or doesn't
                 // remember: the person adds it again.
-                if !isIn, round == 2 { try await join(member, via: mac) }
-                #expect(isIn || round < 3)
+                if !isIn, round >= 2 { try await join(member, via: mac) }
+                #expect(isIn || round < max(3, busy + 2))
                 if isIn { try await member.device.engine.uploadBlobs() }
             }
             if round == 3 {

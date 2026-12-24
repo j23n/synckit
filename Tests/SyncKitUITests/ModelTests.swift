@@ -290,6 +290,18 @@ struct CardTests {
         #expect(headline().kind == .good)
     }
 
+    @Test func aTypedCodeIsInGroups() {
+        #expect(SyncText.typedCode("ABCD", "ABCDE") == "ABCD E")
+        #expect(SyncText.typedCode("ABCD E", "ABCD EF") == "ABCD EF")
+        #expect(SyncText.typedCode("", "abcd-efgh jk") == "abcd efgh jk")
+        // Deleting and edits in the middle stay as they are.
+        #expect(SyncText.typedCode("ABCD E", "ABCD ") == "ABCD ")
+        #expect(SyncText.typedCode("ABCD EF", "ABXCD EF") == "ABXCD EF")
+        #expect(SyncText.typedCode("", "j23n-pair:a.b:ABCDE") == "j23n-pair:a.b:ABCDE")
+        let code = RecoveryCode()
+        #expect(RecoveryCode(SyncText.typedCode("", code.groups.joined())) == code)
+    }
+
     @Test func momentsReadAsInASentence() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = try #require(TimeZone(identifier: "UTC"))

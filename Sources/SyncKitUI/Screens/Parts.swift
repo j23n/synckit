@@ -186,6 +186,10 @@ struct CodeField: View {
                 .textFieldStyle(.plain).lineLimit(1...3)
                 .font(.body.monospaced())
                 .autocorrectionDisabled()
+                .onChange(of: text) { old, new in
+                    let grouped = SyncText.typedCode(old, new)
+                    if grouped != new { text = grouped }
+                }
                 #if os(iOS)
                 .textInputAutocapitalization(.characters)
                 #endif

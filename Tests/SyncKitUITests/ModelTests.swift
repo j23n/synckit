@@ -179,8 +179,11 @@ struct ModelTests {
         try await place.pair(pad, via: mac)
         for device in [mac, phone, pad] { await device.model.sync() }
         let macID = try #require(mac.model.status.devices.first?.id), phoneID = try #require(phone.model.status.devices.first?.id)
-        async let one = mac.model.remove(phoneID), other = phone.model.remove(macID)
-        _ = await (one, other)
+        // Neither sees yet what the other does.
+        try await phone.store.lag()
+        #expect(await mac.model.remove(phoneID))
+        #expect(await phone.model.remove(macID))
+        phone.store.catchUp()
         await pad.model.sync()
         #expect(Set(pad.cards) == ["held/" + macID, "held/" + phoneID])
         #expect(pad.model.isPaused)

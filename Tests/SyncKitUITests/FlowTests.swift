@@ -170,6 +170,9 @@ struct FlowTests {
         #expect(flow.step == .devices)
         #expect(Set(flow.candidates.map(\.name)) == ["Mac", "iPad"])
         flow.keeping = Set(flow.candidates.filter { $0.name == "Mac" }.map(\.id))
+        #expect(flow.removed.map(\.name) == ["iPad"])
+        await flow.chooseDevices()
+        #expect(flow.asksAboutRemoving && flow.step == .devices)
         await flow.askAboutContents()
         await flow.finished()
         #expect(flow.step == .done && flow.error == nil)
@@ -178,6 +181,25 @@ struct FlowTests {
         await pad.model.sync()
         #expect(pad.cards == ["removed"])
         #expect(pad.model.isPaused)
+    }
+
+    @Test func recoveringRemovesNoDeviceWithoutAsking() async throws {
+        let code = RecoveryCode(), mac = try await place.first(code: code)
+        let phone = try place.device("iPhone"), flow = RecoverFlow(phone.model)
+        flow.typed = code.text
+        await flow.look()
+        #expect(flow.keeping.isEmpty)
+        await flow.chooseDevices()
+        #expect(flow.asksAboutRemoving && flow.step == .devices)
+        #expect(await phone.service.phase == .off)
+        flow.asksAboutRemoving = false
+        flow.keeping = Set(flow.candidates.map(\.id))
+        await flow.chooseDevices()
+        await flow.finished()
+        #expect(!flow.asksAboutRemoving && flow.step == .done)
+        await mac.model.sync()
+        #expect(mac.cards.isEmpty)
+        #expect(mac.model.status.devices.count == 2)
     }
 
     @Test func recoverSaysWhenThereIsNothing() async throws {

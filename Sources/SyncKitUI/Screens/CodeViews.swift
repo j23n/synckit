@@ -200,8 +200,16 @@ struct RecoverView: View {
                         if device.id != flow.candidates.last?.id { Divider().padding(.leading, 16) }
                     }
                 }
-                .background(Color.card, in: .rect(cornerRadius: 16))
-            } buttons: { WideButton(title: "Get My Library Back") { Task { await flow.askAboutContents() } } }
+                .cardBackground()
+            } buttons: {
+                WideButton(title: "Get My Library Back") { Task { await flow.chooseDevices() } }
+                    .confirmationDialog("Remove \(flow.removed.map { "“\($0.name)”" }.formatted(.list(type: .and)))?", isPresented: $flow.asksAboutRemoving, titleVisibility: .visible) {
+                        Button(flow.removed.count == 1 ? "Remove It" : "Remove Them", role: .destructive) { Task { await flow.askAboutContents() } }
+                        Button("Go Back", role: .cancel) {}
+                    } message: {
+                        Text(flow.removed.count == 1 ? "You didn’t select it, so it gets nothing new. To sync it again, you have to add it again." : "You didn’t select them, so they get nothing new. To sync them again, you have to add each one again.")
+                    }
+            }
         case .question(let question): KeepQuestion(model: model, question: question) { flow.recover(keepingEdits: $0) }
         case .working, .done:
             StepPage(title: "Getting your library back", text: "Everything is encrypted again for your devices. That can take a few minutes. If you cancel, nothing has changed.") {} buttons: {

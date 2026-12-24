@@ -148,7 +148,7 @@ model.requestSync()        // after an edit, and when a push arrives
 | `SyncView` | A page of the settings or of a sidebar. `wayToSync` tells the person how to find it. |
 | `SyncOpeningFailureView` | When `SyncEngine.init` throws. |
 
-`badge` counts what needs the person, for a dot on the way to `SyncView`. `headline` is that page's first line, such as “Up to date”, “126 files left to upload” or why the last sync didn't work, and `transfers` has the numbers, for a sidebar. The accent color is the app's `tint`.
+`badge` counts what needs the person, for a dot on the way to `SyncView`. `headline` is that page's first line, such as “Up to date”, “126 files left to upload” or why the last sync didn't work, and `transfers` has the numbers, for a sidebar. `.syncTurnOnSheet(_:isPresented:)` opens the steps that turn on sync from a button of the app's own. The accent color is the app's `tint`.
 
 **The rules.** The app holds the library, and never asks where to keep it. Sync goes through iCloud and is off until the person turns it on. Importing copies files in, as often as the person wants, and has nothing to do with sync.
 

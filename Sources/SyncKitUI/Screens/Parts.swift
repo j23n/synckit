@@ -255,6 +255,23 @@ extension View {
     }
 }
 
+extension View {
+    /// Opens the steps that turn on sync, from a button of the app's own.
+    /// ``SyncOfferView`` and ``SyncView`` open them by themselves.
+    public func syncTurnOnSheet(_ model: SyncModel, isPresented: Binding<Bool>) -> some View {
+        modifier(TurnOnSheet(model: model, isPresented: isPresented))
+    }
+}
+
+private struct TurnOnSheet: ViewModifier {
+    let model: SyncModel
+    @Binding var isPresented: Bool
+
+    func body(content: Content) -> some View {
+        content.syncSheets(model, Binding { isPresented ? .turnOn : nil } set: { isPresented = $0 != nil })
+    }
+}
+
 private struct SheetContent: View {
     let model: SyncModel
     @State var sheet: SyncSheet

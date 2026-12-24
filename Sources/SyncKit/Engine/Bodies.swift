@@ -71,6 +71,12 @@ struct Tombstone: Codable, Sendable, Hashable {
     var at: Date
     /// The device it was deleted on.
     var device: String
+    /// Whether the person kept the entity after an edit had brought it back
+    /// from this deletion. Then no device asks about it any more.
+    var isKept: Bool?
+
+    /// Whether it's the same deletion, kept or not.
+    func isSame(as other: Tombstone) -> Bool { heads == other.heads && at == other.at && device == other.device }
 
     var isSound: Bool { heads.count.isMultiple(of: 32) && heads.count <= Self.mostHeads * 32 && Keyring.isDeviceID(device) }
 }

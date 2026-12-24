@@ -11,7 +11,7 @@ public enum SyncPicture: String, CaseIterable, Sendable {
     case addDevice = "add-device", addNumber = "add-number", added
     case join, joinKeep = "join-keep", joinNumber = "join-number", joinDifferent = "join-different"
     case recover, recoverDevices = "recover-devices", recoverSides = "recover-sides", settle
-    case returnedList = "returned-list", arrival, broken
+    case returnedList = "returned-list", redacted, arrival, broken, brokenSync = "broken-sync"
 
     /// - Parameter icon: the app's icon.
     @MainActor public func view(app: SyncAppInfo, icon: Image) -> some View { PictureView(picture: self, app: app, icon: icon) }
@@ -100,6 +100,7 @@ private struct PictureView: View {
         case .recoverDevices: recover(model, [side("one", devices)], .devices)
         case .recoverSides: recover(model, [side("one", devices), side("two", Array(devices.suffix(1)))], .sides)
         case .settle: SettleView(model: model) { _ in }
+        case .redacted: AddDeviceView(model: model, flow: AddDeviceFlow(model, step: .code(PairingCode(app: "made.up")))) { _ in }.redacted(reason: .privacy)
         case .returnedList: ReturnedView(model: model) { _ in }
         default: RecoverView(model: model) { _ in }
         }

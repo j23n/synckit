@@ -24,6 +24,7 @@ struct ReturnedView: View {
                             Text(item.title ?? "Something without a name")
                             Text(item.text).font(.subheadline).foregroundStyle(.secondary)
                         }
+                        .personal()
                         HStack(spacing: 10) {
                             Button("Keep") { perform(.keepEntities([item.id])) }
                             Button("Delete") { perform(.deleteEntities([item.id])) }

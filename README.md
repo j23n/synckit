@@ -160,6 +160,8 @@ model.requestSync()        // after an edit, and when a push arrives
 
 **Info.plist.** `NSCameraUsageDescription`, to scan a code on an iPhone or iPad: without it, the person types the code. `NSFaceIDUsageDescription`: changes to the devices and to the recovery code ask for Face ID, Touch ID or the passcode.
 
+**Privacy.** Codes and names are marked `.privacySensitive()`, so a redaction for `.privacy` hides them in a screenshot for feedback. An app that redacts for another reason turns the marks off with the environment's `marksSyncDetailsPrivate`.
+
 **CloudKit's environments.** An app that Xcode installs uses the development environment, and one from TestFlight or the App Store the production one. They never see each other's data. Before the first TestFlight build, sync once from Xcode with a file larger than 200 KB in the library, then choose Deploy Schema Changes in the CloudKit Console.
 
 **Trying it.** `tools/sample.sh open` opens a sample app on a Mac, with two made-up devices side by side. `SyncPicture` has every screen with made-up content, for previews. It's in Debug builds only.

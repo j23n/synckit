@@ -214,8 +214,8 @@ struct CardSection: View {
                 HStack(alignment: .top, spacing: 12) {
                     Image(systemName: "exclamationmark.triangle").font(.title3).foregroundStyle(.orange).accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(card.title).font(.headline)
-                        Text(card.text).font(.subheadline).foregroundStyle(.secondary)
+                        Text(card.title).font(.headline).personal()
+                        Text(card.text).font(.subheadline).foregroundStyle(.secondary).personal()
                     }
                     .fixedSize(horizontal: false, vertical: true)
                 }
@@ -247,6 +247,7 @@ struct DeviceView: View {
     let close: @MainActor (Bool) -> Void
     @State private var asks = false
     @State private var isWorking = false
+    @Environment(\.hidesPersonal) private var hidesPersonal
 
     private var device: SyncDevice? { model.status.devices.first { $0.id == id } }
 
@@ -258,7 +259,7 @@ struct DeviceView: View {
         Form {
             if let device {
                 Section {
-                    LabeledContent("Name", value: device.name)
+                    LabeledContent("Name") { Text(device.name).personal() }
                     LabeledContent("Device", value: SyncText.noun(device.kind))
                     LabeledContent("Added", value: capitalized(SyncText.moment(device.addedAt, now: model.clock())))
                     if let synced = device.lastSynced { LabeledContent("Synced", value: capitalized(SyncText.moment(synced, now: model.clock()))) }
@@ -272,7 +273,7 @@ struct DeviceView: View {
             }
         }
         .formStyle(.grouped)
-        .sheetTitle(device?.isThisDevice == true ? "This \(model.text.device)" : device?.name ?? "Device")
+        .sheetTitle(device?.isThisDevice == true ? "This \(model.text.device)" : hidesPersonal ? "Device" : device?.name ?? "Device")
         .toolbar { CloseButton(title: "Done") { close(false) } }
         .confirmationDialog("Remove “\(device?.name ?? "")”?", isPresented: $asks, titleVisibility: .visible) {
             Button("Remove", role: .destructive, action: remove)

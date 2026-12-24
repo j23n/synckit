@@ -123,6 +123,31 @@ struct ModelTests {
         #expect(try await mac.service.titles() == ["Bread 2", "Eggs 2", "From Mac", "Milk 2"])
     }
 
+    @Test func aStepThatJoinsKeepsItsSheet() async throws {
+        let phone = try place.device("iPhone")
+        await phone.model.start()
+        await phone.model.holdingPhase {
+            phone.service.shownPhase = .catchingUp
+            await phone.model.refresh()
+            #expect(!phone.model.isGettingLibrary)
+        }
+        await phone.model.refresh()
+        #expect(phone.model.isGettingLibrary)
+    }
+
+    @Test func theLoopHurriesOnceThisDeviceJoined() async throws {
+        let phone = try place.device("iPhone")
+        phone.store.fail(ObjectStoreError.unavailable("No connection"))
+        phone.model.setActive(true)
+        try await until { phone.service.failures.count == 1 && !phone.model.isSyncing }
+        phone.service.shownPhase = .catchingUp
+        await phone.model.changedVault(joined: true)
+        // One from the step itself and two from the loop, which would sleep
+        // for a minute otherwise.
+        try await until { phone.service.failures.count >= 4 }
+        phone.model.setActive(false)
+    }
+
     @Test func theAppHearsOfWhatFailed() async throws {
         let mac = try await place.first()
         #expect(mac.model.headline?.kind == .good)

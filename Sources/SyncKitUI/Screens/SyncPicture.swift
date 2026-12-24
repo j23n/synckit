@@ -6,12 +6,12 @@ import SyncKit
 /// in Debug builds.
 public enum SyncPicture: String, CaseIterable, Sendable {
     case welcome, welcomeFound = "welcome-found", offer
-    case off, noCloud = "no-cloud", on, uploading, questions, returned, full, removed
+    case off, offFound = "off-found", noCloud = "no-cloud", on, uploading, questions, returned, full, removed
     case turnOn = "turn-on", recoveryCode = "recovery-code"
     case addDevice = "add-device", addNumber = "add-number", added
     case join, joinKeep = "join-keep", joinNumber = "join-number", joinDifferent = "join-different"
     case recover, recoverDevices = "recover-devices", recoverSides = "recover-sides", settle
-    case returnedList = "returned-list", arrival, broken
+    case returnedList = "returned-list", redacted, arrival, broken, brokenSync = "broken-sync"
 
     /// - Parameter icon: the app's icon.
     @MainActor public func view(app: SyncAppInfo, icon: Image) -> some View { PictureView(picture: self, app: app, icon: icon) }
@@ -26,6 +26,12 @@ private struct PictureView: View {
     private static let code = RecoveryCode()
 
     private var kind: String { SyncText.deviceKind }
+
+    private var ownLibrary: SyncAppInfo {
+        var app = app
+        app.keepsOwnLibrary = true
+        return app
+    }
 
     private var devices: [SyncDevice] {
         let day: TimeInterval = 86400, now = Self.now
@@ -43,8 +49,9 @@ private struct PictureView: View {
         switch picture {
         case .welcome: status.contents = nil
         case .welcomeFound: (status.contents, status.vaultExists) = (nil, true)
+        case .offFound: (status.contents, status.vaultExists) = (nil, true)
         case .noCloud: status.trouble = .signedOut
-        case .offer, .off, .turnOn, .join, .joinKeep, .joinNumber, .joinDifferent, .recover, .broken: break
+        case .offer, .off, .turnOn, .join, .joinKeep, .joinNumber, .joinDifferent, .recover, .broken, .brokenSync: break
         default:
             status.phase = picture == .arrival ? .catchingUp : picture == .removed ? .removed : .on
             status.devices = picture == .removed ? [] : devices
@@ -79,9 +86,10 @@ private struct PictureView: View {
         switch picture {
         case .welcome, .welcomeFound: SyncWelcomeView(model: model, icon: icon) {}
         case .offer: ScrollView { SyncOfferView(model: model).padding(16) }.background(Color.page)
-        case .off, .noCloud, .on, .uploading, .questions, .returned, .full, .removed: NavigationStack { SyncView(model: model) }
+        case .off, .offFound, .noCloud, .on, .uploading, .questions, .returned, .full, .removed: NavigationStack { SyncView(model: model) }
         case .arrival: SyncArrivalView(model: model)
         case .broken: SyncOpeningFailureView(app: app, error: SyncError.unreadableCopy, retry: {}, startAgain: {})
+        case .brokenSync: SyncOpeningFailureView(app: ownLibrary, error: SyncError.unreadableCopy, retry: {}, startAgain: {})
         default: NavigationStack { sheet(model) }
         }
     }
@@ -100,6 +108,7 @@ private struct PictureView: View {
         case .recoverDevices: recover(model, [side("one", devices)], .devices)
         case .recoverSides: recover(model, [side("one", devices), side("two", Array(devices.suffix(1)))], .sides)
         case .settle: SettleView(model: model) { _ in }
+        case .redacted: AddDeviceView(model: model, flow: AddDeviceFlow(model, step: .code(PairingCode(app: "made.up")))) { _ in }.redacted(reason: .privacy)
         case .returnedList: ReturnedView(model: model) { _ in }
         default: RecoverView(model: model) { _ in }
         }

@@ -46,6 +46,9 @@ final class NotesService: SyncService, @unchecked Sendable {
     var reloads = 0
     var startedAgain = 0
     var failures: [SyncWork] = []
+    /// Shown instead of the engine's.
+    var shownPhase: SyncEngine.Phase?
+    var phase: SyncEngine.Phase { get async { if let shownPhase { shownPhase } else { await engine.phase } } }
 
     init(_ engine: SyncEngine, _ store: TestStore) { (self.engine, self.store) = (engine, store) }
 

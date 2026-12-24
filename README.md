@@ -146,19 +146,21 @@ model.requestSync()        // after an edit, and when a push arrives
 | `SyncProgressView` | Above the library, while a device fetches it. |
 | `SyncArrivalView` | In place of the library while `isGettingLibrary`, in an app that shows it only once all of it is there. |
 | `SyncView` | A page of the settings or of a sidebar. `wayToSync` tells the person how to find it. |
-| `SyncOpeningFailureView` | When `SyncEngine.init` throws. |
+| `SyncOpeningFailureView` | When `SyncEngine.init` throws. In an app that keeps the library in files of its own, too, set `SyncAppInfo.keepsOwnLibrary`: it then says that only sync doesn't work. |
 
-`badge` counts what needs the person, for a dot on the way to `SyncView`. `headline` is that page's first line, such as “Up to date”, “126 files left to upload” or why the last sync didn't work, and `transfers` has the numbers, for a sidebar. The accent color is the app's `tint`.
+`badge` counts what needs the person, for a dot on the way to `SyncView`. `headline` is that page's first line, such as “Up to date”, “126 files left to upload” or why the last sync didn't work, and `transfers` has the numbers, for a sidebar. `.syncTurnOnSheet(_:isPresented:)` opens the steps that turn on sync from a button of the app's own. The accent color is the app's `tint`.
 
 **The rules.** The app holds the library, and never asks where to keep it. Sync goes through iCloud and is off until the person turns it on. Importing copies files in, as often as the person wants, and has nothing to do with sync.
 
-**What an app adds.** `appCards` are its own cards at the top, each with up to two buttons. `SyncView` takes two groups of sections: `questions` above the devices, counted in `appQuestions`, and `options` below them. `transfers()` says how many files are on their way, in the app's own unit. `failed(_:_:)` tells about each sync or transfer that didn't work, for the app's log. Every method of `SyncService` can be replaced, such as `start(savedCode:besidesOthers:)` in an app that first moves an older library.
+**What an app adds.** `appCards` are its own cards at the top, each with up to two buttons. `SyncView` takes two groups of sections: `questions` above the devices, counted in `appQuestions`, and `options` below them. `libraryPlace` says where the library is when it isn't only on this device, such as in iCloud Drive. `transfers()` says how many files are on their way, in the app's own unit. `failed(_:_:)` tells about each sync or transfer that didn't work, for the app's log. Every method of `SyncService` can be replaced, such as `start(savedCode:besidesOthers:)` in an app that first moves an older library.
 
 **Joining.** `joinQuestion()` is asked each time. By default, a device that isn't in a library asks whether to add what it has or to remove it. One that was in it before keeps what it hasn't sent. An app whose library takes the place of what's there answers `.replace` and says what becomes of the old one.
 
 **Without iCloud.** A build that isn't signed for iCloud must not make a `CloudKitObjectStore`. It gives the engine a store that always throws `ObjectStoreError.unavailable`, and answers `false` for `hasStore`. A test build can use a `FolderObjectStore` instead. Then `cloud` is `nil` and `hasStore` stays `true`.
 
 **Info.plist.** `NSCameraUsageDescription`, to scan a code on an iPhone or iPad: without it, the person types the code. `NSFaceIDUsageDescription`: changes to the devices and to the recovery code ask for Face ID, Touch ID or the passcode.
+
+**Privacy.** Codes and names are marked `.privacySensitive()`, so a redaction for `.privacy` hides them in a screenshot for feedback. An app that redacts for another reason turns the marks off with the environment's `marksSyncDetailsPrivate`.
 
 **CloudKit's environments.** An app that Xcode installs uses the development environment, and one from TestFlight or the App Store the production one. They never see each other's data. Before the first TestFlight build, sync once from Xcode with a file larger than 200 KB in the library, then choose Deploy Schema Changes in the CloudKit Console.
 

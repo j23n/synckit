@@ -3,10 +3,38 @@ import CoreImage.CIFilterBuiltins
 import SwiftUI
 import SyncKit
 
+extension EnvironmentValues {
+    /// Whether the shared screens mark codes, and the names of devices and of
+    /// what's in the library, as `.privacySensitive()`. Then a redaction for
+    /// `.privacy` hides them, such as while the app takes a screenshot for
+    /// feedback.
+    ///
+    /// Turn it off where the app redacts for another reason, such as a button
+    /// that hides amounts. The person couldn't read their recovery code then.
+    @Entry public var marksSyncDetailsPrivate = true
+
+    /// Whether they're hidden now, for a title that the system draws.
+    var hidesPersonal: Bool { marksSyncDetailsPrivate && redactionReasons.contains(.privacy) }
+}
+
+private struct Personal: ViewModifier {
+    let isPersonal: Bool
+    @Environment(\.marksSyncDetailsPrivate) private var isMarked
+
+    func body(content: Content) -> some View { content.privacySensitive(isPersonal && isMarked) }
+}
+
+extension View {
+    /// A code, or a name that the person chose.
+    func personal(_ isPersonal: Bool = true) -> some View { modifier(Personal(isPersonal: isPersonal)) }
+}
+
 /// One step of a sheet: a title, what goes with it, and its buttons below.
 struct StepPage<Content: View, Buttons: View>: View {
     let title: String
     var text: String?
+    /// Whether the title and the text name something of the person's.
+    var isPersonal = false
     @ViewBuilder var content: Content
     @ViewBuilder var buttons: Buttons
 
@@ -17,6 +45,7 @@ struct StepPage<Content: View, Buttons: View>: View {
                     Text(title).font(.title.bold()).accessibilityAddTraits(.isHeader)
                     if let text { Text(text).foregroundStyle(.secondary) }
                 }
+                .personal(isPersonal)
                 .fixedSize(horizontal: false, vertical: true)
                 content
             }
@@ -113,7 +142,7 @@ struct NumberCard: View {
 
     var body: some View {
         Text(verbatim: "\(number.prefix(3)) \(number.dropFirst(3))")
-            .font(.system(size: 48, weight: .bold)).monospacedDigit().minimumScaleFactor(0.5).lineLimit(1)
+            .font(.system(size: 48, weight: .bold)).monospacedDigit().minimumScaleFactor(0.5).lineLimit(1).personal()
             .frame(maxWidth: .infinity).padding(.vertical, 26)
             .background(Color.card, in: .rect(cornerRadius: 16))
             .accessibilityElement().accessibilityLabel(number.map(String.init).joined(separator: " "))
@@ -129,7 +158,7 @@ struct CodeGroups: View {
     var body: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columns), spacing: 8) {
             ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
-                Text(verbatim: group).font(font.monospaced().weight(.semibold)).minimumScaleFactor(0.5).lineLimit(1)
+                Text(verbatim: group).font(font.monospaced().weight(.semibold)).minimumScaleFactor(0.5).lineLimit(1).personal()
                     .frame(maxWidth: .infinity, minHeight: 44)
                     .background(Color.chip, in: .rect(cornerRadius: 10))
             }
@@ -196,7 +225,7 @@ struct DeviceRow: View {
     var body: some View {
         Label {
             VStack(alignment: .leading, spacing: 2) {
-                Text(device.isThisDevice ? "This \(thisDevice)" : device.name.isEmpty ? "A device" : device.name).foregroundStyle(.primary)
+                Text(device.isThisDevice ? "This \(thisDevice)" : device.name.isEmpty ? "A device" : device.name).foregroundStyle(.primary).personal()
                 Text(detail).font(.subheadline).foregroundStyle(.secondary)
             }
         } icon: { RowSymbol(name: SyncText.symbol(device.kind)) }
@@ -223,6 +252,23 @@ extension View {
             .frame(width: 480, height: 600)
             #endif
         }
+    }
+}
+
+extension View {
+    /// Opens the steps that turn on sync, from a button of the app's own.
+    /// ``SyncOfferView`` and ``SyncView`` open them by themselves.
+    public func syncTurnOnSheet(_ model: SyncModel, isPresented: Binding<Bool>) -> some View {
+        modifier(TurnOnSheet(model: model, isPresented: isPresented))
+    }
+}
+
+private struct TurnOnSheet: ViewModifier {
+    let model: SyncModel
+    @Binding var isPresented: Bool
+
+    func body(content: Content) -> some View {
+        content.syncSheets(model, Binding { isPresented ? .turnOn : nil } set: { isPresented = $0 != nil })
     }
 }
 

@@ -100,7 +100,7 @@ struct KeepQuestion: View {
         switch question {
         case .none: EmptyView()
         case .addOrRemove(let contents):
-            StepPage(title: "Keep what’s on this \(device)?", text: "It has \(contents.text). You can add them to the library you’re joining.") {} buttons: {
+            StepPage(title: "Keep what’s on this \(device)?", text: "It has \(contents.text). You can add them to the library you’re joining.", isPersonal: true) {} buttons: {
                 WideButton(title: "Add Them") { answer(true) }
                 WideButton(title: "Remove Them from This \(device)", isProminent: false) { asks = true }
                     .confirmationDialog("Remove \(contents.text)?", isPresented: $asks, titleVisibility: .visible) {
@@ -108,7 +108,7 @@ struct KeepQuestion: View {
                     } message: { Text("They’re removed once this \(device) has joined. If they’re nowhere else, they’re lost.") }
             }
         case .replace(let contents, let note):
-            StepPage(title: "Replace what’s on this \(device)?", text: "It has \(contents.text). The library you’re joining takes its place. \(note)") {} buttons: {
+            StepPage(title: "Replace what’s on this \(device)?", text: "It has \(contents.text). The library you’re joining takes its place. \(note)", isPersonal: true) {} buttons: {
                 WideButton(title: "Replace It") { answer(false) }
             }
         }
@@ -145,7 +145,7 @@ struct AddDeviceView: View {
         case .code(let code):
             StepPage(title: "Scan this on the new device", text: "Open \(app.name) there and choose Join Another Device.") {
                 VStack(spacing: 18) {
-                    QRCode(content: code.qrContent).frame(maxWidth: 200).padding(12).background(.white, in: .rect(cornerRadius: 12))
+                    QRCode(content: code.qrContent).personal().frame(maxWidth: 200).padding(12).background(.white, in: .rect(cornerRadius: 12))
                     VStack(spacing: 8) {
                         Text("Or type this code").font(.subheadline).foregroundStyle(.secondary)
                         CodeGroups(groups: code.groups, columns: 5, font: .callout)
@@ -161,12 +161,12 @@ struct AddDeviceView: View {
         case .expired:
             StepPage(title: "The code no longer works", text: "It works once, for 10 minutes.") {} buttons: { WideButton(title: "Show a New Code") { Task { await flow.begin() } } }
         case .number(let new):
-            StepPage(title: "“\(new.name)” wants to join", text: "Check that it shows the same number. It can then read all your \(app.content).") { NumberCard(number: new.number) } buttons: {
+            StepPage(title: "“\(new.name)” wants to join", text: "Check that it shows the same number. It can then read all your \(app.content).", isPersonal: true) { NumberCard(number: new.number) } buttons: {
                 WideButton(title: "It’s the Same, Add It", isWorking: flow.isWorking) { Task { await flow.approve() } }
                 WideButton(title: "It’s Different", isProminent: false) { Task { await flow.begin() } }.disabled(flow.isWorking)
             }
         case .added(let name):
-            StepPage(title: "“\(name)” was added", text: "It’s getting your \(app.content) now. Keep \(app.name) open on both until it has everything.") {} buttons: {
+            StepPage(title: "“\(name)” was added", text: "It’s getting your \(app.content) now. Keep \(app.name) open on both until it has everything.", isPersonal: true) {} buttons: {
                 WideButton(title: "Done") { close(true) }
             }
         }

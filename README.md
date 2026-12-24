@@ -152,7 +152,7 @@ model.requestSync()        // after an edit, and when a push arrives
 
 **The rules.** The app holds the library, and never asks where to keep it. Sync goes through iCloud and is off until the person turns it on. Importing copies files in, as often as the person wants, and has nothing to do with sync.
 
-**What an app adds.** `appCards` are its own cards at the top, each with up to two buttons. `SyncView` takes two groups of sections: `questions` above the devices, counted in `appQuestions`, and `options` below them. `transfers()` says how many files are on their way, in the app's own unit. Every method of `SyncService` can be replaced, such as `start(savedCode:besidesOthers:)` in an app that first moves an older library.
+**What an app adds.** `appCards` are its own cards at the top, each with up to two buttons. `SyncView` takes two groups of sections: `questions` above the devices, counted in `appQuestions`, and `options` below them. `transfers()` says how many files are on their way, in the app's own unit. `failed(_:_:)` tells about each sync or transfer that didn't work, for the app's log. Every method of `SyncService` can be replaced, such as `start(savedCode:besidesOthers:)` in an app that first moves an older library.
 
 **Joining.** `joinQuestion()` is asked each time. By default, a device that isn't in a library asks whether to add what it has or to remove it. One that was in it before keeps what it hasn't sent. An app whose library takes the place of what's there answers `.replace` and says what becomes of the old one.
 

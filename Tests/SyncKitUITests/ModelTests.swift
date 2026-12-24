@@ -123,6 +123,23 @@ struct ModelTests {
         #expect(try await mac.service.titles() == ["Bread 2", "Eggs 2", "From Mac", "Milk 2"])
     }
 
+    @Test func theAppHearsOfWhatFailed() async throws {
+        let mac = try await place.first()
+        #expect(mac.model.headline?.kind == .good)
+        #expect(mac.service.failures.isEmpty)
+        mac.store.fail(ObjectStoreError.unavailable("No connection"))
+        await mac.model.sync()
+        #expect(mac.service.failures.first == .sync)
+        mac.store.fail(nil)
+        await mac.model.sync()
+        #expect(mac.model.headline?.kind == .good)
+        let phone = try place.device("iPhone")
+        phone.store.fail(ObjectStoreError.unavailable("No connection"))
+        await phone.model.sync()
+        #expect(phone.service.failures == [.sync])
+        #expect(phone.model.headline == nil)
+    }
+
     @Test func devicesThatRemovedEachOtherAreAskedAbout() async throws {
         let mac = try await place.first(), phone = try place.device("iPhone"), pad = try place.device("iPad", kind: "ipad")
         try await place.pair(phone, via: mac)

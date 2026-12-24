@@ -175,7 +175,10 @@ public final class SyncModel {
                 note(try await service.sync())
                 status.trouble = nil
             } catch SyncError.removed { status.trouble = nil } catch {
-                if !(error is CancellationError) { status.trouble = SyncTrouble(error, text) }
+                if !(error is CancellationError) {
+                    status.trouble = SyncTrouble(error, text)
+                    await service.failed(.sync, error)
+                }
             }
         }
         await refresh()
@@ -199,7 +202,9 @@ public final class SyncModel {
             status.trouble = nil
         } catch {
             status.vaultExists = nil
+            guard !(error is CancellationError) else { return }
             status.trouble = SyncTrouble(error, text)
+            await service.failed(.sync, error)
         }
     }
 
@@ -258,7 +263,10 @@ public final class SyncModel {
             try await service.transfer()
             status.transferTrouble = nil
         } catch {
-            if !(error is CancellationError) { status.transferTrouble = SyncTrouble(error, text) }
+            if !(error is CancellationError) {
+                status.transferTrouble = SyncTrouble(error, text)
+                await service.failed(.transfer, error)
+            }
         }
         counting.cancel()
         status.transfers = await service.transfers()

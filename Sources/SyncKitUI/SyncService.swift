@@ -104,6 +104,21 @@ public protocol SyncService: Sendable {
     func keep(_ id: EntityID) async throws
     /// Deletes an entity that came back, in the app's own tables too.
     func delete(_ id: EntityID) async throws
+
+    // MARK: Errors
+
+    /// Told about each sync and each transfer that didn't work, for the app's
+    /// log. The screens say it already. It's tried again by itself, so without
+    /// a connection this comes every minute.
+    func failed(_ work: SyncWork, _ error: any Error) async
+}
+
+/// What runs by itself, and can fail while nobody is looking.
+public enum SyncWork: Sendable, Equatable {
+    /// Syncing, or looking whether iCloud has a library before sync is on.
+    case sync
+    /// Sending and fetching files.
+    case transfer
 }
 
 extension SyncService {
@@ -226,4 +241,6 @@ extension SyncService {
         report.changed = [id]
         try await apply(report)
     }
+
+    public func failed(_ work: SyncWork, _ error: any Error) async {}
 }

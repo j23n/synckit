@@ -175,7 +175,16 @@ final class RecoverFlow {
 
     private func recover(_ service: any SyncService, _ code: RecoveryCode, _ side: KeyringSide, _ acceptingLosses: Bool) async {
         do {
-            _ = try await service.recover(with: code, keeping: keeping, keepingEdits: keepingEdits, side: sides.count > 1 || namesSide ? side.id : nil, acceptingLosses: acceptingLosses)
+            try await model.holdingPhase {
+                let wasIn = await Self.isIn(service)
+                do {
+                    _ = try await service.recover(with: code, keeping: keeping, keepingEdits: keepingEdits, side: sides.count > 1 || namesSide ? side.id : nil, acceptingLosses: acceptingLosses)
+                } catch {
+                    // It may have failed or been canceled after the library was
+                    // recovered. The next sync does the rest.
+                    guard !wasIn, await Self.isIn(service) else { throw error }
+                }
+            }
             step = .done
             await model.changedVault(joined: true)
         } catch is CancellationError { back() } catch SyncError.incomplete {
@@ -193,6 +202,8 @@ final class RecoverFlow {
             if [.notOnEverySide(""), .keyringStalemate, .wrongCode].contains(where: { Self.isSame($0, error) }) { reset() } else { back() }
         }
     }
+
+    private static func isIn(_ service: any SyncService) async -> Bool { [.on, .catchingUp].contains(await service.phase) }
 
     private static func isSame(_ expected: SyncError, _ error: any Error) -> Bool {
         if case .notOnEverySide = expected, case .notOnEverySide? = error as? SyncError { return true }

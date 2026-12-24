@@ -71,6 +71,8 @@ public final class SyncModel {
     @ObservationIgnored private var requestTask: Task<Void, Never>?
     @ObservationIgnored private var loop: Task<Void, Never>?
     @ObservationIgnored private var transferTask: Task<Void, Never>?
+    /// How many steps that join or recover a library are running.
+    @ObservationIgnored private var phaseHolds = 0
 
     /// How long to wait after an edit, for the next one.
     private static let pause: Duration = .seconds(2)
@@ -238,6 +240,7 @@ public final class SyncModel {
 
         // What the person did meanwhile counts.
         (new.staysApart, new.apartFrom, new.quietKept) = (status.staysApart, status.apartFrom, status.quietKept)
+        if phaseHolds > 0 { new.phase = status.phase }
         if status != new { status = new }
     }
 
@@ -357,6 +360,16 @@ public final class SyncModel {
         return true
     }
 
+    /// Runs a step that puts this device in a library, and shows that only
+    /// once the step is through. An app may put ``SyncArrivalView`` in place of
+    /// its library as soon as ``isGettingLibrary`` says so. That would take the
+    /// step's own sheet away, which stops the step.
+    func holdingPhase<Result: Sendable>(_ work: () async throws -> Result) async rethrows -> Result {
+        phaseHolds += 1
+        defer { phaseHolds -= 1 }
+        return try await work()
+    }
+
     /// Call after this device set up, joined or recovered a library.
     func changedVault(joined: Bool) async {
         if joined { endApart() }
@@ -367,6 +380,8 @@ public final class SyncModel {
         }
         await refresh()
         await sync()
+        // The loop may sleep for a minute, and the library is waited for.
+        if loop != nil { setActive(true) }
     }
 
     // MARK: The offer

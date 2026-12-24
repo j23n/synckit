@@ -65,6 +65,13 @@ final class JoinFlow {
     }
 
     private func join(_ service: any SyncService, _ code: PairingCode, _ keepingEdits: Bool) async {
+        guard await model.holdingPhase({ await self.pair(service, code, keepingEdits) }) else { return }
+        step = .joined
+        await model.changedVault(joined: true)
+    }
+
+    /// Whether this device joined.
+    private func pair(_ service: any SyncService, _ code: PairingCode, _ keepingEdits: Bool) async -> Bool {
         var hasAsked = false
         while !Task.isCancelled {
             do {
@@ -75,28 +82,28 @@ final class JoinFlow {
                     hasAsked = true
                 }
                 let progress = try await service.continueJoining(with: code)
-                guard !Task.isCancelled else { return }
+                // It counts, even if the person left meanwhile.
+                if progress == .joined { return true }
+                guard !Task.isCancelled else { return false }
                 switch progress {
                 case .waiting: break
                 // The person may have confirmed it while this ran.
                 case .confirm(let number): if step != .approval { step = .number(number) }
                 case .waitingForApproval: step = .approval
-                case .joined:
-                    step = .joined
-                    await model.changedVault(joined: true)
-                    return
+                case .joined: return true
                 }
             } catch ObjectStoreError.unavailable(let reason) where ![CloudKitObjectStore.signedOut, CloudKitObjectStore.storageFull].contains(reason) {
                 // Offline for a moment.
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled else { return false }
                 await service.cancelJoining()
                 step = .code
                 self.error = model.text.text(for: error)
-                return
+                return false
             }
             try? await Task.sleep(for: model.pairingInterval)
         }
+        return false
     }
 
     /// The person says that both devices show the same number.

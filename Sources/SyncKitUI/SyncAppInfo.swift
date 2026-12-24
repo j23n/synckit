@@ -31,6 +31,12 @@ public struct SyncAppInfo: Sendable, Equatable {
         self.wayToSync = wayToSync
         self.isInBackups = isInBackups
         self.keepsOwnLibrary = keepsOwnLibrary
+        self.takesEditsEarly = takesEditsEarly
+    }
+
+    /// What to know while the library arrives.
+    var arrivalNote: String {
+        takesEditsEarly ? "What you change here goes along once it has arrived." : "You can’t change anything here until it has arrived."
     }
 
     var isOrAre: String { isPlural ? "are" : "is" }

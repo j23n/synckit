@@ -51,7 +51,7 @@ public final class SyncModel {
     /// sync didn't work. `nil` while sync is off or this device was removed.
     public var headline: SyncHeadline? {
         guard isOn else { return nil }
-        return SyncHeadline(status, isSyncing: isSyncing, isPaused: isPaused, now: clock(), device: text.device)
+        return SyncHeadline(status, isSyncing: isSyncing, isPaused: isPaused, now: clock(), device: text.device, arrivalNote: app.arrivalNote)
     }
 
     /// The files that are still on their way, as the service last said.
@@ -91,10 +91,13 @@ public final class SyncModel {
         static let quiet = "SyncKitUI.quietKept", notNow = "SyncKitUI.notNow"
     }
 
-    /// - Parameter defaults: keeps what the person answered. It holds dates and
-    ///   random IDs only.
-    public convenience init(app: SyncAppInfo, service: any SyncService, defaults: UserDefaults = .standard) {
-        self.init(app: app, service: service, defaults: defaults, device: SyncText.deviceNoun)
+    /// - Parameters:
+    ///   - defaults: keeps what the person answered. It holds dates and random
+    ///     IDs only.
+    ///   - clock: the time that `Synced just now` and the like count from.
+    ///     Another one than now is for a demo, or for pictures.
+    public convenience init(app: SyncAppInfo, service: any SyncService, defaults: UserDefaults = .standard, clock: @escaping @Sendable () -> Date = { Date() }) {
+        self.init(app: app, service: service, defaults: defaults, device: SyncText.deviceNoun, clock: clock)
     }
 
     init(app: SyncAppInfo, service: (any SyncService)?, defaults: UserDefaults, device: String, pairingInterval: Duration = .seconds(2),

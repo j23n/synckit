@@ -165,7 +165,7 @@ await model.syncWithFiles()   // when a push arrives in the background, before t
 
 **CloudKit's environments.** An app that Xcode installs uses the development environment, and one from TestFlight or the App Store the production one. They never see each other's data. Before the first TestFlight build, sync once from Xcode with a file larger than 200 KB in the library, then choose Deploy Schema Changes in the CloudKit Console.
 
-**Trying it.** `tools/sample.sh open` opens a sample app on a Mac, with two made-up devices side by side. `SyncPicture` has every screen with made-up content, for previews. It's in Debug builds only.
+**Trying it.** `tools/sample.sh open` opens a sample app on a Mac, with two made-up devices side by side. `SyncPicture` has every screen with made-up content, for previews, at any time (`now`). It's in Debug builds only.
 
 ## Three kinds of app
 

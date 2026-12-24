@@ -13,16 +13,18 @@ public enum SyncPicture: String, CaseIterable, Sendable {
     case recover, recoverDevices = "recover-devices", recoverSides = "recover-sides", settle
     case returnedList = "returned-list", redacted, arrival, broken, brokenSync = "broken-sync"
 
-    /// - Parameter icon: the app's icon.
-    @MainActor public func view(app: SyncAppInfo, icon: Image) -> some View { PictureView(picture: self, app: app, icon: icon) }
+    /// - Parameters:
+    ///   - icon: the app's icon.
+    ///   - now: the time in the picture.
+    @MainActor public func view(app: SyncAppInfo, icon: Image, now: Date = Date()) -> some View { PictureView(picture: self, app: app, icon: icon, now: now) }
 }
 
 private struct PictureView: View {
     let picture: SyncPicture
     let app: SyncAppInfo
     let icon: Image
+    let now: Date
 
-    private static let now = Date()
     private static let code = RecoveryCode()
 
     private var kind: String { SyncText.deviceKind }
@@ -34,7 +36,7 @@ private struct PictureView: View {
     }
 
     private var devices: [SyncDevice] {
-        let day: TimeInterval = 86400, now = Self.now
+        let day: TimeInterval = 86400
         return [
             SyncDevice(id: "me", name: "Mia’s \(SyncText.deviceNoun)", kind: kind, isThisDevice: true, addedAt: now - 80 * day, lastSynced: now),
             SyncDevice(id: "air", name: "MacBook Air", kind: "mac", isThisDevice: false, addedAt: now - 60 * day, lastSynced: now - 2 * 3600),
@@ -55,8 +57,8 @@ private struct PictureView: View {
         default:
             status.phase = picture == .arrival ? .catchingUp : picture == .removed ? .removed : .on
             status.devices = picture == .removed ? [] : devices
-            status.lastSynced = Self.now
-            status.recoveryCodeSavedAt = Self.now - 80 * 86400
+            status.lastSynced = now
+            status.recoveryCodeSavedAt = now - 80 * 86400
         }
         switch picture {
         case .uploading: status.transfers = SyncTransfers(uploadsLeft: 126)
@@ -74,7 +76,7 @@ private struct PictureView: View {
             for title in ["Blue Harbor", "Evening Train", "Paper Boats", "Quiet Hours", "Seven Bridges", "Slow Rain", "The Long Field"] {
                 guard let id = EntityID.random(kind: "song") else { continue }
                 status.titles[id] = title
-                status.returned[id] = Revival(deletedOn: "me", deletedAt: Self.now - 7200, editedOn: "air", editedAt: Self.now - 3600)
+                status.returned[id] = Revival(deletedOn: "me", deletedAt: now - 7200, editedOn: "air", editedAt: now - 3600)
             }
         default: break
         }
@@ -82,7 +84,7 @@ private struct PictureView: View {
     }
 
     var body: some View {
-        let model = SyncModel(app: app, showing: status, device: SyncText.deviceNoun, now: Self.now)
+        let model = SyncModel(app: app, showing: status, device: SyncText.deviceNoun, now: now)
         switch picture {
         case .welcome, .welcomeFound: SyncWelcomeView(model: model, icon: icon) {}
         case .offer: ScrollView { SyncOfferView(model: model).padding(16) }.background(Color.page)
@@ -125,7 +127,7 @@ private struct PictureView: View {
     private func side(_ id: String, _ devices: [SyncDevice]) -> KeyringSide {
         // What isn't read before recovering isn't shown.
         let unread = devices.map { SyncDevice(id: $0.id, name: $0.name, kind: $0.kind, isThisDevice: false, addedAt: $0.addedAt, lastSynced: nil) }
-        return KeyringSide(id: id, changedAt: Self.now - 86400, devices: unread, onEverySide: Set(unread.map(\.id)))
+        return KeyringSide(id: id, changedAt: now - 86400, devices: unread, onEverySide: Set(unread.map(\.id)))
     }
 }
 #endif

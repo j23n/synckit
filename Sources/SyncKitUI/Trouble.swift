@@ -310,7 +310,7 @@ public struct SyncHeadline: Sendable, Equatable {
     /// Such as `Synced just now`, or why something waits.
     public let detail: String?
 
-    init(_ status: SyncStatus, isSyncing: Bool, isPaused: Bool, now: Date, device: String) {
+    init(_ status: SyncStatus, isSyncing: Bool, isPaused: Bool, now: Date, device: String, arrivalNote: String) {
         let synced = status.lastSynced.map { "Synced \(SyncText.moment($0, now: now))" }
         let left = status.transfers.uploadsLeft, download = status.transfers.download.flatMap { $0.done < $0.total ? $0 : nil }
         if isPaused {

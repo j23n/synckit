@@ -15,7 +15,9 @@ extension EnvironmentValues {
 
     /// The color of the cards on a page of the app's: those of ``SyncView``,
     /// ``SyncOfferView`` and ``SyncProgressView``. `nil` for the system's, which
-    /// may hardly stand out from a page with a color of its own.
+    /// may hardly stand out from a page with a color of its own. On a Mac,
+    /// ``SyncView`` ignores it: a form there draws its own cards, which let the
+    /// page's color through.
     @Entry public var syncCardColor: Color?
 
     /// The color of the text on the prominent buttons, which have the app's

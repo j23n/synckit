@@ -45,6 +45,7 @@ final class NotesService: SyncService, @unchecked Sendable {
     var hasStore = true
     var reloads = 0
     var startedAgain = 0
+    var failures: [SyncWork] = []
 
     init(_ engine: SyncEngine, _ store: TestStore) { (self.engine, self.store) = (engine, store) }
 
@@ -55,6 +56,7 @@ final class NotesService: SyncService, @unchecked Sendable {
     func title(of id: EntityID) async -> String? { await title(id) }
     func apply(_ report: SyncReport) async throws {}
     func reload() async throws { reloads += 1 }
+    func failed(_ work: SyncWork, _ error: any Error) async { failures.append(work) }
     func startAgain() async throws {
         startedAgain += 1
         store.fail(nil)

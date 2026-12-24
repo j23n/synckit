@@ -64,6 +64,20 @@ public struct SyncWelcomeView: View {
     }
 }
 
+extension View {
+    /// A card above the app's library.
+    ///
+    /// A Mac window asks for the smallest size of what's in it. Without a
+    /// width, the text would wrap at each word then, and make the card taller
+    /// than the window.
+    fileprivate func libraryCard() -> some View {
+        padding(16)
+            .frame(minWidth: 280)
+            .background(Color.card, in: .rect(cornerRadius: 16))
+            .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.separator) }
+    }
+}
+
 /// Offers to turn on sync, once there's something to lose. It shows nothing
 /// when there's nothing to offer. Put it above the library's first page.
 public struct SyncOfferView: View {
@@ -97,9 +111,7 @@ public struct SyncOfferView: View {
             }
             .fontWeight(.semibold)
         }
-        .padding(16)
-        .background(Color.card, in: .rect(cornerRadius: 16))
-        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.separator) }
+        .libraryCard()
         .accessibilityElement(children: .contain)
     }
 }
@@ -125,9 +137,7 @@ public struct SyncProgressView: View {
             bar()
             Text(text).font(.subheadline).foregroundStyle(.secondary)
         }
-        .padding(16)
-        .background(Color.card, in: .rect(cornerRadius: 16))
-        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.separator) }
+        .libraryCard()
         .accessibilityElement(children: .combine)
     }
 }

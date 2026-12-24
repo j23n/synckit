@@ -6,12 +6,12 @@ import SyncKit
 /// in Debug builds.
 public enum SyncPicture: String, CaseIterable, Sendable {
     case welcome, welcomeFound = "welcome-found", offer
-    case off, noCloud = "no-cloud", on, uploading, questions, full, removed
+    case off, noCloud = "no-cloud", on, uploading, questions, returned, full, removed
     case turnOn = "turn-on", recoveryCode = "recovery-code"
     case addDevice = "add-device", addNumber = "add-number", added
     case join, joinKeep = "join-keep", joinNumber = "join-number", joinDifferent = "join-different"
     case recover, recoverDevices = "recover-devices", recoverSides = "recover-sides", settle
-    case arrival, broken
+    case returnedList = "returned-list", arrival, broken
 
     /// - Parameter icon: the app's icon.
     @MainActor public func view(app: SyncAppInfo, icon: Image) -> some View { PictureView(picture: self, app: app, icon: icon) }
@@ -62,6 +62,13 @@ private struct PictureView: View {
             status.report.heldFor = ["old"]
             status.deviceNames = ["old": "Old iPhone"]
         case .settle: status.report.isKeyringDisputed = true
+        case .returned, .returnedList:
+            status.deviceNames = ["me": devices[0].name, "air": devices[1].name]
+            for title in ["Blue Harbor", "Evening Train", "Paper Boats", "Quiet Hours", "Seven Bridges", "Slow Rain", "The Long Field"] {
+                guard let id = EntityID.random(kind: "song") else { continue }
+                status.titles[id] = title
+                status.returned[id] = Revival(deletedOn: "me", deletedAt: Self.now - 7200, editedOn: "air", editedAt: Self.now - 3600)
+            }
         default: break
         }
         return status
@@ -72,7 +79,7 @@ private struct PictureView: View {
         switch picture {
         case .welcome, .welcomeFound: SyncWelcomeView(model: model, icon: icon) {}
         case .offer: ScrollView { SyncOfferView(model: model).padding(16) }.background(Color.page)
-        case .off, .noCloud, .on, .uploading, .questions, .full, .removed: NavigationStack { SyncView(model: model) }
+        case .off, .noCloud, .on, .uploading, .questions, .returned, .full, .removed: NavigationStack { SyncView(model: model) }
         case .arrival: SyncArrivalView(model: model)
         case .broken: SyncOpeningFailureView(app: app, error: SyncError.unreadableCopy, retry: {}, startAgain: {})
         default: NavigationStack { sheet(model) }
@@ -93,6 +100,7 @@ private struct PictureView: View {
         case .recoverDevices: recover(model, [side("one", devices)], .devices)
         case .recoverSides: recover(model, [side("one", devices), side("two", Array(devices.suffix(1)))], .sides)
         case .settle: SettleView(model: model) { _ in }
+        case .returnedList: ReturnedView(model: model) { _ in }
         default: RecoverView(model: model) { _ in }
         }
     }

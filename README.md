@@ -80,7 +80,7 @@ SyncKit decides what it can. The rest is in each `SyncReport` and in the errors 
 | In a report | What the app does |
 | --- | --- |
 | `changed` | Works its own tables or files out again, then calls `handled(_:)`. Nothing to show. |
-| `revived` | Says that the entity is back and which devices deleted and edited it (`revival(of:)`), with a way to delete it. `returned()` has them all until then. |
+| `revived` | Says that the entity is back and which devices deleted and edited it (`revival(of:)`), with a way to delete it. More than three share one message. `returned()` has them all until then. |
 | `tooLarge` | Names the entity, and asks the person to split what it holds and to delete it on each device. |
 | `rejected` | Once an object stays there: says that something in the store is damaged or missing. |
 | `behind` | Once a device stays there for days: names it, because its changes don't arrive. |
@@ -148,11 +148,11 @@ model.requestSync()        // after an edit, and when a push arrives
 | `SyncView` | A page of the settings or of a sidebar. `wayToSync` tells the person how to find it. |
 | `SyncOpeningFailureView` | When `SyncEngine.init` throws. |
 
-`badge` counts what needs the person, for a dot on the way to `SyncView`. The accent color is the app's `tint`.
+`badge` counts what needs the person, for a dot on the way to `SyncView`. `headline` is that page's first line, such as “Up to date”, “126 files left to upload” or why the last sync didn't work, and `transfers` has the numbers, for a sidebar. The accent color is the app's `tint`.
 
 **The rules.** The app holds the library, and never asks where to keep it. Sync goes through iCloud and is off until the person turns it on. Importing copies files in, as often as the person wants, and has nothing to do with sync.
 
-**What an app adds.** `appCards` are its own cards at the top, each with up to two buttons. `SyncView` takes two groups of sections: `questions` above the devices, counted in `appQuestions`, and `options` below them. `transfers()` says how many files are on their way, in the app's own unit. Every method of `SyncService` can be replaced, such as `start(savedCode:besidesOthers:)` in an app that first moves an older library.
+**What an app adds.** `appCards` are its own cards at the top, each with up to two buttons. `SyncView` takes two groups of sections: `questions` above the devices, counted in `appQuestions`, and `options` below them. `transfers()` says how many files are on their way, in the app's own unit. `failed(_:_:)` tells about each sync or transfer that didn't work, for the app's log. Every method of `SyncService` can be replaced, such as `start(savedCode:besidesOthers:)` in an app that first moves an older library.
 
 **Joining.** `joinQuestion()` is asked each time. By default, a device that isn't in a library asks whether to add what it has or to remove it. One that was in it before keeps what it hasn't sent. An app whose library takes the place of what's there answers `.replace` and says what becomes of the old one.
 

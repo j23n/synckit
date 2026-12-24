@@ -22,7 +22,7 @@ struct FlowTests {
         await flow.use()
         #expect(flow.isDone && phone.model.isOn)
         #expect(!phone.model.offersSync)
-        #expect(phone.model.headline.title == "Up to date")
+        #expect(phone.model.headline?.title == "Up to date")
     }
 
     @Test func aSecondLibraryIsAskedAboutAndStaysApart() async throws {

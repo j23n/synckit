@@ -42,6 +42,16 @@ public final class SyncModel {
 
     public private(set) var isSyncing = false
 
+    /// The first line of ``SyncView``, such as `Up to date` or why the last
+    /// sync didn't work. `nil` while sync is off or this device was removed.
+    public var headline: SyncHeadline? {
+        guard isOn else { return nil }
+        return SyncHeadline(status, isSyncing: isSyncing, isPaused: isPaused, now: clock(), device: text.device)
+    }
+
+    /// The files that are still on their way, as the service last said.
+    public var transfers: SyncTransfers { status.transfers }
+
     /// Whether ``start()`` has read what's here.
     public private(set) var hasStarted = false
 
@@ -108,10 +118,9 @@ public final class SyncModel {
         hasStarted = true
     }
 
-    var cards: [SyncCard] { SyncCards(text: text, status: status, now: clock()).all }
-    var headline: SyncHeadline {
-        SyncHeadline(status, isSyncing: isSyncing, isPaused: isPaused, now: clock(), device: text.device)
-    }
+    private var allCards: SyncCards { SyncCards(text: text, status: status, now: clock()) }
+    var cards: [SyncCard] { allCards.all }
+    var returnedItems: [ReturnedItem] { allCards.returnedItems }
 
     // MARK: Running
 
@@ -166,7 +175,10 @@ public final class SyncModel {
                 note(try await service.sync())
                 status.trouble = nil
             } catch SyncError.removed { status.trouble = nil } catch {
-                if !(error is CancellationError) { status.trouble = SyncTrouble(error, text) }
+                if !(error is CancellationError) {
+                    status.trouble = SyncTrouble(error, text)
+                    await service.failed(.sync, error)
+                }
             }
         }
         await refresh()
@@ -190,7 +202,9 @@ public final class SyncModel {
             status.trouble = nil
         } catch {
             status.vaultExists = nil
+            guard !(error is CancellationError) else { return }
             status.trouble = SyncTrouble(error, text)
+            await service.failed(.sync, error)
         }
     }
 
@@ -249,7 +263,10 @@ public final class SyncModel {
             try await service.transfer()
             status.transferTrouble = nil
         } catch {
-            if !(error is CancellationError) { status.transferTrouble = SyncTrouble(error, text) }
+            if !(error is CancellationError) {
+                status.transferTrouble = SyncTrouble(error, text)
+                await service.failed(.transfer, error)
+            }
         }
         counting.cancel()
         status.transfers = await service.transfers()
@@ -278,8 +295,9 @@ public final class SyncModel {
         case .keepQuiet(let id):
             status.quietKept[id] = clock()
             defaults.set(status.quietKept, forKey: Key.quiet)
-        case .keepEntity(let id): await run { try await $0.keep(id) }
-        case .deleteEntity(let id): await run { try await $0.delete(id) }
+        case .keepEntities(let ids): await run { for id in ids { try await $0.keep(id) } }
+        case .deleteEntities(let ids): await run { for id in ids { try await $0.delete(id) } }
+        case .showReturned: return .returned
         }
         return nil
     }
@@ -377,7 +395,7 @@ public final class SyncModel {
 
 /// What opens over a screen.
 enum SyncSheet: Hashable, Identifiable, Sendable {
-    case turnOn, join, recover, addDevice, settle, recoveryCode
+    case turnOn, join, recover, addDevice, settle, recoveryCode, returned
     case device(String)
     var id: Self { self }
 }

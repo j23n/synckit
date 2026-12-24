@@ -26,8 +26,9 @@ struct ModelTests {
         mac.store.fail(ObjectStoreError.unavailable("No connection"))
         await mac.model.sync()
         #expect(mac.cards.isEmpty)
-        #expect(mac.model.headline.title == "Changes wait on this Mac")
-        #expect(mac.model.headline.detail == "No connection. It’s tried again by itself.")
+        #expect(mac.model.headline?.kind == .waits)
+        #expect(mac.model.headline?.title == "Changes wait on this Mac")
+        #expect(mac.model.headline?.detail == "No connection. It’s tried again by itself.")
     }
 
     @Test(arguments: ["cleared", "account"])
@@ -89,11 +90,54 @@ struct ModelTests {
         #expect(Set(mac.cards) == ["returned/\(milk)", "returned/\(bread)"])
         #expect(mac.model.cards.first?.title == "“Changed” is back")
         #expect(mac.model.cards.first?.text == "It was deleted on “Mac”, but changed on “iPhone” meanwhile.")
-        await mac.model.perform(.keepEntity(milk))
-        await mac.model.perform(.deleteEntity(bread))
+        await mac.model.perform(.keepEntities([milk]))
+        await mac.model.perform(.deleteEntities([bread]))
         #expect(mac.cards.isEmpty)
         #expect(try await mac.service.engine.entities().contains(milk))
         #expect(try await !mac.service.engine.entities().contains(bread))
+    }
+
+    @Test func manyThatCameBackShareACard() async throws {
+        let mac = try await place.first(), phone = try place.device("iPhone")
+        var ids: [EntityID] = []
+        for title in ["Tea", "Milk", "Bread", "Eggs"] { ids.append(try await mac.service.add(title)) }
+        await mac.model.sync()
+        try await place.pair(phone, via: mac)
+        for id in ids {
+            try await mac.service.engine.delete(id)
+            try await phone.service.rename(id, try #require(await phone.service.title(id)) + " 2")
+        }
+        await phone.model.sync()
+        await mac.model.sync()
+        #expect(mac.cards == ["returned"] && mac.model.badge == 1)
+        let card = try #require(mac.model.cards.first)
+        #expect(card.title == "4 things you deleted are back")
+        #expect(card.text.contains("“Bread 2”") && card.text.contains("“Eggs 2”") && card.text.contains("2 more were deleted"))
+        #expect(await mac.model.perform(.showReturned) == .returned)
+        #expect(mac.model.returnedItems.map(\.title) == ["“Bread 2”", "“Eggs 2”", "“Milk 2”", "“Tea 2”"])
+        // Few enough for a card each again.
+        await mac.model.perform(.deleteEntities([ids[0]]))
+        #expect(mac.cards.count == 3)
+        await mac.model.perform(.keepEntities(Array(ids.dropFirst())))
+        #expect(mac.cards.isEmpty)
+        #expect(try await mac.service.titles() == ["Bread 2", "Eggs 2", "From Mac", "Milk 2"])
+    }
+
+    @Test func theAppHearsOfWhatFailed() async throws {
+        let mac = try await place.first()
+        #expect(mac.model.headline?.kind == .good)
+        #expect(mac.service.failures.isEmpty)
+        mac.store.fail(ObjectStoreError.unavailable("No connection"))
+        await mac.model.sync()
+        #expect(mac.service.failures.first == .sync)
+        mac.store.fail(nil)
+        await mac.model.sync()
+        #expect(mac.model.headline?.kind == .good)
+        let phone = try place.device("iPhone")
+        phone.store.fail(ObjectStoreError.unavailable("No connection"))
+        await phone.model.sync()
+        #expect(phone.service.failures == [.sync])
+        #expect(phone.model.headline == nil)
     }
 
     @Test func devicesThatRemovedEachOtherAreAskedAbout() async throws {
@@ -203,6 +247,10 @@ struct CardTests {
         #expect(headline().title == "Up to date" && headline().detail == "Synced just now")
         status.transfers = SyncTransfers(uploadsLeft: 126, download: SyncProgress(done: 86, total: 212, unit: "songs"))
         #expect(headline().title == "126 files left to upload")
+        #expect(headline().kind == .busy)
+        status.transferTrouble = .storageFull
+        #expect(headline().kind == .waits)
+        status.transferTrouble = nil
         status.transfers.uploadsLeft = 0
         #expect(headline().detail == "86 of 212 songs")
         status.transfers.download?.done = 212

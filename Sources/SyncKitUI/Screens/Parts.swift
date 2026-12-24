@@ -246,6 +246,7 @@ private struct SheetContent: View {
             case .addDevice: AddDeviceView(model: model, close: close)
             case .settle: SettleView(model: model, close: close)
             case .recoveryCode: RecoveryCodeView(model: model, close: close)
+            case .returned: ReturnedView(model: model, close: close)
             case .device(let id): DeviceView(model: model, id: id, close: close)
             }
         }

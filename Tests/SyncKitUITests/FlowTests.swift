@@ -1,0 +1,223 @@
+import Foundation
+import SyncKit
+import Testing
+@testable import SyncKitUI
+
+/// The steps as the sheets run them, with real engines and one folder.
+@MainActor
+struct FlowTests {
+    let place = TestPlace()
+
+    // MARK: Turning on
+
+    @Test func turnsOnOnlyOnceTheCodeIsSaved() async throws {
+        let phone = try place.device("iPhone")
+        try await phone.service.add("Milk")
+        await phone.model.start()
+        #expect(phone.model.offersSync)
+        let flow = NewCodeFlow(phone.model, .turnOn)
+        await flow.use()
+        #expect(!flow.isDone && !phone.model.isOn)
+        flow.isSaved = true
+        await flow.use()
+        #expect(flow.isDone && phone.model.isOn)
+        #expect(!phone.model.offersSync)
+        #expect(phone.model.headline.title == "Up to date")
+    }
+
+    @Test func aSecondLibraryIsAskedAboutAndStaysApart() async throws {
+        _ = try await place.first()
+        let phone = try place.device("iPhone")
+        try await phone.service.add("Milk")
+        await phone.model.start()
+        #expect(phone.model.foundLibrary == true)
+        #expect(phone.cards == ["found"])
+        let flow = NewCodeFlow(phone.model, .turnOn)
+        flow.isSaved = true
+        await flow.use()
+        #expect(flow.foundLibrary && !flow.isDone && flow.error == nil)
+        await flow.use(besidesOthers: true)
+        #expect(flow.isDone && phone.model.isOn)
+        // SyncKit reports the other one for a day.
+        #expect(phone.model.status.report.otherVault != nil)
+        #expect(phone.cards.isEmpty)
+    }
+
+    @Test func staysOnWhenTheFirstSyncFails() async throws {
+        let phone = try place.device("iPhone")
+        phone.store.fail(ObjectStoreError.unavailable("No connection"))
+        await phone.model.start()
+        #expect(phone.model.foundLibrary == nil)
+        let flow = NewCodeFlow(phone.model, .turnOn)
+        flow.isSaved = true
+        await flow.use()
+        // Without a connection, nobody knows whether there is a library.
+        #expect(!flow.isDone && flow.error == "No connection.")
+        phone.store.fail(nil)
+        await flow.use()
+        #expect(flow.isDone)
+    }
+
+    // MARK: Adding a device
+
+    @Test(arguments: [true, false])
+    func joinsAndKeepsWhatIsHereOnlyWhenAsked(keeps: Bool) async throws {
+        let mac = try await place.first(), phone = try place.device("iPhone")
+        try await phone.service.add("Milk")
+        try await place.pair(phone, via: mac, keepingEdits: keeps)
+        #expect(try await phone.service.titles() == (keeps ? ["From Mac", "Milk"] : ["From Mac"]))
+        #expect(phone.service.reloads == 1)
+        #expect(mac.model.status.devices.map(\.name) == ["Mac", "iPhone"])
+        #expect(phone.model.status.devices.first?.isThisDevice == true)
+    }
+
+    @Test func asksAboutWhatIsHereOnlyWhenThereIsSomething() async throws {
+        let phone = try place.device("iPhone"), code = PairingCode(app: "test.notes")
+        let flow = JoinFlow(phone.model)
+        flow.typed = "ABCD"
+        #expect(!flow.canContinue)
+        flow.typed = PairingCode(app: "other").qrContent
+        await flow.submit()
+        #expect(flow.step == .code && flow.error != nil)
+        try await phone.service.add("Milk")
+        flow.typed = code.text.lowercased()
+        await flow.submit()
+        #expect(flow.step == .question(.addOrRemove(SyncContents("1 notes"))))
+        let empty = try place.device("iPad", kind: "ipad"), other = JoinFlow(empty.model)
+        #expect(await other.use(code.qrContent))
+        #expect(other.step == .looking)
+        await other.cancel()
+    }
+
+    @Test func differentNumbersAddNothing() async throws {
+        let mac = try await place.first(), phone = try place.device("iPhone")
+        try await phone.service.add("Milk")
+        let offer = AddDeviceFlow(mac.model), join = JoinFlow(phone.model)
+        await offer.begin()
+        guard case .code(let code)? = offer.step else { throw Unexpected() }
+        await join.use(code.text)
+        join.begin(keepingEdits: false)
+        try await until { if case .number = join.step { true } else { false } }
+        await join.isDifferent()
+        #expect(join.step == .different)
+        await offer.cancel()
+        #expect(await phone.service.phase == .off)
+        #expect(try await phone.service.titles() == ["Milk"])
+        #expect(await mac.service.devices().count == 1)
+        join.restart()
+        #expect(join.step == .code)
+    }
+
+    @Test func theOwnerHasToConfirmANewDevice() async throws {
+        let code = RecoveryCode(), mac = try place.device("Mac", kind: "mac", confirms: false), phone = try place.device("iPhone")
+        try await mac.service.start(savedCode: code, besidesOthers: false)
+        let offer = AddDeviceFlow(mac.model), join = JoinFlow(phone.model)
+        await offer.begin()
+        guard case .code(let pairing)? = offer.step else { throw Unexpected() }
+        await join.use(pairing.text)
+        try await until { if case .number = offer.step { true } else { false } }
+        await offer.approve()
+        #expect(await mac.service.devices().count == 1)
+        if case .number = offer.step {} else { Issue.record("It should ask again") }
+        await join.cancel()
+        await offer.cancel()
+    }
+
+    @Test func aCodeExpiresAndANewOneReplacesIt() async throws {
+        let mac = try await place.first(), offer = AddDeviceFlow(mac.model)
+        await offer.begin()
+        let first = offer.step
+        place.clock.advance(days: 1)
+        try await until { offer.step == .expired }
+        await offer.begin()
+        if case .code? = offer.step {} else { Issue.record("No new code") }
+        #expect(offer.step != first)
+        await offer.cancel()
+    }
+
+    // MARK: Recovering
+
+    @Test func recoversWithTheDevicesThatArePicked() async throws {
+        let code = RecoveryCode(), mac = try await place.first(code: code), pad = try place.device("iPad", kind: "ipad")
+        try await place.pair(pad, via: mac)
+        let phone = try place.device("iPhone"), flow = RecoverFlow(phone.model)
+        flow.typed = RecoveryCode().text
+        await flow.look()
+        #expect(flow.step == .code && flow.error != nil)
+        flow.error = nil
+        flow.typed = code.text
+        await flow.look()
+        #expect(flow.step == .devices)
+        #expect(Set(flow.candidates.map(\.name)) == ["Mac", "iPad"])
+        flow.keeping = Set(flow.candidates.filter { $0.name == "Mac" }.map(\.id))
+        await flow.askAboutContents()
+        await flow.finished()
+        #expect(flow.step == .done && flow.error == nil)
+        #expect(Set(phone.model.status.devices.map(\.name)) == ["iPhone", "Mac"])
+        #expect(try await phone.service.titles() == ["From Mac"])
+        await pad.model.sync()
+        #expect(pad.cards == ["removed"])
+        #expect(pad.model.isPaused)
+    }
+
+    @Test func recoverSaysWhenThereIsNothing() async throws {
+        let phone = try place.device("iPhone"), flow = RecoverFlow(phone.model)
+        flow.typed = "K7QM"
+        await flow.look()
+        #expect(flow.error?.contains("whole recovery code") == true)
+        flow.error = nil
+        flow.typed = RecoveryCode().text
+        await flow.look()
+        #expect(flow.step == .code && flow.error != nil)
+    }
+
+    // MARK: The recovery code
+
+    @Test func changesTheCode() async throws {
+        let old = RecoveryCode(), mac = try await place.first(code: old)
+        let wrong = NewCodeFlow(mac.model, .change(from: RecoveryCode()))
+        wrong.isSaved = true
+        await wrong.use()
+        #expect(wrong.isCurrentWrong && !wrong.isDone)
+        let flow = NewCodeFlow(mac.model, .change(from: old))
+        flow.isSaved = true
+        await flow.use()
+        #expect(flow.isDone)
+        #expect(try await mac.service.keyringSides(with: flow.code).count == 1)
+        #expect(mac.cards.isEmpty)
+    }
+
+    @Test func anotherDeviceLearnsThatTheCodeChanged() async throws {
+        let old = RecoveryCode(), mac = try await place.first(code: old), phone = try place.device("iPhone")
+        try await place.pair(phone, via: mac)
+        let flow = NewCodeFlow(mac.model, .change(from: old))
+        flow.isSaved = true
+        await flow.use()
+        await phone.model.sync()
+        #expect(phone.cards == ["code"])
+        // It stays until the person has read it.
+        await phone.model.sync()
+        #expect(phone.cards == ["code"])
+        await phone.model.perform(.acknowledgeCode)
+        #expect(phone.cards.isEmpty)
+    }
+
+    @Test func setsSyncUpAgainWithoutTheCode() async throws {
+        let mac = try await place.first(), phone = try place.device("iPhone")
+        try await place.pair(phone, via: mac)
+        let flow = NewCodeFlow(mac.model, .startOver)
+        flow.isSaved = true
+        await flow.use()
+        #expect(flow.isDone && flow.error == nil)
+        #expect(mac.model.status.devices.map(\.name) == ["Mac"])
+        #expect(try await mac.service.titles() == ["From Mac"])
+        try await phone.service.add("Unsent")
+        await phone.model.sync()
+        #expect(phone.cards == ["removed"])
+        // It was in the library before, so what it hasn't sent goes along.
+        #expect(await phone.service.joinQuestion() == .none)
+        try await place.pair(phone, via: mac)
+        await mac.model.sync()
+        #expect(try await mac.service.titles() == ["From Mac", "Unsent"])
+    }
+}

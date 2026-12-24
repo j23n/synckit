@@ -1,0 +1,112 @@
+#if canImport(SwiftUI) && DEBUG
+import SwiftUI
+import SyncKit
+
+/// Every shared screen with made-up content, for previews and pictures. Only
+/// in Debug builds.
+public enum SyncPicture: String, CaseIterable, Sendable {
+    case welcome, welcomeFound = "welcome-found", offer
+    case off, noCloud = "no-cloud", on, uploading, questions, full, removed
+    case turnOn = "turn-on", recoveryCode = "recovery-code"
+    case addDevice = "add-device", addNumber = "add-number", added
+    case join, joinKeep = "join-keep", joinNumber = "join-number", joinDifferent = "join-different"
+    case recover, recoverDevices = "recover-devices", recoverSides = "recover-sides", settle
+    case arrival, broken
+
+    /// - Parameter icon: the app's icon.
+    @MainActor public func view(app: SyncAppInfo, icon: Image) -> some View { PictureView(picture: self, app: app, icon: icon) }
+}
+
+private struct PictureView: View {
+    let picture: SyncPicture
+    let app: SyncAppInfo
+    let icon: Image
+
+    private static let now = Date()
+    private static let code = RecoveryCode()
+
+    private var kind: String { SyncText.deviceKind }
+
+    private var devices: [SyncDevice] {
+        let day: TimeInterval = 86400, now = Self.now
+        return [
+            SyncDevice(id: "me", name: "Mia’s \(SyncText.deviceNoun)", kind: kind, isThisDevice: true, addedAt: now - 80 * day, lastSynced: now),
+            SyncDevice(id: "air", name: "MacBook Air", kind: "mac", isThisDevice: false, addedAt: now - 60 * day, lastSynced: now - 2 * 3600),
+            SyncDevice(id: "pad", name: "iPad", kind: "ipad", isThisDevice: false, addedAt: now - 20 * day, lastSynced: now - 9 * day),
+        ]
+    }
+
+    private var status: SyncStatus {
+        var status = SyncStatus()
+        status.contents = SyncContents("212 songs and 9 playlists", bytes: 3_800_000_000)
+        status.vaultExists = false
+        switch picture {
+        case .welcome: status.contents = nil
+        case .welcomeFound: (status.contents, status.vaultExists) = (nil, true)
+        case .noCloud: status.trouble = .signedOut
+        case .offer, .off, .turnOn, .join, .joinKeep, .joinNumber, .joinDifferent, .recover, .broken: break
+        default:
+            status.phase = picture == .arrival ? .catchingUp : picture == .removed ? .removed : .on
+            status.devices = picture == .removed ? [] : devices
+            status.lastSynced = Self.now
+            status.recoveryCodeSavedAt = Self.now - 80 * 86400
+        }
+        switch picture {
+        case .uploading: status.transfers = SyncTransfers(uploadsLeft: 126)
+        case .full:
+            status.transfers = SyncTransfers(uploadsLeft: 126)
+            status.transferTrouble = .storageFull
+        case .questions:
+            status.trouble = .accountChanged
+            status.filesElsewhere = 38
+            status.report.heldFor = ["old"]
+            status.deviceNames = ["old": "Old iPhone"]
+        case .settle: status.report.isKeyringDisputed = true
+        default: break
+        }
+        return status
+    }
+
+    var body: some View {
+        let model = SyncModel(app: app, showing: status, device: SyncText.deviceNoun, now: Self.now)
+        switch picture {
+        case .welcome, .welcomeFound: SyncWelcomeView(model: model, icon: icon) {}
+        case .offer: ScrollView { SyncOfferView(model: model).padding(16) }.background(Color.page)
+        case .off, .noCloud, .on, .uploading, .questions, .full, .removed: NavigationStack { SyncView(model: model) }
+        case .arrival: SyncArrivalView(model: model)
+        case .broken: SyncOpeningFailureView(app: app, error: SyncError.unreadableCopy, retry: {}, startAgain: {})
+        default: NavigationStack { sheet(model) }
+        }
+    }
+
+    @ViewBuilder private func sheet(_ model: SyncModel) -> some View {
+        switch picture {
+        case .turnOn: NewCodeView(model: model, purpose: .turnOn, code: Self.code) { _ in }
+        case .recoveryCode: RecoveryCodeView(model: model) { _ in }
+        case .addDevice: AddDeviceView(model: model, flow: AddDeviceFlow(model, step: .code(PairingCode(app: "made.up")))) { _ in }
+        case .addNumber: AddDeviceView(model: model, flow: AddDeviceFlow(model, step: .number(.init(name: "iPad", kind: "ipad", number: "418207")))) { _ in }
+        case .added: AddDeviceView(model: model, flow: AddDeviceFlow(model, step: .added("iPad"))) { _ in }
+        case .join: join(model, .code)
+        case .joinKeep: join(model, .question(.addOrRemove(SyncContents("212 songs and 9 playlists"))))
+        case .joinNumber: join(model, .number("418207"))
+        case .joinDifferent: join(model, .different)
+        case .recoverDevices: recover(model, [side("one", devices)], .devices)
+        case .recoverSides: recover(model, [side("one", devices), side("two", Array(devices.suffix(1)))], .sides)
+        case .settle: SettleView(model: model) { _ in }
+        default: RecoverView(model: model) { _ in }
+        }
+    }
+
+    private func join(_ model: SyncModel, _ step: JoinFlow.Step) -> some View { JoinView(model: model, flow: JoinFlow(model, step: step), recover: {}) { _ in } }
+
+    private func recover(_ model: SyncModel, _ sides: [KeyringSide], _ step: RecoverFlow.Step) -> some View {
+        RecoverView(model: model, flow: RecoverFlow(model, sides: sides, step: step)) { _ in }
+    }
+
+    private func side(_ id: String, _ devices: [SyncDevice]) -> KeyringSide {
+        // What isn't read before recovering isn't shown.
+        let unread = devices.map { SyncDevice(id: $0.id, name: $0.name, kind: $0.kind, isThisDevice: false, addedAt: $0.addedAt, lastSynced: nil) }
+        return KeyringSide(id: id, changedAt: Self.now - 86400, devices: unread, onEverySide: Set(unread.map(\.id)))
+    }
+}
+#endif

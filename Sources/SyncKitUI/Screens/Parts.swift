@@ -1,0 +1,274 @@
+#if canImport(SwiftUI)
+import CoreImage.CIFilterBuiltins
+import SwiftUI
+import SyncKit
+
+/// One step of a sheet: a title, what goes with it, and its buttons below.
+struct StepPage<Content: View, Buttons: View>: View {
+    let title: String
+    var text: String?
+    @ViewBuilder var content: Content
+    @ViewBuilder var buttons: Buttons
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(title).font(.title.bold()).accessibilityAddTraits(.isHeader)
+                    if let text { Text(text).foregroundStyle(.secondary) }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                content
+            }
+            .frame(maxWidth: 480, alignment: .leading)
+            .padding(20)
+            .frame(maxWidth: .infinity)
+        }
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 10) { buttons }
+                .frame(maxWidth: 480)
+                .padding(.horizontal, 20).padding(.vertical, 12)
+                .frame(maxWidth: .infinity)
+                .background(Color.page)
+        }
+        .background(Color.page)
+    }
+}
+
+extension Color {
+    /// Behind cards and lists.
+    static var page: Color {
+        #if os(iOS)
+        Color(uiColor: .systemGroupedBackground)
+        #else
+        Color(nsColor: .windowBackgroundColor)
+        #endif
+    }
+
+    /// A card on ``page``.
+    static var card: Color {
+        #if os(iOS)
+        Color(uiColor: .secondarySystemGroupedBackground)
+        #else
+        Color.primary.opacity(0.05)
+        #endif
+    }
+
+    /// A group of characters on a ``card``.
+    static var chip: Color {
+        #if os(iOS)
+        page
+        #else
+        Color.primary.opacity(0.06)
+        #endif
+    }
+}
+
+/// A button as wide as its page.
+struct WideButton: View {
+    let title: String
+    var isProminent = true
+    var isWorking = false
+    let action: () -> Void
+
+    var body: some View {
+        if isProminent { button.buttonStyle(.borderedProminent) } else { button.buttonStyle(.bordered) }
+    }
+
+    private var button: some View {
+        Button(action: action) {
+            ZStack {
+                Text(title).fontWeight(.semibold).opacity(isWorking ? 0 : 1)
+                if isWorking { ProgressView().controlSize(.small) }
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .controlSize(.large)
+        .disabled(isWorking)
+    }
+}
+
+/// A line that says what is being waited for.
+struct WaitingLine: View {
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            ProgressView().controlSize(.small)
+            Text(text).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44)
+    }
+}
+
+struct FootNote: View {
+    let text: String
+
+    var body: some View { Text(text).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth: .infinity) }
+}
+
+/// The six digits that both devices show.
+struct NumberCard: View {
+    let number: String
+
+    var body: some View {
+        Text(verbatim: "\(number.prefix(3)) \(number.dropFirst(3))")
+            .font(.system(size: 48, weight: .bold)).monospacedDigit().minimumScaleFactor(0.5).lineLimit(1)
+            .frame(maxWidth: .infinity).padding(.vertical, 26)
+            .background(Color.card, in: .rect(cornerRadius: 16))
+            .accessibilityElement().accessibilityLabel(number.map(String.init).joined(separator: " "))
+    }
+}
+
+/// A code in groups of four.
+struct CodeGroups: View {
+    let groups: [String]
+    let columns: Int
+    var font = Font.title3
+
+    var body: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: columns), spacing: 8) {
+            ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
+                Text(verbatim: group).font(font.monospaced().weight(.semibold)).minimumScaleFactor(0.5).lineLimit(1)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(Color.chip, in: .rect(cornerRadius: 10))
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(groups.joined().map(String.init).joined(separator: " "))
+    }
+}
+
+/// A field for a pairing code or a recovery code.
+struct CodeField: View {
+    let label: String
+    let example: String
+    @Binding var text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(label).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+            TextField(label, text: $text, prompt: Text(verbatim: example), axis: .vertical)
+                .textFieldStyle(.plain).lineLimit(1...3)
+                .font(.body.monospaced())
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.characters)
+                #endif
+                .padding(16)
+                .background(Color.card, in: .rect(cornerRadius: 14))
+                .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(.secondary.opacity(0.6)) }
+        }
+    }
+}
+
+struct QRCode: View {
+    let content: String
+
+    var body: some View {
+        if let image {
+            Image(decorative: image, scale: 1).interpolation(.none).resizable().scaledToFit()
+                .accessibilityElement().accessibilityLabel("Code for the new device to scan")
+        }
+    }
+
+    private var image: CGImage? {
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = Data(content.utf8)
+        filter.correctionLevel = "M"
+        return filter.outputImage.flatMap { CIContext().createCGImage($0, from: $0.extent) }
+    }
+}
+
+/// The symbol of a row. All are as wide, so that the texts line up.
+struct RowSymbol: View {
+    let name: String
+
+    var body: some View { Image(systemName: name).frame(width: 28).accessibilityHidden(true) }
+}
+
+/// A device in a list.
+struct DeviceRow: View {
+    let device: SyncDevice
+    let detail: String
+    var thisDevice = "device"
+
+    var body: some View {
+        Label {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(device.isThisDevice ? "This \(thisDevice)" : device.name.isEmpty ? "A device" : device.name).foregroundStyle(.primary)
+                Text(detail).font(.subheadline).foregroundStyle(.secondary)
+            }
+        } icon: { RowSymbol(name: SyncText.symbol(device.kind)) }
+    }
+}
+
+extension View {
+    /// An alert that is there while `error` is.
+    func errorAlert(_ error: Binding<String?>) -> some View {
+        alert("That didn’t work", isPresented: Binding { error.wrappedValue != nil } set: { if !$0 { error.wrappedValue = nil } }) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(error.wrappedValue ?? "") }
+    }
+
+    /// The sheets behind the shared screens. `closed` is called with one that
+    /// did its work.
+    func syncSheets(_ model: SyncModel, _ sheet: Binding<SyncSheet?>, closed: @escaping @MainActor (SyncSheet) -> Void = { _ in }) -> some View {
+        self.sheet(item: sheet) { shown in
+            SheetContent(model: model, sheet: shown) { finished in
+                sheet.wrappedValue = nil
+                if finished { closed(shown) }
+            }
+            #if os(macOS)
+            .frame(width: 480, height: 600)
+            #endif
+        }
+    }
+}
+
+private struct SheetContent: View {
+    let model: SyncModel
+    @State var sheet: SyncSheet
+    /// Called with whether the sheet did its work.
+    let close: @MainActor (Bool) -> Void
+
+    init(model: SyncModel, sheet: SyncSheet, close: @escaping @MainActor (Bool) -> Void) {
+        (self.model, self.close) = (model, close)
+        _sheet = State(initialValue: sheet)
+    }
+
+    var body: some View {
+        NavigationStack {
+            switch sheet {
+            case .turnOn: NewCodeView(model: model, purpose: .turnOn, join: { sheet = .join }, close: close)
+            case .join: JoinView(model: model, recover: { sheet = .recover }, close: close)
+            case .recover: RecoverView(model: model, close: close)
+            case .addDevice: AddDeviceView(model: model, close: close)
+            case .settle: SettleView(model: model, close: close)
+            case .recoveryCode: RecoveryCodeView(model: model, close: close)
+            case .device(let id): DeviceView(model: model, id: id, close: close)
+            }
+        }
+    }
+}
+
+/// Cancel or Done, where the system puts them.
+struct CloseButton: ToolbarContent {
+    var title = "Cancel"
+    let action: () -> Void
+
+    var body: some ToolbarContent {
+        ToolbarItem(placement: title == "Cancel" ? .cancellationAction : .confirmationAction) { Button(title, action: action) }
+    }
+}
+
+extension View {
+    /// The title of a sheet's page.
+    func sheetTitle(_ title: String) -> some View {
+        navigationTitle(title)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+    }
+}
+#endif

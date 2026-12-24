@@ -13,7 +13,8 @@ End-to-end encrypted sync for the j23n apps; the README says what it does and ho
 - **Nothing readable on the disk.** What this device keeps goes into the database or a `BlobFile`, never into a plain file.
 - Everything builds and tests on Linux. Apple-only code goes inside `#if canImport(Darwin)`, `#if canImport(CryptoKit)` or `#if canImport(CloudKit)`, and only a Mac checks it: run `tools/ci-macos.sh` there. GitHub's CI starts only by hand.
 - **Every step is one transaction** (`Replica.change`), with the objects it sends in the outbox. The app can stop anywhere.
-- **What an app shows** is the table in the README. A new field of `SyncReport` or a new error that the person has to act on gets a row there in the same commit.
+- **What an app shows** is the table in the README. A new field of `SyncReport` or a new error that the person has to act on gets a row there and a card in `SyncCards` in the same commit.
+- **`SyncKitUI` has the screens, and the apps don't have their own.** What it says about an app comes from `SyncAppInfo` and `SyncService`. A type there that needs SwiftUI goes into `Screens/`; the steps and the cards build and are tested on Linux. Look at the pictures after changing a screen: `tools/sample.sh pictures <folder>` on a Mac, or GitHub's CI started with `pictures`.
 - **The store lies about nothing but shows things late.** Never take a missing object as proof that it was deleted, and never throw a device's edits away because the store lacks something.
 - Automerge: never give two different changes the same actor and number (`SyncEngine.actor`). Object IDs of one document mean nothing in another. Don't use `forkAt`: it crashes on some histories in 0.7.2.
 - No force unwraps outside tests. Swift 6 language mode, no warnings. Swift Testing.

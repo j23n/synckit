@@ -58,7 +58,7 @@ public actor SyncEngine {
     /// After this long without a read marker, a device shows as quiet.
     static let quietAfter: TimeInterval = 14 * 86400
 
-    let app: SyncApp
+    package let app: SyncApp
     let folder: URL
     /// The whole store: every vault, and the pairing messages.
     let store: any ObjectStore

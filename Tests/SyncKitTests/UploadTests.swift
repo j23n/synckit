@@ -10,10 +10,14 @@ actor FarStore: ObjectStore {
     private(set) var most = 0
     private(set) var blobs: [String] = []
     var failsAt: Int?
+    /// Holds the first objects until this many are on their way at once. A busy
+    /// computer may not start the second before the first has gone through.
+    var gathers = 0
 
     init(_ base: any ObjectStore) { self.base = base }
 
     func fail(at count: Int?) { failsAt = count }
+    func gather(_ count: Int) { gathers = count }
 
     func create(_ name: String, _ data: Data) async throws {
         guard name.hasPrefix("blob/") else { return try await base.create(name, data) }
@@ -21,6 +25,7 @@ actor FarStore: ObjectStore {
         most = max(most, now)
         defer { now -= 1 }
         try await Task.sleep(for: .milliseconds(20))
+        for _ in 0..<1000 where most < gathers { try await Task.sleep(for: .milliseconds(20)) }
         if let failsAt, taken >= failsAt { throw ObjectStoreError.unavailable("No connection") }
         taken += 1
         try await base.create(name, data)
@@ -46,6 +51,7 @@ actor FarStore: ObjectStore {
             references.append(try await mac.engine.attach(content(size, seed: UInt8(number)), to: entityID("photo:\(number)"), as: "file"))
         }
         try await mac.sync()
+        await store.gather(3)
         #expect(try await mac.engine.uploadBlobs(atOnce: 3) == 6)
         #expect(await store.most == 3)
         // The vault's ID comes after `blob/` in the store.

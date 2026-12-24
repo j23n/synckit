@@ -8,3 +8,6 @@ DerivedData/
 # The Linux build of Automerge (tools/automerge-linux/setup.sh)
 Packages/
 .deps/
+
+# XcodeGen makes it from Sample/project.yml
+Sample/Sample.xcodeproj/

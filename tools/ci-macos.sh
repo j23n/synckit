@@ -4,5 +4,5 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 swift test
-xcodebuild build -quiet -scheme SyncKit -destination 'generic/platform=iOS Simulator' \
+xcodebuild build -quiet -scheme SyncKit-Package -destination 'generic/platform=iOS Simulator' \
   -derivedDataPath .build/DerivedData CODE_SIGNING_ALLOWED=NO

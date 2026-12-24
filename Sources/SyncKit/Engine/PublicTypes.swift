@@ -16,6 +16,12 @@ public struct SyncDevice: Identifiable, Sendable, Equatable {
         (id, name, kind, addedAt) = (entry.id, details?.name ?? "", details?.kind ?? "", entry.addedAt)
         (self.isThisDevice, self.lastSynced) = (isThisDevice, lastSynced)
     }
+
+    /// One that isn't in any vault, for previews, tests and pictures.
+    public init(id: String, name: String, kind: String, isThisDevice: Bool, addedAt: Date, lastSynced: Date?) {
+        (self.id, self.name, self.kind, self.addedAt) = (id, name, kind, addedAt)
+        (self.isThisDevice, self.lastSynced) = (isThisDevice, lastSynced)
+    }
 }
 
 /// A new device's request, already proven to come from whoever has the code.
@@ -84,11 +90,11 @@ public struct SyncReport: Sendable, Equatable {
     /// The devices that wrote those objects. If it's always the same one,
     /// something may be wrong with it: removing it ends the wait. If there are
     /// several, remove one after the other.
-    public internal(set) var waitingFor: Set<String> = []
+    public package(set) var waitingFor: Set<String> = []
     var isWaiting = false
     /// Whether another device wrote something that only a newer version of the
     /// app can read. Ask the person to update it. Nothing is lost meanwhile.
-    public internal(set) var needsNewerApp = false
+    public package(set) var needsNewerApp = false
     /// The last of the changes in this report.
     var lastChange = 0
     /// The keyring doesn't have this device: another change made at the same
@@ -149,6 +155,10 @@ public struct KeyringSide: Identifiable, Sendable, Equatable {
     /// several sides: a stolen device may have added others to its own, with
     /// any name.
     public let onEverySide: Set<String>
+
+    package init(id: String, changedAt: Date, devices: [SyncDevice], onEverySide: Set<String>) {
+        (self.id, self.changedAt, self.devices, self.onEverySide) = (id, changedAt, devices, onEverySide)
+    }
 }
 
 /// Another vault for the same app, found soon after this device set one up.
@@ -159,4 +169,6 @@ public struct OtherVault: Sendable, Equatable {
     /// version 1 has the lower ID. It then joins with
     /// ``SyncEngine/requestToJoin(with:keepingEdits:)``.
     public let wins: Bool
+
+    package init(vault: String, wins: Bool) { (self.vault, self.wins) = (vault, wins) }
 }

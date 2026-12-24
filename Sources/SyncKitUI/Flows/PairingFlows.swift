@@ -1,0 +1,224 @@
+import Foundation
+import Observation
+import SyncKit
+
+// The steps behind the sheets, without any views. Each is made when its sheet
+// opens, and `cancel()` is called when the person leaves it.
+
+/// Adds this device to a library, with the code that another device shows.
+@Observable
+@MainActor
+final class JoinFlow {
+    enum Step: Equatable {
+        case code
+        /// What to do with what's here.
+        case question(SyncJoinQuestion)
+        /// Looking for the other device.
+        case looking
+        /// Both devices show it. The person says whether they're the same.
+        case number(String)
+        /// The person has to confirm it on the other device, too.
+        case approval
+        case different
+        case joined
+    }
+
+    var typed = ""
+    var error: String?
+    private(set) var step = Step.code
+    private(set) var isWorking = false
+
+    @ObservationIgnored private let model: SyncModel
+    @ObservationIgnored private var code: PairingCode?
+    @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var appID: String?
+
+    init(_ model: SyncModel, step: Step = .code) { (self.model, self.step) = (model, step) }
+
+    var canContinue: Bool { step == .code && !isWorking && typed.filter { !$0.isWhitespace && $0 != "-" }.count >= 20 }
+
+    /// Reads what the person typed.
+    func submit() async {
+        guard canContinue else { return }
+        if await !use(typed) { error = "That isn’t a code from \(model.app.name). Check it and try again." }
+    }
+
+    /// Goes on with a typed or scanned code. `false` when it can't be one.
+    @discardableResult
+    func use(_ text: String) async -> Bool {
+        guard step == .code, !isWorking, let service = model.service else { return false }
+        isWorking = true
+        defer { isWorking = false }
+        guard let code = PairingCode(text, app: await service.appID) else { return false }
+        self.code = code
+        let question = await service.joinQuestion()
+        if question == .none { begin(keepingEdits: true) } else { step = .question(question) }
+        return true
+    }
+
+    /// - Parameter keepingEdits: whether what's here goes into the library.
+    func begin(keepingEdits: Bool) {
+        guard let code, let service = model.service else { return }
+        step = .looking
+        task?.cancel()
+        task = Task { [weak self] in await self?.join(service, code, keepingEdits) }
+    }
+
+    private func join(_ service: any SyncService, _ code: PairingCode, _ keepingEdits: Bool) async {
+        var hasAsked = false
+        while !Task.isCancelled {
+            do {
+                if !hasAsked {
+                    // Files that only the library it leaves has would be lost.
+                    if await service.phase == .on { try await service.fetchEverything() }
+                    try await service.requestToJoin(with: code, keepingEdits: keepingEdits)
+                    hasAsked = true
+                }
+                let progress = try await service.continueJoining(with: code)
+                guard !Task.isCancelled else { return }
+                switch progress {
+                case .waiting: break
+                // The person may have confirmed it while this ran.
+                case .confirm(let number): if step != .approval { step = .number(number) }
+                case .waitingForApproval: step = .approval
+                case .joined:
+                    step = .joined
+                    await model.changedVault(joined: true)
+                    return
+                }
+            } catch ObjectStoreError.unavailable(let reason) where ![CloudKitObjectStore.signedOut, CloudKitObjectStore.storageFull].contains(reason) {
+                // Offline for a moment.
+            } catch {
+                guard !Task.isCancelled else { return }
+                await service.cancelJoining()
+                step = .code
+                self.error = model.text.text(for: error)
+                return
+            }
+            try? await Task.sleep(for: model.pairingInterval)
+        }
+    }
+
+    /// The person says that both devices show the same number.
+    func confirm() async {
+        guard case .number = step, let code, let service = model.service else { return }
+        step = .approval
+        do { try await service.confirmJoining(with: code) } catch {
+            await stop(at: .code)
+            self.error = model.text.text(for: error)
+        }
+    }
+
+    func isDifferent() async { await stop(at: .different) }
+
+    /// Starts again with another code.
+    func restart() { (step, typed, code) = (.code, "", nil) }
+
+    func cancel() async {
+        guard step != .joined else { return }
+        await stop(at: .code)
+    }
+
+    private func stop(at step: Step) async {
+        task?.cancel()
+        self.step = step
+        await model.service?.cancelJoining()
+    }
+}
+
+/// Shows a code for a new device, and adds the device.
+@Observable
+@MainActor
+final class AddDeviceFlow {
+    struct New: Equatable {
+        var name: String
+        var kind: String
+        var number: String
+    }
+
+    enum Step: Equatable {
+        case code(PairingCode)
+        case expired
+        /// The new device has the code. Both show the number.
+        case number(New)
+        case added(String)
+    }
+
+    private(set) var step: Step?
+    private(set) var isWorking = false
+    var error: String?
+
+    @ObservationIgnored private let model: SyncModel
+    @ObservationIgnored private var code: PairingCode?
+    @ObservationIgnored private var request: JoinRequest?
+    @ObservationIgnored private var offeredAt = Date()
+    @ObservationIgnored private var task: Task<Void, Never>?
+
+    init(_ model: SyncModel, step: Step? = nil) { (self.model, self.step) = (model, step) }
+
+    /// Shows a new code, which makes an earlier one useless.
+    func begin() async {
+        guard let service = model.service else { return }
+        await withdraw()
+        let new = PairingCode(app: await service.appID), now = model.clock()
+        (code, request, offeredAt, step) = (new, nil, now, .code(new))
+        task = Task { [weak self] in await self?.wait(service, for: new, now) }
+    }
+
+    private func wait(_ service: any SyncService, for code: PairingCode, _ offeredAt: Date) async {
+        while !Task.isCancelled {
+            do {
+                if let request = try await service.joinRequest(for: code, offeredAt: offeredAt) {
+                    guard !Task.isCancelled else { return }
+                    self.request = request
+                    step = .number(New(name: request.name, kind: request.kind, number: request.confirmation))
+                    return
+                }
+            } catch SyncError.codeExpired {
+                if !Task.isCancelled { step = .expired }
+                return
+            } catch SyncError.notReady {
+                // It waits for something that the store doesn't show yet.
+                await model.sync()
+            } catch is ObjectStoreError {
+                // Offline for a moment.
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.error = error as? SyncError == .untrusted("commit") || error as? SyncError == .untrusted("request")
+                    ? "Something else used the code, so it doesn’t count any more. Try again with a new one." : model.text.text(for: error)
+                step = .expired
+                return
+            }
+            try? await Task.sleep(for: model.pairingInterval)
+        }
+    }
+
+    func approve() async {
+        guard case .number(let new) = step, let request, let code, let service = model.service, !isWorking else { return }
+        isWorking = true
+        defer { isWorking = false }
+        guard await model.confirmsOwner("Add “\(new.name)” to your devices") else { return }
+        do {
+            try await service.approve(request, for: code, offeredAt: offeredAt)
+            step = .added(new.name)
+            await model.sync()
+        } catch {
+            self.error = model.text.text(for: error)
+            // Without a connection, the same device can be approved again.
+            if !(error is ObjectStoreError) { await begin() }
+        }
+    }
+
+    /// Different numbers, or the person left.
+    func cancel() async {
+        if case .added = step { return }
+        await withdraw()
+    }
+
+    private func withdraw() async {
+        task?.cancel()
+        guard let code, let service = model.service else { return }
+        self.code = nil
+        try? await service.cancelOffer(code)
+    }
+}

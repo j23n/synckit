@@ -1,0 +1,110 @@
+import Foundation
+import SyncKit
+
+/// What the shared screens say, and what an app says about SyncKit's errors.
+public struct SyncText: Sendable {
+    let app: SyncAppInfo
+    /// `iPhone`, `iPad` or `Mac`.
+    let device: String
+
+    @MainActor public init(app: SyncAppInfo) { self.init(app: app, device: Self.deviceNoun) }
+
+    init(app: SyncAppInfo, device: String) { (self.app, self.device) = (app, device) }
+
+    /// `iPhone`, `iPad` or `Mac`, for a device's kind.
+    static func noun(_ kind: String) -> String {
+        switch kind.lowercased() {
+        case "mac": "Mac"
+        case "ipad": "iPad"
+        case "iphone": "iPhone"
+        default: "device"
+        }
+    }
+
+    static func symbol(_ kind: String) -> String {
+        switch kind.lowercased() {
+        case "mac": "laptopcomputer"
+        case "ipad": "ipad"
+        default: "iphone"
+        }
+    }
+
+    // MARK: Errors
+
+    /// What to tell the person when something throws `error`: an edit, a
+    /// download, or anything on these screens.
+    public func text(for error: any Error) -> String {
+        switch error {
+        case let error as SyncError: text(for: error)
+        case ObjectStoreError.unavailable(CloudKitObjectStore.storageFull): "Your iCloud storage is full."
+        case ObjectStoreError.unavailable(CloudKitObjectStore.signedOut): "Sign in to iCloud on this \(device) first."
+        case ObjectStoreError.unavailable(let reason): Self.sentence(reason)
+        case is ObjectStoreError: "Another device changed something at the same moment. Try again."
+        case is CloudDataCleared: "\(app.name)’s data was deleted from your iCloud. Sync asks whether to go on."
+        case is CloudAccountChanged: "Another iCloud account is signed in. Sync asks whether to use it."
+        case _ where isKeychainFailure(error): "The keys for your library can’t be read right now. Unlock this \(device) and try again."
+        default: Self.sentence(error.localizedDescription)
+        }
+    }
+
+    private func isKeychainFailure(_ error: any Error) -> Bool {
+        #if canImport(Security)
+        error is KeychainSecretStore.Failure
+        #else
+        false
+        #endif
+    }
+
+    private func text(for error: SyncError) -> String {
+        switch error {
+        case .alreadySetUp: "Your iCloud already has a \(app.name) library. Join it from this \(device)."
+        case .notSetUp: "This \(device) isn’t set up for sync."
+        case .notReady: "This \(device) is still reading what your other devices have. Try again in a moment."
+        case .thisDevice: "A device can’t remove itself. Remove it on another one."
+        case .removed: "This \(device) was removed on another device."
+        case .wrongCode: "That recovery code doesn’t open your library. It may have been changed on another device."
+        case .codeExpired: "The code has expired or was used already. Start again with a new one."
+        case .untrusted: "The other device’s answer couldn’t be checked. Start again with a new code."
+        case .incomplete, .keyringIncomplete: "iCloud doesn’t show everything your devices wrote yet. Try again later."
+        case .notOnEverySide: "One of those devices can’t be kept. Leave it out, and add it again afterwards."
+        case .needsNewerApp: "Another device has a newer version of \(app.name). Update it on this \(device)."
+        case .keyringStalemate: "Your devices removed each other. Your recovery code settles it."
+        case .deleted: "This was deleted on another device."
+        case .tooLarge: "This holds too much to sync. Split it into smaller parts."
+        case .unsound: "This change couldn’t be saved."
+        case .inUse: "\(app.name) is already open on this \(device)."
+        case .unreadableCopy: "The library on this \(device) can’t be opened, because its key is missing."
+        case .contentLost: "A file on this \(device) is damaged. Add it again."
+        case .notUploadedYet: "This file is still on the device that added it. Open \(app.name) there."
+        case .notDownloaded: "This file isn’t on this \(device) yet."
+        case .damaged, .unknownKeyring, .replaced: "Something in your iCloud is damaged or hasn’t arrived yet. Try again later."
+        }
+    }
+
+    static func sentence(_ text: String) -> String {
+        guard let last = text.last else { return "Something went wrong. Try again." }
+        return ".!?…".contains(last) ? text : text + "."
+    }
+
+    // MARK: Times and sizes
+
+    /// `just now`, `at 14:02`, `yesterday` or `14 June`, for after `Synced`.
+    static func moment(_ date: Date, now: Date, calendar: Calendar = .current, locale: Locale = .current) -> String {
+        if now.timeIntervalSince(date) < 60 { return "just now" }
+        var style = Date.FormatStyle(date: .omitted, time: .omitted, locale: locale, calendar: calendar, timeZone: calendar.timeZone)
+        if calendar.isDate(date, inSameDayAs: now) { return "at " + date.formatted(style.hour().minute()) }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) { return "yesterday" }
+        style = style.day().month(.wide)
+        return date.formatted(calendar.isDate(date, equalTo: now, toGranularity: .year) ? style : style.year())
+    }
+
+    /// The number and its unit stay on one line.
+    static func size(_ bytes: Int64) -> String { bytes.formatted(.byteCount(style: .file)).replacing(" ", with: "\u{a0}") }
+
+    static func files(_ count: Int) -> String { count == 1 ? "1 file" : "\(count.formatted()) files" }
+}
+
+extension SyncText {
+    /// `iPhone`, `iPad` or `Mac`: what the screens call this device.
+    @MainActor public static var deviceNoun: String { noun(deviceKind) }
+}

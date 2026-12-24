@@ -258,11 +258,24 @@ struct SyncCards {
 }
 
 /// The first line of ``SyncView``: whether everything is where it should be.
-struct SyncHeadline: Equatable {
-    enum Kind: Equatable { case good, busy, waits }
-    var kind: Kind
-    var title: String
-    var detail: String?
+/// An app can show it elsewhere too, such as in a sidebar
+/// (``SyncModel/headline``).
+public struct SyncHeadline: Sendable, Equatable {
+    public enum Kind: Sendable, Equatable {
+        /// Everything is up to date.
+        case good
+        /// Something is on its way.
+        case busy
+        /// Changes or files wait, because the last try didn't work or the
+        /// person has to decide something.
+        case waits
+    }
+
+    public let kind: Kind
+    /// Such as `Up to date` or `126 files left to upload`.
+    public let title: String
+    /// Such as `Synced just now`, or why something waits.
+    public let detail: String?
 
     init(_ status: SyncStatus, isSyncing: Bool, isPaused: Bool, now: Date, device: String) {
         let synced = status.lastSynced.map { "Synced \(SyncText.moment($0, now: now))" }
@@ -279,7 +292,7 @@ struct SyncHeadline: Equatable {
             (kind, title, detail) = (.busy, "Getting your library", "You can’t change anything here until it has arrived.")
         } else if left > 0 {
             let reason: String? = if case .waits(let reason)? = status.transferTrouble { reason } else if case .other(let reason)? = status.transferTrouble { reason } else { nil }
-            (kind, title, detail) = (reason == nil ? .busy : .waits, "\(SyncText.files(left)) left to upload", reason ?? "You can go on using the app.")
+            (kind, title, detail) = (status.transferTrouble == nil ? .busy : .waits, "\(SyncText.files(left)) left to upload", reason ?? "You can go on using the app.")
         } else if let download {
             (kind, title, detail) = (.busy, "Getting your files", "\(download.done.formatted()) of \(download.total.formatted()) \(download.unit)")
         } else if isSyncing || status.lastSynced == nil {

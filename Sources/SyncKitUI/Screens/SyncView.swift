@@ -110,7 +110,7 @@ public struct SyncView<Questions: View, Options: View>: View {
 
     @ViewBuilder private var on: some View {
         Section {
-            HeadlineRow(headline: model.headline)
+            if let headline = model.headline { HeadlineRow(headline: headline) }
             Button("Sync Now") { Task { await model.sync() } }.disabled(model.isSyncing)
         }
         questions

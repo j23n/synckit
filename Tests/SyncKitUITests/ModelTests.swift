@@ -26,8 +26,9 @@ struct ModelTests {
         mac.store.fail(ObjectStoreError.unavailable("No connection"))
         await mac.model.sync()
         #expect(mac.cards.isEmpty)
-        #expect(mac.model.headline.title == "Changes wait on this Mac")
-        #expect(mac.model.headline.detail == "No connection. It’s tried again by itself.")
+        #expect(mac.model.headline?.kind == .waits)
+        #expect(mac.model.headline?.title == "Changes wait on this Mac")
+        #expect(mac.model.headline?.detail == "No connection. It’s tried again by itself.")
     }
 
     @Test(arguments: ["cleared", "account"])
@@ -203,6 +204,10 @@ struct CardTests {
         #expect(headline().title == "Up to date" && headline().detail == "Synced just now")
         status.transfers = SyncTransfers(uploadsLeft: 126, download: SyncProgress(done: 86, total: 212, unit: "songs"))
         #expect(headline().title == "126 files left to upload")
+        #expect(headline().kind == .busy)
+        status.transferTrouble = .storageFull
+        #expect(headline().kind == .waits)
+        status.transferTrouble = nil
         status.transfers.uploadsLeft = 0
         #expect(headline().detail == "86 of 212 songs")
         status.transfers.download?.done = 212

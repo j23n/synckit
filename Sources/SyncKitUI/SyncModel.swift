@@ -42,6 +42,16 @@ public final class SyncModel {
 
     public private(set) var isSyncing = false
 
+    /// The first line of ``SyncView``, such as `Up to date` or why the last
+    /// sync didn't work. `nil` while sync is off or this device was removed.
+    public var headline: SyncHeadline? {
+        guard isOn else { return nil }
+        return SyncHeadline(status, isSyncing: isSyncing, isPaused: isPaused, now: clock(), device: text.device)
+    }
+
+    /// The files that are still on their way, as the service last said.
+    public var transfers: SyncTransfers { status.transfers }
+
     /// Whether ``start()`` has read what's here.
     public private(set) var hasStarted = false
 
@@ -109,9 +119,6 @@ public final class SyncModel {
     }
 
     var cards: [SyncCard] { SyncCards(text: text, status: status, now: clock()).all }
-    var headline: SyncHeadline {
-        SyncHeadline(status, isSyncing: isSyncing, isPaused: isPaused, now: clock(), device: text.device)
-    }
 
     // MARK: Running
 

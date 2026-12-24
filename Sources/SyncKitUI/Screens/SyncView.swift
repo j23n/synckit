@@ -34,10 +34,15 @@ public struct SyncView<Questions: View, Options: View>: View {
         Form {
             ForEach(model.cards) { card in CardSection(card: card, perform: perform) }
             ForEach(model.appCards) { card in CardSection(card: card, perform: perform) }
-            if !model.status.hasStore { noStore } else {
+            if !model.status.hasStore {
+                questions
+                noStore
+            } else {
                 switch model.status.phase {
                 case .off: off
-                case .removed: recovery
+                case .removed:
+                    questions
+                    recovery
                 case .on, .catchingUp: on
                 }
             }
@@ -90,7 +95,11 @@ public struct SyncView<Questions: View, Options: View>: View {
 
     private var offText: String {
         let size = model.status.contents?.bytes.map { " It needs about \(SyncText.size($0)) of your iCloud storage." } ?? ""
-        return "Your \(app.content) \(app.isOrAre) only on this \(device). Sync brings \(app.itOrThem) to all your devices through your iCloud. It’s end-to-end encrypted, so only your devices can read it.\(size)"
+        if model.foundLibrary == true, !model.status.staysApart {
+            return "Your iCloud already has a \(app.name) library, and this \(device) isn’t in it. Join it from here. If you turn on sync instead, you have two libraries that don’t mix."
+        }
+        let place = model.libraryPlace ?? "Your \(app.content) \(app.isOrAre) only on this \(device)."
+        return "\(place) Sync brings \(app.itOrThem) to all your devices through your iCloud. It’s end-to-end encrypted, so only your devices can read it.\(size)"
     }
 
     private var noStore: some View {

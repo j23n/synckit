@@ -89,9 +89,18 @@ public struct SyncOfferView: View {
     private var app: SyncAppInfo { model.app }
 
     public var body: some View {
-        // The sheet outlives the card, which goes once sync is on.
-        VStack(spacing: 0) { if model.offersSync { card } }
-            .syncSheets(model, $sheet)
+        // The sheet outlives the card, which goes once sync is on. Without
+        // both, there's no view that a stack would leave space for.
+        if model.offersSync || sheet != nil {
+            VStack(spacing: 0) { if model.offersSync { card } }
+                .syncSheets(model, $sheet)
+        }
+    }
+
+    private var text: String {
+        let offer = "Sync puts your \(app.content) on your other devices, and an encrypted copy in your iCloud."
+        if let place = model.libraryPlace { return "\(place) \(offer)" }
+        return app.isInBackups ? offer : offer + " Until then, there’s no backup."
     }
 
     private var card: some View {
@@ -99,8 +108,8 @@ public struct SyncOfferView: View {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: "icloud").font(.title2).foregroundStyle(.tint).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Only on this \(model.text.device)").font(.headline)
-                    Text("Sync puts your \(app.content) on your other devices, and an encrypted copy in your iCloud.\(app.isInBackups ? "" : " Until then, there’s no backup.")")
+                    Text(model.libraryPlace == nil ? "Only on this \(model.text.device)" : "Sync your \(app.content)").font(.headline)
+                    Text(text)
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
                 .fixedSize(horizontal: false, vertical: true)
@@ -170,6 +179,9 @@ public struct SyncArrivalView: View {
 }
 
 /// When the library on this device can't be opened: `SyncEngine.init` threw.
+/// In an app that keeps the library in files of its own, too
+/// (``SyncAppInfo/keepsOwnLibrary``), only sync can't, and this can go in place
+/// of ``SyncView``.
 public struct SyncOpeningFailureView: View {
     private let app: SyncAppInfo
     private let error: any Error
@@ -187,16 +199,25 @@ public struct SyncOpeningFailureView: View {
     }
 
     private var isUnreadable: Bool { error as? SyncError == .unreadableCopy }
+    private var device: String { SyncText.deviceNoun }
+
+    private var text: String {
+        let reason = SyncText(app: app).text(for: error)
+        if app.keepsOwnLibrary {
+            return "Your \(app.content) \(app.isOrAre) on this \(device) and \(app.isPlural ? "work" : "works") as usual, but \(app.isPlural ? "don’t" : "doesn’t") sync. \(reason)"
+                + (isUnreadable ? " That happens when it was moved from another device." : "")
+        }
+        return reason + (isUnreadable ? " That happens when it was moved from another device. If you have sync, join again to get your \(app.content) back. What this \(device) hadn’t sent is lost." : "")
+    }
 
     public var body: some View {
         VStack(spacing: 14) {
             Image(systemName: "exclamationmark.triangle").font(.system(size: 44)).foregroundStyle(.secondary).accessibilityHidden(true)
-            Text("Your library can’t be opened").font(.title2.bold())
-            Text(SyncText(app: app).text(for: error) + (isUnreadable ? " That happens when it was moved from another device. If you have sync, join again to get your \(app.content) back. What this \(SyncText.deviceNoun) hadn’t sent is lost." : ""))
-                .foregroundStyle(.secondary)
+            Text(app.keepsOwnLibrary ? "Sync can’t be opened" : "Your library can’t be opened").font(.title2.bold())
+            Text(text).foregroundStyle(.secondary)
             VStack(spacing: 10) {
                 WideButton(title: "Try Again", action: retry)
-                if isUnreadable { WideButton(title: "Start Again on This \(SyncText.deviceNoun)", isProminent: false) { asks = true } }
+                if isUnreadable { WideButton(title: app.keepsOwnLibrary ? "Set Up Sync Again" : "Start Again on This \(device)", isProminent: false) { asks = true } }
             }
             .frame(maxWidth: 360).padding(.top, 10)
         }
@@ -204,9 +225,9 @@ public struct SyncOpeningFailureView: View {
         .padding(32)
         .frame(maxWidth: 520)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .confirmationDialog("Start again without the library that’s here?", isPresented: $asks, titleVisibility: .visible) {
-            Button("Start Again", role: .destructive, action: startAgain)
-        } message: { Text("What was only on this \(SyncText.deviceNoun) is lost.") }
+        .confirmationDialog(app.keepsOwnLibrary ? "Set up sync again on this \(device)?" : "Start again without the library that’s here?", isPresented: $asks, titleVisibility: .visible) {
+            Button(app.keepsOwnLibrary ? "Set Up Again" : "Start Again", role: .destructive, action: startAgain)
+        } message: { Text(app.keepsOwnLibrary ? "Your \(app.content) \(app.isPlural ? "stay" : "stays") here. Then join your other devices again." : "What was only on this \(device) is lost.") }
     }
 }
 #endif

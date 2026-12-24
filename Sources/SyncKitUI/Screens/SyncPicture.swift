@@ -6,7 +6,7 @@ import SyncKit
 /// in Debug builds.
 public enum SyncPicture: String, CaseIterable, Sendable {
     case welcome, welcomeFound = "welcome-found", offer
-    case off, noCloud = "no-cloud", on, uploading, questions, returned, full, removed
+    case off, offFound = "off-found", noCloud = "no-cloud", on, uploading, questions, returned, full, removed
     case turnOn = "turn-on", recoveryCode = "recovery-code"
     case addDevice = "add-device", addNumber = "add-number", added
     case join, joinKeep = "join-keep", joinNumber = "join-number", joinDifferent = "join-different"
@@ -27,6 +27,12 @@ private struct PictureView: View {
 
     private var kind: String { SyncText.deviceKind }
 
+    private var ownLibrary: SyncAppInfo {
+        var app = app
+        app.keepsOwnLibrary = true
+        return app
+    }
+
     private var devices: [SyncDevice] {
         let day: TimeInterval = 86400, now = Self.now
         return [
@@ -43,8 +49,9 @@ private struct PictureView: View {
         switch picture {
         case .welcome: status.contents = nil
         case .welcomeFound: (status.contents, status.vaultExists) = (nil, true)
+        case .offFound: (status.contents, status.vaultExists) = (nil, true)
         case .noCloud: status.trouble = .signedOut
-        case .offer, .off, .turnOn, .join, .joinKeep, .joinNumber, .joinDifferent, .recover, .broken: break
+        case .offer, .off, .turnOn, .join, .joinKeep, .joinNumber, .joinDifferent, .recover, .broken, .brokenSync: break
         default:
             status.phase = picture == .arrival ? .catchingUp : picture == .removed ? .removed : .on
             status.devices = picture == .removed ? [] : devices
@@ -79,9 +86,10 @@ private struct PictureView: View {
         switch picture {
         case .welcome, .welcomeFound: SyncWelcomeView(model: model, icon: icon) {}
         case .offer: ScrollView { SyncOfferView(model: model).padding(16) }.background(Color.page)
-        case .off, .noCloud, .on, .uploading, .questions, .returned, .full, .removed: NavigationStack { SyncView(model: model) }
+        case .off, .offFound, .noCloud, .on, .uploading, .questions, .returned, .full, .removed: NavigationStack { SyncView(model: model) }
         case .arrival: SyncArrivalView(model: model)
         case .broken: SyncOpeningFailureView(app: app, error: SyncError.unreadableCopy, retry: {}, startAgain: {})
+        case .brokenSync: SyncOpeningFailureView(app: ownLibrary, error: SyncError.unreadableCopy, retry: {}, startAgain: {})
         default: NavigationStack { sheet(model) }
         }
     }

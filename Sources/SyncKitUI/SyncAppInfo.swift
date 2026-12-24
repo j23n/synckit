@@ -17,14 +17,20 @@ public struct SyncAppInfo: Sendable, Equatable {
     /// Whether a device's backup holds the library. SyncKit's own folder isn't
     /// in it.
     public var isInBackups: Bool
+    /// Whether the app keeps the library in files of its own, too. Then nothing
+    /// is lost when SyncKit's folder can't be opened, and
+    /// ``SyncOpeningFailureView`` says so.
+    public var keepsOwnLibrary: Bool
 
-    public init(name: String, tagline: String, content: String, isPlural: Bool, wayToSync: String = "open Settings, then Sync", isInBackups: Bool = false) {
+    public init(name: String, tagline: String, content: String, isPlural: Bool, wayToSync: String = "open Settings, then Sync", isInBackups: Bool = false,
+                keepsOwnLibrary: Bool = false) {
         self.name = name
         self.tagline = tagline
         self.content = content
         self.isPlural = isPlural
         self.wayToSync = wayToSync
         self.isInBackups = isInBackups
+        self.keepsOwnLibrary = keepsOwnLibrary
     }
 
     var isOrAre: String { isPlural ? "are" : "is" }

@@ -20,6 +20,11 @@ public final class SyncModel {
     /// person. They count in ``badge``.
     public var appQuestions = 0
 
+    /// Where the library is while sync is off, when it isn't only on this
+    /// device, such as `Your library is in iCloud Drive.` A whole sentence. The
+    /// screens say it instead of `Your music is only on this iPhone.`
+    public var libraryPlace: String?
+
     /// How many things need the person, for a dot on the way to ``SyncView``.
     public var badge: Int { cards.count + appCards.count + appQuestions }
 

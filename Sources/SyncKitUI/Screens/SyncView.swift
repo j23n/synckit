@@ -83,6 +83,17 @@ public struct SyncView<Questions: View, Options: View>: View {
                     Button { SystemSettings.openCloud() } label: { Text("Open Settings").onTint() }.buttonStyle(.borderedProminent)
                 }
             }
+        } else if let left = model.status.turnedOff, model.foundLibrary != false {
+            Section {
+                Hero(symbol: "icloud", title: "Sync is off", text: turnedOffText(left)) {
+                    Button { sheet = left == .alone ? .recover : .join } label: { Text(left == .alone ? "Use Recovery Code" : "Join Another Device").onTint() }
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+            Section {
+                if left == .alone { joinRow } else { recoveryRow }
+                Row(title: "Start a New Library", detail: "If you have neither another device nor the code", symbol: "plus") { sheet = .turnOn }
+            }
         } else {
             Section {
                 Hero(symbol: "icloud", title: "Sync is off", text: offText) {
@@ -90,10 +101,19 @@ public struct SyncView<Questions: View, Options: View>: View {
                 }
             }
             Section("Already syncing?") {
-                Row(title: "Join Another Device", detail: "With a code from that device", symbol: "iphone") { sheet = .join }
+                joinRow
                 recoveryRow
             }
         }
+    }
+
+    private var joinRow: some View {
+        Row(title: "Join Another Device", detail: "With a code from that device", symbol: "iphone") { sheet = .join }
+    }
+
+    private func turnedOffText(_ left: TurnedOff) -> String {
+        let here = "You turned it off on this \(device). Your \(app.content) \(app.isPlural ? "stay" : "stays") here, but changes don’t reach "
+        return here + (left == .alone ? "iCloud. To sync again, use your recovery code." : "your other devices. To sync again, join one of them.")
     }
 
     private var offText: String {
@@ -143,6 +163,9 @@ public struct SyncView<Questions: View, Options: View>: View {
         options
         Section {
             Row(title: "Recovery Code", detail: model.status.recoveryCodeSavedAt.map { "Saved \(SyncText.moment($0, now: model.clock()))" }, symbol: "key") { sheet = .recoveryCode }
+        }
+        Section {
+            Button("Turn Off Sync…", role: .destructive) { sheet = .turnOff }.disabled(model.status.phase != .on)
         }
     }
 

@@ -76,6 +76,10 @@ public protocol SyncService: Sendable {
     func start(savedCode code: RecoveryCode, besidesOthers: Bool) async throws
     /// Sets sync up again with a new code, on a device that is in the library.
     func startOver(savedCode code: RecoveryCode) async throws
+    /// Takes this device out of the library. What's on it stays. The files that
+    /// are only in the store were fetched before, unless the person didn't want
+    /// that.
+    func turnOff() async throws
 
     func requestToJoin(with code: PairingCode, keepingEdits: Bool) async throws
     func continueJoining(with code: PairingCode) async throws -> JoinProgress
@@ -187,6 +191,8 @@ extension SyncService {
         try await fetchEverything()
         try await start(savedCode: code, besidesOthers: true)
     }
+
+    public func turnOff() async throws { try await engine.turnOff() }
 
     public func requestToJoin(with code: PairingCode, keepingEdits: Bool) async throws { try await engine.requestToJoin(with: code, keepingEdits: keepingEdits) }
     public func continueJoining(with code: PairingCode) async throws -> JoinProgress { try await engine.continueJoining(with: code) }

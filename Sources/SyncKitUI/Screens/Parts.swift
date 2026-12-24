@@ -318,6 +318,7 @@ private struct SheetContent: View {
         NavigationStack {
             switch sheet {
             case .turnOn: NewCodeView(model: model, purpose: .turnOn, join: { sheet = .join }, close: close)
+            case .turnOff: TurnOffView(model: model, close: close)
             case .join: JoinView(model: model, recover: { sheet = .recover }, close: close)
             case .recover: RecoverView(model: model, close: close)
             case .addDevice: AddDeviceView(model: model, close: close)

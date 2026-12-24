@@ -8,6 +8,8 @@ public enum SyncPicture: String, CaseIterable, Sendable {
     case welcome, welcomeFound = "welcome-found", welcomeTint = "welcome-tint", offer
     case off, offFound = "off-found", noCloud = "no-cloud", on, onColor = "on-color", uploading, questions, returned, full, removed
     case turnOn = "turn-on", recoveryCode = "recovery-code"
+    case turnOff = "turn-off", turnOffAlone = "turn-off-alone", turnOffFetching = "turn-off-fetching", turnOffMissing = "turn-off-missing"
+    case turnedOff = "turned-off", turnedOffAlone = "turned-off-alone"
     case addDevice = "add-device", addNumber = "add-number", added
     case join, joinKeep = "join-keep", joinNumber = "join-number", joinDifferent = "join-different"
     case recover, recoverDevices = "recover-devices", recoverSides = "recover-sides", settle
@@ -53,6 +55,8 @@ private struct PictureView: View {
         case .welcomeFound: (status.contents, status.vaultExists) = (nil, true)
         case .offFound: (status.contents, status.vaultExists) = (nil, true)
         case .noCloud: status.trouble = .signedOut
+        case .turnedOff: (status.turnedOff, status.vaultExists) = (.shared, true)
+        case .turnedOffAlone: (status.turnedOff, status.vaultExists) = (.alone, true)
         case .offer, .off, .turnOn, .join, .joinKeep, .joinNumber, .joinDifferent, .recover, .broken, .brokenSync: break
         default:
             status.phase = picture == .arrival ? .catchingUp : picture == .removed ? .removed : .on
@@ -71,6 +75,7 @@ private struct PictureView: View {
             status.report.heldFor = ["old"]
             status.deviceNames = ["old": "Old iPhone"]
         case .settle: status.report.isKeyringDisputed = true
+        case .turnOffAlone: status.devices = Array(devices.prefix(1))
         case .returned, .returnedList:
             status.deviceNames = ["me": devices[0].name, "air": devices[1].name]
             for title in ["Blue Harbor", "Evening Train", "Paper Boats", "Quiet Hours", "Seven Bridges", "Slow Rain", "The Long Field"] {
@@ -90,7 +95,7 @@ private struct PictureView: View {
         case .welcomeTint:
             SyncWelcomeView(model: model, icon: icon) {}.background(Color.page).environment(\.syncTextOnTint, .black).tint(Color(red: 0.45, green: 0.85, blue: 0.8)).environment(\.colorScheme, .dark)
         case .offer: ScrollView { SyncOfferView(model: model).padding(16) }.background(Color.page)
-        case .off, .offFound, .noCloud, .on, .uploading, .questions, .returned, .full, .removed: NavigationStack { SyncView(model: model) }
+        case .off, .offFound, .noCloud, .on, .uploading, .questions, .returned, .full, .removed, .turnedOff, .turnedOffAlone: NavigationStack { SyncView(model: model) }
         case .onColor:
             NavigationStack { SyncView(model: model).scrollContentBackground(.hidden).background(Color(red: 0.93, green: 0.9, blue: 0.97)) }.environment(\.syncCardColor, .white).environment(\.colorScheme, .light)
         case .arrival: SyncArrivalView(model: model)
@@ -103,6 +108,10 @@ private struct PictureView: View {
     @ViewBuilder private func sheet(_ model: SyncModel) -> some View {
         switch picture {
         case .turnOn: NewCodeView(model: model, purpose: .turnOn, code: Self.code) { _ in }
+        case .turnOff: TurnOffView(model: model, flow: TurnOffFlow(model, step: .question, filesLeft: 38)) { _ in }
+        case .turnOffAlone: TurnOffView(model: model) { _ in }
+        case .turnOffFetching: TurnOffView(model: model, flow: TurnOffFlow(model, step: .fetching, filesLeft: 38)) { _ in }
+        case .turnOffMissing: TurnOffView(model: model, flow: TurnOffFlow(model, step: .missing, filesLeft: 38)) { _ in }
         case .recoveryCode: RecoveryCodeView(model: model) { _ in }
         case .addDevice: AddDeviceView(model: model, flow: AddDeviceFlow(model, step: .code(PairingCode(app: "made.up")))) { _ in }
         case .addNumber: AddDeviceView(model: model, flow: AddDeviceFlow(model, step: .number(.init(name: "iPad", kind: "ipad", number: "418207")))) { _ in }

@@ -89,7 +89,7 @@ public final class SyncModel {
 
     private enum Key {
         static let since = "SyncKitUI.since", apart = "SyncKitUI.staysApart", apartFrom = "SyncKitUI.apartFrom"
-        static let quiet = "SyncKitUI.quietKept", notNow = "SyncKitUI.notNow"
+        static let quiet = "SyncKitUI.quietKept", notNow = "SyncKitUI.notNow", turnedOff = "SyncKitUI.turnedOff"
     }
 
     /// - Parameters:
@@ -113,6 +113,7 @@ public final class SyncModel {
         status.since = defaults.dictionary(forKey: Key.since) as? [String: Date] ?? [:]
         status.staysApart = defaults.bool(forKey: Key.apart)
         status.apartFrom = Set(defaults.stringArray(forKey: Key.apartFrom) ?? [])
+        status.turnedOff = defaults.string(forKey: Key.turnedOff).flatMap(TurnedOff.init)
         status.quietKept = defaults.dictionary(forKey: Key.quiet) as? [String: Date] ?? [:]
     }
 
@@ -186,7 +187,8 @@ public final class SyncModel {
                 note(try await service.sync())
                 status.trouble = nil
             } catch SyncError.removed { status.trouble = nil } catch {
-                if !(error is CancellationError) {
+                // Not when sync was turned off meanwhile.
+                if !(error is CancellationError), await service.phase != .off {
                     status.trouble = SyncTrouble(error, text)
                     await service.failed(.sync, error)
                 }
@@ -259,8 +261,12 @@ public final class SyncModel {
         for id in named { new.deviceNames[id] = await service.deviceName(id) }
 
         // What the person did meanwhile counts.
-        (new.staysApart, new.apartFrom, new.quietKept) = (status.staysApart, status.apartFrom, status.quietKept)
+        (new.staysApart, new.apartFrom, new.quietKept, new.turnedOff) = (status.staysApart, status.apartFrom, status.quietKept, status.turnedOff)
         if phaseHolds > 0 { new.phase = status.phase }
+        if new.turnedOff != nil, new.phase != .off {
+            new.turnedOff = nil
+            defaults.removeObject(forKey: Key.turnedOff)
+        }
         if status != new { status = new }
     }
 
@@ -286,7 +292,7 @@ public final class SyncModel {
             try await service.transfer()
             status.transferTrouble = nil
         } catch {
-            if !(error is CancellationError) {
+            if !(error is CancellationError), await service.phase != .off {
                 status.transferTrouble = SyncTrouble(error, text)
                 await service.failed(.transfer, error)
             }
@@ -404,14 +410,33 @@ public final class SyncModel {
         if loop != nil { setActive(true) }
     }
 
+    /// Whether no other device is in the library.
+    var isAlone: Bool { !status.devices.contains { !$0.isThisDevice } }
+
+    /// Call after the person turned sync off here.
+    func turnedOff(wasAlone: Bool) async {
+        transferTask?.cancel()
+        endApart()
+        status.phase = .off
+        status.turnedOff = wasAlone ? .alone : .shared
+        defaults.set(status.turnedOff?.rawValue, forKey: Key.turnedOff)
+        // It left one just now.
+        status.vaultExists = true
+        (status.report, status.since) = (SyncReport(), [:])
+        defaults.removeObject(forKey: Key.since)
+        (status.trouble, status.transferTrouble) = (nil, nil)
+        await refresh()
+        await sync()
+    }
+
     // MARK: The offer
 
     /// Whether ``SyncOfferView`` has something to say: there's something to
-    /// lose, and it's only here.
+    /// lose, and it's only here. Not after the person turned sync off.
     public var offersSync: Bool {
         // Read first, so that a view follows it.
         let hidden = offerHiddenUntil
-        guard status.phase == .off, status.hasStore, status.contents != nil, status.vaultExists != true || status.staysApart else { return false }
+        guard status.phase == .off, status.hasStore, status.contents != nil, status.turnedOff == nil, status.vaultExists != true || status.staysApart else { return false }
         return hidden.map { clock() >= $0 } ?? true
     }
 
@@ -430,7 +455,7 @@ public final class SyncModel {
 
 /// What opens over a screen.
 enum SyncSheet: Hashable, Identifiable, Sendable {
-    case turnOn, join, recover, addDevice, settle, recoveryCode, returned
+    case turnOn, turnOff, join, recover, addDevice, settle, recoveryCode, returned
     case device(String)
     var id: Self { self }
 }

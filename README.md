@@ -159,6 +159,8 @@ await model.syncWithFiles()   // when a push arrives in the background, before t
 
 **Joining.** `joinQuestion()` is asked each time. By default, a device that isn't in a library asks whether to add what it has or to remove it. One that was in it before keeps what it hasn't sent. An app whose library takes the place of what's there answers `.replace` and says what becomes of the old one.
 
+**Turning sync off.** The button is at the bottom of `SyncView`. The steps fetch the files that are only in iCloud first (`fetchEverything()`), then call `SyncService.turnOff()`. An app replaces that one only if it keeps something of its own about sync. The library stays, and there is nothing to read again.
+
 **Without iCloud.** A build that isn't signed for iCloud must not make a `CloudKitObjectStore`. It gives the engine a store that always throws `ObjectStoreError.unavailable`, and answers `false` for `hasStore`. A test build can use a `FolderObjectStore` instead. Then `cloud` is `nil` and `hasStore` stays `true`.
 
 **Info.plist.** `NSCameraUsageDescription`, to scan a code on an iPhone or iPad: without it, the person types the code. `NSFaceIDUsageDescription`: changes to the devices and to the recovery code ask for Face ID, Touch ID or the passcode.

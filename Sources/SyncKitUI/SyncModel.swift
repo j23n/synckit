@@ -194,6 +194,17 @@ public final class SyncModel {
         if isWanted { requestSync() }
     }
 
+    /// Syncs, and waits until the files are here and sent, too. Call it when a
+    /// push arrives in the background: the system may stop the app as soon as it
+    /// says that it's done. ``sync()`` leaves the files to go on by themselves.
+    public func syncWithFiles() async {
+        // One that is running may be past what the push is about.
+        while isSyncing, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+        guard !Task.isCancelled else { return }
+        await sync()
+        await transferTask?.value
+    }
+
     /// Looks whether iCloud has a library, on a device that isn't in one.
     private func look(_ service: any SyncService) async {
         do {

@@ -136,7 +136,8 @@ let model = SyncModel(
     service: MusicSync(engine: engine, cloud: cloud))
 await model.start()        // once the library is open
 model.setActive(true)      // while the app is in front
-model.requestSync()        // after an edit, and when a push arrives
+model.requestSync()        // after an edit, and when a push arrives in front
+await model.syncWithFiles()   // when a push arrives in the background, before the app tells the system that it's done
 ```
 
 | Screen | Where it goes |

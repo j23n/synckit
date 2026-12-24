@@ -148,6 +148,14 @@ struct ModelTests {
         phone.model.setActive(false)
     }
 
+    @Test func aPushWaitsForTheFiles() async throws {
+        let mac = try await place.first()
+        try await mac.service.engine.attach(Data(repeating: 7, count: 400), to: try await mac.service.add("Photo"), as: "file")
+        await mac.model.syncWithFiles()
+        #expect(mac.model.transfers.uploadsLeft == 0)
+        #expect(try await mac.service.engine.blobsToUpload().isEmpty)
+    }
+
     @Test func theAppHearsOfWhatFailed() async throws {
         let mac = try await place.first()
         #expect(mac.model.headline?.kind == .good)

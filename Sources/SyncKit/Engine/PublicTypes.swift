@@ -143,6 +143,10 @@ public struct Revival: Sendable, Equatable {
     /// The device that made the last edit the deletion didn't know of.
     public let editedOn: String
     public let editedAt: Date
+
+    package init(deletedOn: String, deletedAt: Date, editedOn: String, editedAt: Date) {
+        (self.deletedOn, self.deletedAt, self.editedOn, self.editedAt) = (deletedOn, deletedAt, editedOn, editedAt)
+    }
 }
 
 /// One side of a vault whose devices removed each other.

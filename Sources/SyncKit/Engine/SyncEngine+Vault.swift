@@ -74,6 +74,42 @@ extension SyncEngine {
         }
     }
 
+    /// Turns sync off on this device. It keeps its entities and the blobs that
+    /// are on it, and can go on editing them. The vault and the other devices
+    /// stay as they are: they still list this one until it's removed there.
+    ///
+    /// First ``sync()``, so that the others get the last edits, and download
+    /// ``blobsElsewhere()``, because this device can't fetch them afterwards.
+    ///
+    /// To sync again, it joins the vault as a new device
+    /// (``requestToJoin(with:keepingEdits:)``) or recovers it. With
+    /// `keepingEdits`, what it hadn't sent and what it changed meanwhile goes
+    /// along. When no other device is in the vault, only the recovery code
+    /// opens it.
+    ///
+    /// Throws ``SyncError/notReady`` while this device is still reading what
+    /// the vault has.
+    public func turnOff() async throws {
+        try await exclusively {
+            _ = try readyKeyring()
+            guard state.rebuild == nil, state.replacing == nil else { throw SyncError.notReady }
+            try main.change { state in
+                let old = state
+                state = old.outside()
+                state.names = old.names
+                state.leftVaults = old.leftVaults
+                // Their keys stay in the Keychain, for what only they open.
+                state.oldIDs = old.oldIDs + [old.device]
+                // What waits there is signed by the old ID. The entities have
+                // it all.
+                try main.takeBack(prefix: "")
+            }
+            (keys, keyring, joinedWith) = (nil, nil, nil)
+            (rivals, contested, formerIDs, isVoided, justWritten, offers) = ([], [], [:], false, [], [:])
+            actor = Self.newActor(device)
+        }
+    }
+
     /// Puts the blobs whose content is here in line to go up. Call inside a
     /// change.
     func upload(where isWanted: (BlobReference) -> Bool) throws {

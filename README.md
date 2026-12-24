@@ -69,6 +69,8 @@ try await engine.uploadBlobs()
 
 **When the recovery code is lost.** On a device that's still in the vault, the app syncs, removes the other devices, downloads `blobsElsewhere()`, and calls `start(savedCode:besidesOthers:)` with a new code. That sets up a new vault with everything on the device. The others report `removed`, and the person adds them again with `keepingEdits`, so that what they hadn't sent isn't lost.
 
+**When the person turns sync off.** On a device in the vault, the app syncs, downloads `blobsElsewhere()`, and calls `turnOff()`. The device keeps its library and can go on editing it. The other devices list it until one of them removes it. To sync again, it joins with a code from another device or uses the recovery code, both with `keepingEdits`, and what it changed meanwhile goes along.
+
 **Recovery takes a while.** `recover(with:…)` returns once the whole vault, without the blobs, has gone up again under the new device's name. Show that it's working, and let the person cancel it.
 
 **Stores.** `FolderObjectStore` uses the local file system. For a folder in iCloud Drive, or one that another app keeps in step, pass `CoordinatedFolderAccess(inside:)`, which coordinates access, downloads files first, and says in `isUploaded(at:)` whether a file has reached iCloud. Its `inside` is a folder that is there whenever the store can be reached, such as the one the person picked or the app's iCloud container. A `FolderAccess` of your own throws from `listFiles(in:)` when it can't reach the folder, and never returns an empty list then: the engine would take that for a store that lost everything. SyncKit deletes nothing that another object replaces before that one is up. A store of your own does the same with `isStored(_:)`.
@@ -115,7 +117,7 @@ SyncKit decides what it can. The rest is in each `SyncReport` and in the errors 
 | `CloudAccountChanged` | Asks whether the library should move to the account that is signed in, then calls `startAgain()`. |
 | `ObjectStoreError.unavailable` | Says that the other devices can't be reached. Tries again by itself. With `CloudKitObjectStore.storageFull` or `.signedOut` as the reason, only the person can end it: asks them to. |
 
-Every app also shows the devices from `devices()` with a way to remove one, when it last synced, and a way to change the recovery code. Each field and error is documented where it's declared.
+Every app also shows the devices from `devices()` with a way to remove one, when it last synced, a way to change the recovery code, and a way to turn sync off. Each field and error is documented where it's declared.
 
 ## The screens
 

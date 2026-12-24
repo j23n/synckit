@@ -898,3 +898,96 @@ import Testing
         #expect(vault.store.names("blob").isEmpty)
     }
 }
+
+@Suite struct TurningOffTests {
+    /// It keeps what it has, and the others go on.
+    @Test(arguments: [false, true]) func aDeviceLeavesWithWhatItHas(restarts: Bool) async throws {
+        let vault = TestVault()
+        let devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1]
+        let before = vault.store.all, old = await phone.id
+        try await phone.engine.turnOff()
+        #expect(vault.store.all == before)
+        if restarts { try await phone.restart() }
+        #expect(await phone.engine.phase == .off)
+        #expect(await phone.engine.devices().isEmpty)
+        #expect(await phone.id != old)
+        #expect(await phone.engine.writer(old)?.isThisDevice == true)
+        try await expectSame(devices)
+        try await phone.set("person:ada", "note", "While off")
+        try await mac.set("person:ada", "name", "Ada L.")
+        try await mac.sync()
+        await #expect(throws: SyncError.notSetUp) { try await phone.sync() }
+        #expect(try await phone.value("person:ada", "name") == "Ada")
+        #expect(try await phone.engine.uploadBlobs() == 0)
+        #expect(await mac.engine.devices().count == 2)
+    }
+
+    /// What it hadn't sent and what it wrote meanwhile goes along, and what
+    /// others deleted stays deleted.
+    @Test(arguments: [false, true], [false, true]) func itComesBackWithItsEdits(isRemoved: Bool, isRecovering: Bool) async throws {
+        let vault = TestVault()
+        let devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1]
+        let old = await phone.id
+        try await phone.set("person:ada", "unsent", "Before")
+        let person = entityID("person:ada")
+        let unsent = try await phone.engine.attach(content(400, seed: 3), to: person, as: "avatar")
+        try await phone.engine.turnOff()
+        try await phone.set("person:ada", "note", "While off")
+        try await phone.set("person:new", "name", "New")
+        if isRemoved { try await mac.engine.remove(old) }
+        try await mac.engine.delete(entityID("note:hello"))
+        try await mac.set("person:mac", "name", "Mac's")
+        try await vault.settle([mac])
+        #expect(try await phone.engine.vaultExists())
+        if isRecovering {
+            try await phone.engine.recover(with: vault.code, keeping: [await mac.id], keepingEdits: true)
+        } else { try await vault.pair(phone, via: mac, keepingEdits: true) }
+        try await vault.settle(devices)
+        try await phone.engine.uploadBlobs()
+        try await vault.settle(devices)
+        try await expectSame(devices)
+        #expect(await phone.engine.phase == .on)
+        #expect(try await mac.value("person:ada", "unsent") == "Before")
+        #expect(try await mac.value("person:ada", "note") == "While off")
+        #expect(try await mac.value("person:new", "name") == "New")
+        #expect(try await phone.value("person:mac", "name") == "Mac's")
+        #expect(try await phone.engine.read(entityID("note:hello")) { _ in true } == nil)
+        #expect(try await mac.blob(unsent) == content(400, seed: 3))
+        #expect(try await mac.sync().rejected.isEmpty)
+        #expect(await mac.engine.devices().count == (isRemoved || isRecovering ? 2 : 3))
+    }
+
+    @Test func theOnlyDeviceCanStartAnotherVault() async throws {
+        let vault = TestVault()
+        let mac = try await vault.first()
+        try await mac.engine.turnOff()
+        try await mac.set("person:ada", "note", "While off")
+        await #expect(throws: SyncError.alreadySetUp) { try await mac.engine.start(savedCode: RecoveryCode()) }
+        try await mac.engine.start(savedCode: RecoveryCode(), besidesOthers: true)
+        #expect(try await mac.sync().otherVault == nil)
+        let phone = try vault.device("iPhone")
+        try await vault.pair(phone, via: mac)
+        try await expectSame([mac, phone])
+        #expect(try await phone.value("person:ada", "note") == "While off")
+    }
+
+    @Test func itCanGoAndComeBackAgainAndAgain() async throws {
+        let vault = TestVault()
+        let devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1]
+        for round in 0..<3 {
+            try await phone.engine.turnOff()
+            try await phone.set("person:ada", "phone\(round)", "\(round)")
+            try await mac.set("person:ada", "mac\(round)", "\(round)")
+            try await vault.pair(phone, via: mac, keepingEdits: true)
+            try await vault.settle(devices)
+            try await expectSame(devices)
+            #expect(try await mac.value("person:ada", "phone\(round)") == "\(round)")
+        }
+    }
+
+    @Test func onlyADeviceThatHasTheLibraryCanTurnItOff() async throws {
+        let vault = TestVault()
+        let mac = try vault.device("Mac")
+        await #expect(throws: SyncError.notSetUp) { try await mac.engine.turnOff() }
+    }
+}

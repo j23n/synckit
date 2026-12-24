@@ -144,6 +144,18 @@ struct SyncState: Codable, Sendable, Equatable {
 
     init(device: String = UUID().uuidString.lowercased()) { self.device = device }
 
+    /// The state of a device that is no longer in its vault but keeps the
+    /// entities. It knows what it had read, so that when it joins the same
+    /// vault again, what it hadn't sent goes along.
+    func outside() -> SyncState {
+        var state = SyncState()
+        state.vault = vault
+        state.former = device
+        state.applied = applied.filter { $0.key != device }
+        state.tags = tags.filter { $0.key != device }
+        return state
+    }
+
     struct StuckRecord: Codable, Sendable, Equatable {
         /// The log it needs.
         var number: Int

@@ -399,6 +399,12 @@ A device's database went back when the store shows a log, read marker or snapsho
 
 When the folder goes back to before the device took a new ID, the old ID's keys are gone. Then it keeps its entities but isn't in the vault. When it joins the same vault again, it merges them in like a device that starts over.
 
+### Turning sync off
+
+A person can turn sync off on a device that is in the vault. The device then keeps its entities, forgets the keyring and what waited to go out, and writes nothing to the store. A device can't remove itself (rule 8 of "Checking a version"), so the others still list it, and wait for it as for any device that is quiet, until one of them removes it. Its keys stay in its Keychain, because only they may open some keyring versions.
+
+It comes back like a device whose old ID's keys are gone: it joins under a new ID, or recovers the vault, and merges its entities in.
+
 ## Adding a device
 
 The two devices talk through four messages at `pair/<place>/`, each sealed with AES-256-GCM under its own pairing key (`commit`, `offer`, `request`, `reply`), authenticating its name, and stored as nonce, ciphertext and tag. A message is at most 1 MB. `place` is the first 16 bytes, in hex, of the pairing key `place`.

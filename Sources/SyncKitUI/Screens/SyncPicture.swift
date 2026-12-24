@@ -6,13 +6,13 @@ import SyncKit
 /// in Debug builds.
 public enum SyncPicture: String, CaseIterable, Sendable {
     case welcome, welcomeFound = "welcome-found", welcomeTint = "welcome-tint", offer
-    case off, offFound = "off-found", noCloud = "no-cloud", on, onColor = "on-color", uploading, questions, returned, full, removed
+    case off, offOptions = "off-options", offFound = "off-found", noCloud = "no-cloud", on, onColor = "on-color", uploading, questions, returned, full, removed
     case turnOn = "turn-on", recoveryCode = "recovery-code"
     case turnOff = "turn-off", turnOffAlone = "turn-off-alone", turnOffFetching = "turn-off-fetching", turnOffMissing = "turn-off-missing"
     case turnedOff = "turned-off", turnedOffAlone = "turned-off-alone"
     case addDevice = "add-device", addNumber = "add-number", added
-    case join, joinKeep = "join-keep", joinNumber = "join-number", joinDifferent = "join-different"
-    case recover, recoverDevices = "recover-devices", recoverSides = "recover-sides", settle
+    case join, joinKeep = "join-keep", joinNumber = "join-number", joinDifferent = "join-different", joinRefused = "join-refused"
+    case recover, recoverDevices = "recover-devices", recoverRemoving = "recover-removing", recoverColor = "recover-color", recoverSides = "recover-sides", settle
     case returnedList = "returned-list", redacted, arrival, broken, brokenSync = "broken-sync"
 
     /// - Parameters:
@@ -57,7 +57,7 @@ private struct PictureView: View {
         case .noCloud: status.trouble = .signedOut
         case .turnedOff: (status.turnedOff, status.vaultExists) = (.shared, true)
         case .turnedOffAlone: (status.turnedOff, status.vaultExists) = (.alone, true)
-        case .offer, .off, .turnOn, .join, .joinKeep, .joinNumber, .joinDifferent, .recover, .broken, .brokenSync: break
+        case .offer, .off, .offOptions, .turnOn, .join, .joinKeep, .joinNumber, .joinDifferent, .joinRefused, .recover, .broken, .brokenSync: break
         default:
             status.phase = picture == .arrival ? .catchingUp : picture == .removed ? .removed : .on
             status.devices = picture == .removed ? [] : devices
@@ -96,6 +96,11 @@ private struct PictureView: View {
             SyncWelcomeView(model: model, icon: icon) {}.background(Color.page).environment(\.syncTextOnTint, .black).tint(Color(red: 0.45, green: 0.85, blue: 0.8)).environment(\.colorScheme, .dark)
         case .offer: ScrollView { SyncOfferView(model: model).padding(16) }.background(Color.page)
         case .off, .offFound, .noCloud, .on, .uploading, .questions, .returned, .full, .removed, .turnedOff, .turnedOffAlone: NavigationStack { SyncView(model: model) }
+        case .offOptions:
+            // The app's text color around the page doesn't reach the buttons.
+            NavigationStack {
+                SyncView(model: model, showsOptionsWhenOff: true, options: { Section("Storage") { LabeledContent("On this \(SyncText.deviceNoun)", value: "3.8 GB") } })
+            }.foregroundStyle(Color(red: 0.2, green: 0.1, blue: 0.4))
         case .onColor:
             NavigationStack { SyncView(model: model).scrollContentBackground(.hidden).background(Color(red: 0.93, green: 0.9, blue: 0.97)) }.environment(\.syncCardColor, .white).environment(\.colorScheme, .light)
         case .arrival: SyncArrivalView(model: model)
@@ -120,7 +125,11 @@ private struct PictureView: View {
         case .joinKeep: join(model, .question(.addOrRemove(SyncContents("212 songs and 9 playlists"))))
         case .joinNumber: join(model, .number("418207"))
         case .joinDifferent: join(model, .different)
+        case .joinRefused: join(model, .refused)
         case .recoverDevices: recover(model, [side("one", devices)], .devices)
+        case .recoverRemoving: recover(model, [side("one", devices)], .devices, asks: true)
+        case .recoverColor:
+            recover(model, [side("one", devices)], .devices).environment(\.syncPageColor, Color(red: 0.93, green: 0.9, blue: 0.97)).environment(\.syncCardColor, .white).environment(\.colorScheme, .light)
         case .recoverSides: recover(model, [side("one", devices), side("two", Array(devices.suffix(1)))], .sides)
         case .settle: SettleView(model: model) { _ in }
         case .redacted: AddDeviceView(model: model, flow: AddDeviceFlow(model, step: .code(PairingCode(app: "made.up")))) { _ in }.redacted(reason: .privacy)
@@ -131,8 +140,9 @@ private struct PictureView: View {
 
     private func join(_ model: SyncModel, _ step: JoinFlow.Step) -> some View { JoinView(model: model, flow: JoinFlow(model, step: step), recover: {}) { _ in } }
 
-    private func recover(_ model: SyncModel, _ sides: [KeyringSide], _ step: RecoverFlow.Step) -> some View {
-        RecoverView(model: model, flow: RecoverFlow(model, sides: sides, step: step)) { _ in }
+    private func recover(_ model: SyncModel, _ sides: [KeyringSide], _ step: RecoverFlow.Step, asks: Bool = false) -> some View {
+        let flow = RecoverFlow(model, sides: sides, step: step)
+        return RecoverView(model: model, flow: flow) { _ in }.task { flow.asksAboutRemoving = asks }
     }
 
     private func side(_ id: String, _ devices: [SyncDevice]) -> KeyringSide {

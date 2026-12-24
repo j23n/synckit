@@ -25,6 +25,12 @@ extension EnvironmentValues {
     /// one.
     @Entry public var syncTextOnTint: Color?
 
+    /// The color behind the steps in the shared sheets. `nil` for the system's.
+    /// With it, the cards there have ``syncCardColor`` too, except in a form on
+    /// a Mac. The app colors the
+    /// page around ``SyncView`` itself.
+    @Entry public var syncPageColor: Color?
+
     /// Whether they're hidden now, for a title that the system draws.
     var hidesPersonal: Bool { marksSyncDetailsPrivate && redactionReasons.contains(.privacy) }
 }
@@ -45,10 +51,17 @@ private struct OnTint: ViewModifier {
     let isProminent: Bool
     @Environment(\.syncTextOnTint) private var color
     @Environment(\.isEnabled) private var isEnabled
+    #if os(macOS)
+    @Environment(\.appearsActive) private var isActive
+    #else
+    private let isActive = true
+    #endif
 
     @ViewBuilder func body(content: Content) -> some View {
-        // Without the tint, a button that's off has the system's color.
-        if isProminent, isEnabled, let color { content.foregroundStyle(color) } else { content }
+        // A button without the tint, because it's off or in a window behind
+        // others, has the system's color. With it, the color is always set, or
+        // the button would take the one that the app sets around the screen.
+        if isProminent, isEnabled, let color = color ?? (isActive ? .white : nil) { content.foregroundStyle(color) } else { content }
     }
 }
 
@@ -84,12 +97,57 @@ struct StepPage<Content: View, Buttons: View>: View {
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 10) { buttons }
                 .frame(maxWidth: 480)
-                .padding(.horizontal, 20).padding(.vertical, 12)
+                .padding(.horizontal, 20).padding(.top, 12).padding(.bottom, Self.bottomSpace)
                 .frame(maxWidth: .infinity)
-                .background(Color.page)
+                .pageBackground()
         }
-        .background(Color.page)
+        .pageBackground()
     }
+
+    /// Below the buttons. An iPhone adds its own space there. A sheet on an iPad
+    /// or a Mac doesn't.
+    private static var bottomSpace: CGFloat {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad ? 24 : 12
+        #else
+        20
+        #endif
+    }
+}
+
+private struct PageBackground: ViewModifier {
+    @Environment(\.syncPageColor) private var color
+
+    func body(content: Content) -> some View { content.background(color ?? .page) }
+}
+
+private struct CardBackground: ViewModifier {
+    let cornerRadius: CGFloat
+    @Environment(\.syncPageColor) private var page
+    @Environment(\.syncCardColor) private var card
+
+    func body(content: Content) -> some View { content.background((page == nil ? nil : card) ?? .card, in: .rect(cornerRadius: cornerRadius)) }
+}
+
+/// A form in a sheet, in the same colors as a ``StepPage``.
+struct SheetForm<Content: View>: View {
+    @ViewBuilder var content: Content
+    @Environment(\.syncPageColor) private var page
+    @Environment(\.syncCardColor) private var card
+
+    var body: some View {
+        if let page { form(card).scrollContentBackground(.hidden).background(page) } else { form(nil) }
+    }
+
+    private func form(_ card: Color?) -> some View { Form { Group { content }.listRowBackground(card) }.formStyle(.grouped) }
+}
+
+extension View {
+    /// The page of a sheet.
+    func pageBackground() -> some View { modifier(PageBackground()) }
+
+    /// A card on such a page.
+    func cardBackground(cornerRadius: CGFloat = 16) -> some View { modifier(CardBackground(cornerRadius: cornerRadius)) }
 }
 
 extension Color {
@@ -173,7 +231,7 @@ struct NumberCard: View {
         Text(verbatim: "\(number.prefix(3)) \(number.dropFirst(3))")
             .font(.system(size: 48, weight: .bold)).monospacedDigit().minimumScaleFactor(0.5).lineLimit(1).personal()
             .frame(maxWidth: .infinity).padding(.vertical, 26)
-            .background(Color.card, in: .rect(cornerRadius: 16))
+            .cardBackground()
             .accessibilityElement().accessibilityLabel(number.map(String.init).joined(separator: " "))
     }
 }
@@ -218,7 +276,7 @@ struct CodeField: View {
                 .textInputAutocapitalization(.characters)
                 #endif
                 .padding(16)
-                .background(Color.card, in: .rect(cornerRadius: 14))
+                .cardBackground(cornerRadius: 14)
                 .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(.secondary.opacity(0.6)) }
         }
     }

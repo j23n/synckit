@@ -145,7 +145,7 @@ struct AddDeviceView: View {
 
     @ViewBuilder private var page: some View {
         switch flow.step {
-        case nil: ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.page)
+        case nil: ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).pageBackground()
         case .code(let code):
             StepPage(title: "Scan this on the new device", text: "Open \(app.name) there and choose Join Another Device.") {
                 VStack(spacing: 18) {
@@ -157,7 +157,7 @@ struct AddDeviceView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(14)
-                .background(Color.card, in: .rect(cornerRadius: 16))
+                .cardBackground()
             } buttons: {
                 WaitingLine(text: "Waiting for the new device")
                 FootNote(text: "The code works once, for 10 minutes.")

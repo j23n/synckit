@@ -11,6 +11,7 @@ public struct SyncView<Questions: View, Options: View>: View {
     private let model: SyncModel
     private let questions: Questions
     private let options: Options
+    private let showsOptionsWhenOff: Bool
     @State private var sheet: SyncSheet?
     @State private var asked: SyncCard.Action?
     @Environment(\.syncCardColor) private var cardColor
@@ -20,10 +21,13 @@ public struct SyncView<Questions: View, Options: View>: View {
     ///     that contradict each other. Count them in
     ///     ``SyncModel/appQuestions``. A single one can be a ``SyncCard``
     ///     instead (``SyncModel/appCards``).
+    ///   - showsOptionsWhenOff: whether `options` are there while sync is off,
+    ///     too, at the end of the page.
     ///   - options: the app's own sections below the devices, such as whether to
-    ///     keep every file here. Shown while sync is on.
-    public init(model: SyncModel, @ViewBuilder questions: () -> Questions = { EmptyView() }, @ViewBuilder options: () -> Options = { EmptyView() }) {
+    ///     keep every file here.
+    public init(model: SyncModel, @ViewBuilder questions: () -> Questions = { EmptyView() }, showsOptionsWhenOff: Bool = false, @ViewBuilder options: () -> Options = { EmptyView() }) {
         self.model = model
+        self.showsOptionsWhenOff = showsOptionsWhenOff
         self.questions = questions()
         self.options = options()
     }
@@ -59,6 +63,7 @@ public struct SyncView<Questions: View, Options: View>: View {
             case .on, .catchingUp: on
             }
         }
+        if showsOptionsWhenOff, !model.status.hasStore || !model.isOn { options }
     }
 
     private func perform(_ action: SyncCard.Action) {
@@ -291,7 +296,7 @@ struct DeviceView: View {
     }
 
     var body: some View {
-        Form {
+        SheetForm {
             if let device {
                 Section {
                     LabeledContent("Name") { Text(device.name).personal() }
@@ -307,7 +312,6 @@ struct DeviceView: View {
                 }
             }
         }
-        .formStyle(.grouped)
         .sheetTitle(device?.isThisDevice == true ? "This \(model.text.device)" : hidesPersonal ? "Device" : device?.name ?? "Device")
         .toolbar { CloseButton(title: "Done") { close(false) } }
         .confirmationDialog("Remove “\(device?.name ?? "")”?", isPresented: $asks, titleVisibility: .visible) {

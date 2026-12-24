@@ -39,7 +39,7 @@ struct TurnOffView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)
-                .background(Color.card, in: .rect(cornerRadius: 16))
+                .cardBackground()
             } buttons: {
                 WideButton(title: "Turn Off Sync", isWorking: flow.isWorking) { Task { await flow.begin() } }.disabled(flow.isWorking)
             }

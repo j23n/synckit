@@ -56,14 +56,14 @@ struct NewCodeView: View {
                 .buttonStyle(.bordered).fontWeight(.semibold)
             }
             .padding(16)
-            .background(Color.card, in: .rect(cornerRadius: 16))
+            .cardBackground()
             Toggle("I’ve saved this code", isOn: $flow.isSaved)
                 #if os(macOS)
                 .toggleStyle(.checkbox)
                 #endif
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(16)
-                .background(Color.card, in: .rect(cornerRadius: 16))
+                .cardBackground()
         } buttons: {
             WideButton(title: action, isWorking: flow.isWorking) { Task { await flow.use() } }.disabled(!flow.canUse)
         }
@@ -113,7 +113,7 @@ struct RecoveryCodeView: View {
     }
 
     private var overview: some View {
-        Form {
+        SheetForm {
             Section {
                 LabeledContent("Saved", value: model.status.recoveryCodeSavedAt.map { $0.formatted(date: .long, time: .omitted) } ?? "Yes")
             } footer: { Text("It gets your \(model.app.content) back if you lose all your devices. \(model.app.name) doesn’t keep it, so it can’t show it again.") }
@@ -124,7 +124,6 @@ struct RecoveryCodeView: View {
                 Button("Set Up Sync Again…") { step = .startOver }
             } footer: { Text("If you lost it. You get a new code, and add your other devices again.") }
         }
-        .formStyle(.grouped)
         .sheetTitle("Recovery Code")
         .toolbar { CloseButton(title: "Done") { close(false) } }
     }
@@ -179,7 +178,7 @@ struct RecoverView: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .overlay(alignment: .trailing) { Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary).accessibilityHidden(true) }
                             .padding(16)
-                            .background(Color.card, in: .rect(cornerRadius: 16))
+                            .cardBackground()
                         }
                         .buttonStyle(.plain)
                     }
@@ -235,7 +234,7 @@ struct SettleView: View {
     private var others: [SyncDevice] { model.status.devices.filter { !$0.isThisDevice } }
 
     var body: some View {
-        Form {
+        SheetForm {
             Section {
                 Button("Use Recovery Code…") { sheet = .recover }
             } header: { Text("If two devices removed each other") } footer: { Text("Do it on a device that you still have. You then pick the others.") }
@@ -256,7 +255,6 @@ struct SettleView: View {
                 Button("Join Another Device…") { sheet = .join }
             } footer: { Text("If you keep the code of another device, join that one from here.") }
         }
-        .formStyle(.grouped)
         .sheetTitle("Your Devices Don’t Agree")
         .toolbar { CloseButton(title: "Done") { close(false) } }
         .syncSheets(model, $sheet) { if $0 != .addDevice { close(true) } }

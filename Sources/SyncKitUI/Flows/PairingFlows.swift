@@ -20,6 +20,8 @@ final class JoinFlow {
         /// The person has to confirm it on the other device, too.
         case approval
         case different
+        /// The person didn't add it on the other device.
+        case refused
         case joined
     }
 
@@ -90,6 +92,9 @@ final class JoinFlow {
                 // The person may have confirmed it while this ran.
                 case .confirm(let number): if step != .approval { step = .number(number) }
                 case .waitingForApproval: step = .approval
+                case .refused:
+                    step = .refused
+                    return false
                 case .joined: return true
                 }
             } catch ObjectStoreError.unavailable(let reason) where ![CloudKitObjectStore.signedOut, CloudKitObjectStore.storageFull].contains(reason) {
@@ -111,6 +116,8 @@ final class JoinFlow {
         guard case .number = step, let code, let service = model.service else { return }
         step = .approval
         do { try await service.confirmJoining(with: code) } catch {
+            // The other device said no just before.
+            guard step == .approval else { return }
             await stop(at: .code)
             self.error = model.text.text(for: error)
         }

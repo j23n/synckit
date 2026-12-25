@@ -108,6 +108,26 @@ struct FlowTests {
         #expect(join.step == .code)
     }
 
+    @Test func theNewDeviceHearsThatItWasNotAdded() async throws {
+        let mac = try await place.first(), phone = try place.device("iPhone")
+        let offer = AddDeviceFlow(mac.model), join = JoinFlow(phone.model)
+        await offer.begin()
+        guard case .code(let code)? = offer.step else { throw Unexpected() }
+        await join.use(code.text)
+        try await until { if case .number = join.step { true } else { false } }
+        try await until { if case .number = offer.step { true } else { false } }
+        await join.confirm()
+        // "It's Different" there shows a new code.
+        await offer.begin()
+        try await until { join.step == .refused }
+        #expect(join.error == nil)
+        #expect(await phone.service.phase == .off)
+        #expect(await mac.service.devices().count == 1)
+        join.restart()
+        #expect(join.step == .code)
+        await offer.cancel()
+    }
+
     @Test func theOwnerHasToConfirmANewDevice() async throws {
         let code = RecoveryCode(), mac = try place.device("Mac", kind: "mac", confirms: false), phone = try place.device("iPhone")
         try await mac.service.start(savedCode: code, besidesOthers: false)
@@ -150,6 +170,9 @@ struct FlowTests {
         #expect(flow.step == .devices)
         #expect(Set(flow.candidates.map(\.name)) == ["Mac", "iPad"])
         flow.keeping = Set(flow.candidates.filter { $0.name == "Mac" }.map(\.id))
+        #expect(flow.removed.map(\.name) == ["iPad"])
+        await flow.chooseDevices()
+        #expect(flow.asksAboutRemoving && flow.step == .devices)
         await flow.askAboutContents()
         await flow.finished()
         #expect(flow.step == .done && flow.error == nil)
@@ -158,6 +181,25 @@ struct FlowTests {
         await pad.model.sync()
         #expect(pad.cards == ["removed"])
         #expect(pad.model.isPaused)
+    }
+
+    @Test func recoveringRemovesNoDeviceWithoutAsking() async throws {
+        let code = RecoveryCode(), mac = try await place.first(code: code)
+        let phone = try place.device("iPhone"), flow = RecoverFlow(phone.model)
+        flow.typed = code.text
+        await flow.look()
+        #expect(flow.keeping.isEmpty)
+        await flow.chooseDevices()
+        #expect(flow.asksAboutRemoving && flow.step == .devices)
+        #expect(await phone.service.phase == .off)
+        flow.asksAboutRemoving = false
+        flow.keeping = Set(flow.candidates.map(\.id))
+        await flow.chooseDevices()
+        await flow.finished()
+        #expect(!flow.asksAboutRemoving && flow.step == .done)
+        await mac.model.sync()
+        #expect(mac.cards.isEmpty)
+        #expect(mac.model.status.devices.count == 2)
     }
 
     @Test func recoverSaysWhenThereIsNothing() async throws {

@@ -2,9 +2,9 @@ import Foundation
 import Testing
 @testable import SyncKit
 
-/// Everything at once: devices that edit, delete, attach files, join, are
-/// removed, go back to a backup and stop anywhere, over a store that shows
-/// each object late.
+/// Everything at once: devices that edit, delete, attach files, join, turn
+/// sync off and on, are removed, go back to a backup and stop anywhere, over a
+/// store that shows each object late.
 @Suite struct ChaosTests {
     /// More with `SYNCKIT_CHAOS=200 swift test --filter Chaos`.
     private static let rounds = ProcessInfo.processInfo.environment["SYNCKIT_CHAOS"].flatMap(Int.init) ?? 12
@@ -155,6 +155,12 @@ import Testing
                 chosen.store.stop(after: nil)
                 try await device.restart()
             case 13: vault.clock.advance(days: 1.5)
+            case 14 where chosen !== mac && isEditing:
+                do { try await device.engine.turnOff() } catch SyncError.notReady { continue }
+                try await device.set("person:1", "off\(step)", "\(step)")
+                try await chosen.show(entityID("person:1"))
+                chosen.unsent.insert("person:1/off\(step)")
+                try await join(chosen, via: mac)
             default:
                 try await sync(chosen)
                 do { try await device.engine.uploadBlobs() } catch is SyncError {}
@@ -162,14 +168,18 @@ import Testing
         }
         for member in members { member.store.stopLagging() }
         do { _ = try await mac.sync() } catch SyncError.removed { return }
+        // The last round in which the Mac was still starting over. It waits a
+        // week for what the store lacks, and adds nobody meanwhile.
+        var busy = 0
         for round in 0..<9 {
+            if await mac.device.engine.state.replacing != nil { busy = round }
             for member in members {
                 var isIn = true
                 do { isIn = try await !member.sync().isLeftOut } catch SyncError.removed, SyncError.notSetUp { isIn = false }
                 // The device that added it was removed itself, or doesn't
                 // remember: the person adds it again.
-                if !isIn, round == 2 { try await join(member, via: mac) }
-                #expect(isIn || round < 3)
+                if !isIn, round >= 2 { try await join(member, via: mac) }
+                #expect(isIn || round < max(3, busy + 2))
                 if isIn { try await member.device.engine.uploadBlobs() }
             }
             if round == 3 {

@@ -216,12 +216,7 @@ public actor SyncEngine {
                 // and the old one's keys are gone: keep the entities, and join
                 // again as a new device.
                 try main.change { state in
-                    let old = state
-                    state = SyncState()
-                    state.vault = old.vault
-                    state.former = old.device
-                    state.applied = old.applied.filter { $0.key != old.device }
-                    state.tags = old.tags.filter { $0.key != old.device }
+                    state = state.outside()
                 }
             }
         }

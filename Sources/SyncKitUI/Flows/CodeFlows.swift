@@ -100,6 +100,9 @@ final class RecoverFlow {
     var error: String?
     /// The devices that the person still has. The others are removed.
     var keeping: Set<String> = []
+    /// Some devices aren't among those to keep. Ask whether to remove
+    /// ``removed``, with `askAboutContents()`.
+    var asksAboutRemoving = false
     /// Some of what the devices wrote is missing. Ask whether to go on without
     /// it, with `recover(acceptingLosses: true)`.
     var isIncomplete = false
@@ -129,6 +132,9 @@ final class RecoverFlow {
     /// The devices that can stay, without this one.
     var candidates: [SyncDevice] { side.map { side in side.devices.filter { side.onEverySide.contains($0.id) && !$0.isThisDevice } } ?? [] }
 
+    /// The devices that recovering removes.
+    var removed: [SyncDevice] { candidates.filter { !keeping.contains($0.id) } }
+
     /// Checks the code and looks up the devices.
     func look() async {
         guard canContinue, let service = model.service else { return }
@@ -152,7 +158,13 @@ final class RecoverFlow {
         if candidates.isEmpty { await askAboutContents() } else { step = .devices }
     }
 
-    /// After the devices were chosen.
+    /// After the devices were chosen. None is removed without a question that
+    /// names it.
+    func chooseDevices() async {
+        if removed.isEmpty { await askAboutContents() } else { asksAboutRemoving = true }
+    }
+
+    /// Once it's clear which devices stay.
     func askAboutContents() async {
         guard let service = model.service else { return }
         let question = await service.joinQuestion()

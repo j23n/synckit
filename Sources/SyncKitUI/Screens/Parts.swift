@@ -13,6 +13,24 @@ extension EnvironmentValues {
     /// that hides amounts. The person couldn't read their recovery code then.
     @Entry public var marksSyncDetailsPrivate = true
 
+    /// The color of the cards on a page of the app's: those of ``SyncView``,
+    /// ``SyncOfferView`` and ``SyncProgressView``. `nil` for the system's, which
+    /// may hardly stand out from a page with a color of its own. On a Mac,
+    /// ``SyncView`` ignores it: a form there draws its own cards, which let the
+    /// page's color through.
+    @Entry public var syncCardColor: Color?
+
+    /// The color of the text on the prominent buttons, which have the app's
+    /// tint. `nil` for the system's, which is white. A light tint needs a dark
+    /// one.
+    @Entry public var syncTextOnTint: Color?
+
+    /// The color behind the steps in the shared sheets. `nil` for the system's.
+    /// With it, the cards there have ``syncCardColor`` too, except in a form on
+    /// a Mac. The app colors the
+    /// page around ``SyncView`` itself.
+    @Entry public var syncPageColor: Color?
+
     /// Whether they're hidden now, for a title that the system draws.
     var hidesPersonal: Bool { marksSyncDetailsPrivate && redactionReasons.contains(.privacy) }
 }
@@ -27,6 +45,29 @@ private struct Personal: ViewModifier {
 extension View {
     /// A code, or a name that the person chose.
     func personal(_ isPersonal: Bool = true) -> some View { modifier(Personal(isPersonal: isPersonal)) }
+}
+
+private struct OnTint: ViewModifier {
+    let isProminent: Bool
+    @Environment(\.syncTextOnTint) private var color
+    @Environment(\.isEnabled) private var isEnabled
+    #if os(macOS)
+    @Environment(\.appearsActive) private var isActive
+    #else
+    private let isActive = true
+    #endif
+
+    @ViewBuilder func body(content: Content) -> some View {
+        // A button without the tint, because it's off or in a window behind
+        // others, has the system's color. With it, the color is always set, or
+        // the button would take the one that the app sets around the screen.
+        if isProminent, isEnabled, let color = color ?? (isActive ? .white : nil) { content.foregroundStyle(color) } else { content }
+    }
+}
+
+extension View {
+    /// The label of a prominent button.
+    func onTint(_ isProminent: Bool = true) -> some View { modifier(OnTint(isProminent: isProminent)) }
 }
 
 /// One step of a sheet: a title, what goes with it, and its buttons below.
@@ -56,12 +97,57 @@ struct StepPage<Content: View, Buttons: View>: View {
         .safeAreaInset(edge: .bottom) {
             VStack(spacing: 10) { buttons }
                 .frame(maxWidth: 480)
-                .padding(.horizontal, 20).padding(.vertical, 12)
+                .padding(.horizontal, 20).padding(.top, 12).padding(.bottom, Self.bottomSpace)
                 .frame(maxWidth: .infinity)
-                .background(Color.page)
+                .pageBackground()
         }
-        .background(Color.page)
+        .pageBackground()
     }
+
+    /// Below the buttons. An iPhone adds its own space there. A sheet on an iPad
+    /// or a Mac doesn't.
+    private static var bottomSpace: CGFloat {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad ? 24 : 12
+        #else
+        20
+        #endif
+    }
+}
+
+private struct PageBackground: ViewModifier {
+    @Environment(\.syncPageColor) private var color
+
+    func body(content: Content) -> some View { content.background(color ?? .page) }
+}
+
+private struct CardBackground: ViewModifier {
+    let cornerRadius: CGFloat
+    @Environment(\.syncPageColor) private var page
+    @Environment(\.syncCardColor) private var card
+
+    func body(content: Content) -> some View { content.background((page == nil ? nil : card) ?? .card, in: .rect(cornerRadius: cornerRadius)) }
+}
+
+/// A form in a sheet, in the same colors as a ``StepPage``.
+struct SheetForm<Content: View>: View {
+    @ViewBuilder var content: Content
+    @Environment(\.syncPageColor) private var page
+    @Environment(\.syncCardColor) private var card
+
+    var body: some View {
+        if let page { form(card).scrollContentBackground(.hidden).background(page) } else { form(nil) }
+    }
+
+    private func form(_ card: Color?) -> some View { Form { Group { content }.listRowBackground(card) }.formStyle(.grouped) }
+}
+
+extension View {
+    /// The page of a sheet.
+    func pageBackground() -> some View { modifier(PageBackground()) }
+
+    /// A card on such a page.
+    func cardBackground(cornerRadius: CGFloat = 16) -> some View { modifier(CardBackground(cornerRadius: cornerRadius)) }
 }
 
 extension Color {
@@ -111,6 +197,7 @@ struct WideButton: View {
                 if isWorking { ProgressView().controlSize(.small) }
             }
             .frame(maxWidth: .infinity)
+            .onTint(isProminent)
         }
         .controlSize(.large)
         .disabled(isWorking)
@@ -144,7 +231,7 @@ struct NumberCard: View {
         Text(verbatim: "\(number.prefix(3)) \(number.dropFirst(3))")
             .font(.system(size: 48, weight: .bold)).monospacedDigit().minimumScaleFactor(0.5).lineLimit(1).personal()
             .frame(maxWidth: .infinity).padding(.vertical, 26)
-            .background(Color.card, in: .rect(cornerRadius: 16))
+            .cardBackground()
             .accessibilityElement().accessibilityLabel(number.map(String.init).joined(separator: " "))
     }
 }
@@ -181,11 +268,15 @@ struct CodeField: View {
                 .textFieldStyle(.plain).lineLimit(1...3)
                 .font(.body.monospaced())
                 .autocorrectionDisabled()
+                .onChange(of: text) { old, new in
+                    let grouped = SyncText.typedCode(old, new)
+                    if grouped != new { text = grouped }
+                }
                 #if os(iOS)
                 .textInputAutocapitalization(.characters)
                 #endif
                 .padding(16)
-                .background(Color.card, in: .rect(cornerRadius: 14))
+                .cardBackground(cornerRadius: 14)
                 .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(.secondary.opacity(0.6)) }
         }
     }
@@ -287,6 +378,7 @@ private struct SheetContent: View {
         NavigationStack {
             switch sheet {
             case .turnOn: NewCodeView(model: model, purpose: .turnOn, join: { sheet = .join }, close: close)
+            case .turnOff: TurnOffView(model: model, close: close)
             case .join: JoinView(model: model, recover: { sheet = .recover }, close: close)
             case .recover: RecoverView(model: model, close: close)
             case .addDevice: AddDeviceView(model: model, close: close)

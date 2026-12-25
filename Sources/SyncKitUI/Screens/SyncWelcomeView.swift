@@ -70,10 +70,16 @@ extension View {
     /// A Mac window asks for the smallest size of what's in it. Without a
     /// width, the text would wrap at each word then, and make the card taller
     /// than the window.
-    fileprivate func libraryCard() -> some View {
-        padding(16)
+    fileprivate func libraryCard() -> some View { modifier(LibraryCard()) }
+}
+
+private struct LibraryCard: ViewModifier {
+    @Environment(\.syncCardColor) private var color
+
+    func body(content: Content) -> some View {
+        content.padding(16)
             .frame(minWidth: 280)
-            .background(Color.card, in: .rect(cornerRadius: 16))
+            .background(color ?? .card, in: .rect(cornerRadius: 16))
             .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.separator) }
     }
 }
@@ -115,7 +121,7 @@ public struct SyncOfferView: View {
                 .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 10) {
-                Button { sheet = .turnOn } label: { Text("Turn On Sync").frame(maxWidth: .infinity) }.buttonStyle(.borderedProminent)
+                Button { sheet = .turnOn } label: { Text("Turn On Sync").frame(maxWidth: .infinity).onTint() }.buttonStyle(.borderedProminent)
                 Button { withAnimation { model.hideOffer() } } label: { Text("Not Now").frame(maxWidth: .infinity) }.buttonStyle(.bordered)
             }
             .fontWeight(.semibold)
@@ -134,7 +140,7 @@ public struct SyncProgressView: View {
 
     public var body: some View {
         if model.isGettingLibrary {
-            card("You can’t change anything here until it has arrived.") { ProgressView().progressViewStyle(.linear) }
+            card(model.app.arrivalNote) { ProgressView().progressViewStyle(.linear) }
         } else if let download = model.status.transfers.download, download.done < download.total {
             card("\(download.done.formatted()) of \(download.total.formatted()) \(download.unit). You can use the app meanwhile.") { ProgressView(value: download.fraction) }
         }

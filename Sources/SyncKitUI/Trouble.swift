@@ -37,6 +37,14 @@ enum SyncTrouble: Sendable, Equatable {
     }
 }
 
+/// Which library this device left when the person turned sync off.
+enum TurnedOff: String, Sendable {
+    /// Other devices have it, and can add this one again.
+    case shared
+    /// Nobody else has it, so only the recovery code opens it.
+    case alone
+}
+
 /// Everything that the screens show about sync, as it was last read.
 struct SyncStatus: Sendable, Equatable {
     var hasStore = true
@@ -64,6 +72,8 @@ struct SyncStatus: Sendable, Equatable {
     var since: [String: Date] = [:]
     /// The person wants this library apart from any other in iCloud.
     var staysApart = false
+    /// The person turned sync off on this device.
+    var turnedOff: TurnedOff?
     /// The other vaults that the person wants apart.
     var apartFrom: Set<String> = []
     /// When the person last said that a quiet device is still theirs.
@@ -152,7 +162,7 @@ struct SyncCards {
                 text: "Another of your devices removed it. Your \(app.content) \(app.isOrAre) still here, but no longer \(app.isPlural ? "sync" : "syncs"). What you changed here goes along when you join again.",
                 actions: [.init("Join Another Device", .join)]))
         }
-        if status.phase == .off, status.vaultExists == true, status.contents != nil, !status.staysApart {
+        if status.phase == .off, status.vaultExists == true, status.contents != nil, !status.staysApart, status.turnedOff == nil {
             cards.append(SyncCard(
                 id: "found", title: "This \(device) doesn’t sync",
                 text: "Your iCloud has a \(app.name) library that this \(device) isn’t in. That’s so after it was restored from a backup, too.",
@@ -310,7 +320,7 @@ public struct SyncHeadline: Sendable, Equatable {
     /// Such as `Synced just now`, or why something waits.
     public let detail: String?
 
-    init(_ status: SyncStatus, isSyncing: Bool, isPaused: Bool, now: Date, device: String) {
+    init(_ status: SyncStatus, isSyncing: Bool, isPaused: Bool, now: Date, device: String, arrivalNote: String) {
         let synced = status.lastSynced.map { "Synced \(SyncText.moment($0, now: now))" }
         let left = status.transfers.uploadsLeft, download = status.transfers.download.flatMap { $0.done < $0.total ? $0 : nil }
         if isPaused {
@@ -322,7 +332,7 @@ public struct SyncHeadline: Sendable, Equatable {
         } else if case .other(let reason)? = status.trouble {
             (kind, title, detail) = (.waits, "The last sync didn’t work", reason)
         } else if status.phase == .catchingUp {
-            (kind, title, detail) = (.busy, "Getting your library", "You can’t change anything here until it has arrived.")
+            (kind, title, detail) = (.busy, "Getting your library", arrivalNote)
         } else if left > 0 {
             let reason: String? = if case .waits(let reason)? = status.transferTrouble { reason } else if case .other(let reason)? = status.transferTrouble { reason } else { nil }
             (kind, title, detail) = (status.transferTrouble == nil ? .busy : .waits, "\(SyncText.files(left)) left to upload", reason ?? "You can go on using the app.")

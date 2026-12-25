@@ -22,7 +22,8 @@ public final class SyncModel {
 
     /// Where the library is while sync is off, when it isn't only on this
     /// device, such as `Your library is in iCloud Drive.` A whole sentence. The
-    /// screens say it instead of `Your music is only on this iPhone.`
+    /// screens say it instead of `Your music is only on this iPhone.` It can also
+    /// say why sync that was on before has to be turned on again.
     public var libraryPlace: String?
 
     /// How many things need the person, for a dot on the way to ``SyncView``.
@@ -51,7 +52,7 @@ public final class SyncModel {
     /// sync didn't work. `nil` while sync is off or this device was removed.
     public var headline: SyncHeadline? {
         guard isOn else { return nil }
-        return SyncHeadline(status, isSyncing: isSyncing, isPaused: isPaused, now: clock(), device: text.device)
+        return SyncHeadline(status, isSyncing: isSyncing, isPaused: isPaused, now: clock(), device: text.device, arrivalNote: app.arrivalNote)
     }
 
     /// The files that are still on their way, as the service last said.
@@ -88,13 +89,16 @@ public final class SyncModel {
 
     private enum Key {
         static let since = "SyncKitUI.since", apart = "SyncKitUI.staysApart", apartFrom = "SyncKitUI.apartFrom"
-        static let quiet = "SyncKitUI.quietKept", notNow = "SyncKitUI.notNow"
+        static let quiet = "SyncKitUI.quietKept", notNow = "SyncKitUI.notNow", turnedOff = "SyncKitUI.turnedOff"
     }
 
-    /// - Parameter defaults: keeps what the person answered. It holds dates and
-    ///   random IDs only.
-    public convenience init(app: SyncAppInfo, service: any SyncService, defaults: UserDefaults = .standard) {
-        self.init(app: app, service: service, defaults: defaults, device: SyncText.deviceNoun)
+    /// - Parameters:
+    ///   - defaults: keeps what the person answered. It holds dates and random
+    ///     IDs only.
+    ///   - clock: the time that `Synced just now` and the like count from.
+    ///     Another one than now is for a demo, or for pictures.
+    public convenience init(app: SyncAppInfo, service: any SyncService, defaults: UserDefaults = .standard, clock: @escaping @Sendable () -> Date = { Date() }) {
+        self.init(app: app, service: service, defaults: defaults, device: SyncText.deviceNoun, clock: clock)
     }
 
     init(app: SyncAppInfo, service: (any SyncService)?, defaults: UserDefaults, device: String, pairingInterval: Duration = .seconds(2),
@@ -109,6 +113,7 @@ public final class SyncModel {
         status.since = defaults.dictionary(forKey: Key.since) as? [String: Date] ?? [:]
         status.staysApart = defaults.bool(forKey: Key.apart)
         status.apartFrom = Set(defaults.stringArray(forKey: Key.apartFrom) ?? [])
+        status.turnedOff = defaults.string(forKey: Key.turnedOff).flatMap(TurnedOff.init)
         status.quietKept = defaults.dictionary(forKey: Key.quiet) as? [String: Date] ?? [:]
     }
 
@@ -182,7 +187,8 @@ public final class SyncModel {
                 note(try await service.sync())
                 status.trouble = nil
             } catch SyncError.removed { status.trouble = nil } catch {
-                if !(error is CancellationError) {
+                // Not when sync was turned off meanwhile.
+                if !(error is CancellationError), await service.phase != .off {
                     status.trouble = SyncTrouble(error, text)
                     await service.failed(.sync, error)
                 }
@@ -192,6 +198,17 @@ public final class SyncModel {
         isSyncing = false
         transfer()
         if isWanted { requestSync() }
+    }
+
+    /// Syncs, and waits until the files are here and sent, too. Call it when a
+    /// push arrives in the background: the system may stop the app as soon as it
+    /// says that it's done. ``sync()`` leaves the files to go on by themselves.
+    public func syncWithFiles() async {
+        // One that is running may be past what the push is about.
+        while isSyncing, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+        guard !Task.isCancelled else { return }
+        await sync()
+        await transferTask?.value
     }
 
     /// Looks whether iCloud has a library, on a device that isn't in one.
@@ -244,8 +261,12 @@ public final class SyncModel {
         for id in named { new.deviceNames[id] = await service.deviceName(id) }
 
         // What the person did meanwhile counts.
-        (new.staysApart, new.apartFrom, new.quietKept) = (status.staysApart, status.apartFrom, status.quietKept)
+        (new.staysApart, new.apartFrom, new.quietKept, new.turnedOff) = (status.staysApart, status.apartFrom, status.quietKept, status.turnedOff)
         if phaseHolds > 0 { new.phase = status.phase }
+        if new.turnedOff != nil, new.phase != .off {
+            new.turnedOff = nil
+            defaults.removeObject(forKey: Key.turnedOff)
+        }
         if status != new { status = new }
     }
 
@@ -271,7 +292,7 @@ public final class SyncModel {
             try await service.transfer()
             status.transferTrouble = nil
         } catch {
-            if !(error is CancellationError) {
+            if !(error is CancellationError), await service.phase != .off {
                 status.transferTrouble = SyncTrouble(error, text)
                 await service.failed(.transfer, error)
             }
@@ -389,14 +410,33 @@ public final class SyncModel {
         if loop != nil { setActive(true) }
     }
 
+    /// Whether no other device is in the library.
+    var isAlone: Bool { !status.devices.contains { !$0.isThisDevice } }
+
+    /// Call after the person turned sync off here.
+    func turnedOff(wasAlone: Bool) async {
+        transferTask?.cancel()
+        endApart()
+        status.phase = .off
+        status.turnedOff = wasAlone ? .alone : .shared
+        defaults.set(status.turnedOff?.rawValue, forKey: Key.turnedOff)
+        // It left one just now.
+        status.vaultExists = true
+        (status.report, status.since) = (SyncReport(), [:])
+        defaults.removeObject(forKey: Key.since)
+        (status.trouble, status.transferTrouble) = (nil, nil)
+        await refresh()
+        await sync()
+    }
+
     // MARK: The offer
 
     /// Whether ``SyncOfferView`` has something to say: there's something to
-    /// lose, and it's only here.
+    /// lose, and it's only here. Not after the person turned sync off.
     public var offersSync: Bool {
         // Read first, so that a view follows it.
         let hidden = offerHiddenUntil
-        guard status.phase == .off, status.hasStore, status.contents != nil, status.vaultExists != true || status.staysApart else { return false }
+        guard status.phase == .off, status.hasStore, status.contents != nil, status.turnedOff == nil, status.vaultExists != true || status.staysApart else { return false }
         return hidden.map { clock() >= $0 } ?? true
     }
 
@@ -415,7 +455,7 @@ public final class SyncModel {
 
 /// What opens over a screen.
 enum SyncSheet: Hashable, Identifiable, Sendable {
-    case turnOn, join, recover, addDevice, settle, recoveryCode, returned
+    case turnOn, turnOff, join, recover, addDevice, settle, recoveryCode, returned
     case device(String)
     var id: Self { self }
 }

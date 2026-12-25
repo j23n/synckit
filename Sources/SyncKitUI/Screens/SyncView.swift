@@ -11,18 +11,23 @@ public struct SyncView<Questions: View, Options: View>: View {
     private let model: SyncModel
     private let questions: Questions
     private let options: Options
+    private let showsOptionsWhenOff: Bool
     @State private var sheet: SyncSheet?
     @State private var asked: SyncCard.Action?
+    @Environment(\.syncCardColor) private var cardColor
 
     /// - Parameters:
     ///   - questions: the app's own sections above the devices, such as edits
     ///     that contradict each other. Count them in
     ///     ``SyncModel/appQuestions``. A single one can be a ``SyncCard``
     ///     instead (``SyncModel/appCards``).
+    ///   - showsOptionsWhenOff: whether `options` are there while sync is off,
+    ///     too, at the end of the page.
     ///   - options: the app's own sections below the devices, such as whether to
-    ///     keep every file here. Shown while sync is on.
-    public init(model: SyncModel, @ViewBuilder questions: () -> Questions = { EmptyView() }, @ViewBuilder options: () -> Options = { EmptyView() }) {
+    ///     keep every file here.
+    public init(model: SyncModel, @ViewBuilder questions: () -> Questions = { EmptyView() }, showsOptionsWhenOff: Bool = false, @ViewBuilder options: () -> Options = { EmptyView() }) {
         self.model = model
+        self.showsOptionsWhenOff = showsOptionsWhenOff
         self.questions = questions()
         self.options = options()
     }
@@ -31,22 +36,7 @@ public struct SyncView<Questions: View, Options: View>: View {
     private var device: String { model.text.device }
 
     public var body: some View {
-        Form {
-            ForEach(model.cards) { card in CardSection(card: card, perform: perform) }
-            ForEach(model.appCards) { card in CardSection(card: card, perform: perform) }
-            if !model.status.hasStore {
-                questions
-                noStore
-            } else {
-                switch model.status.phase {
-                case .off: off
-                case .removed:
-                    questions
-                    recovery
-                case .on, .catchingUp: on
-                }
-            }
-        }
+        Form { Group { sections }.listRowBackground(cardColor) }
         .formStyle(.grouped)
         .navigationTitle("Sync")
         .refreshable { await model.sync() }
@@ -56,6 +46,24 @@ public struct SyncView<Questions: View, Options: View>: View {
         .confirmationDialog(asked?.confirmation?.title ?? "", isPresented: Binding { asked != nil } set: { if !$0 { asked = nil } }, titleVisibility: .visible, presenting: asked) { action in
             Button(action.confirmation?.button ?? action.title, role: .destructive) { run(action) }
         } message: { action in Text(action.confirmation?.text ?? "") }
+    }
+
+    @ViewBuilder private var sections: some View {
+        ForEach(model.cards) { card in CardSection(card: card, perform: perform) }
+        ForEach(model.appCards) { card in CardSection(card: card, perform: perform) }
+        if !model.status.hasStore {
+            questions
+            noStore
+        } else {
+            switch model.status.phase {
+            case .off: off
+            case .removed:
+                questions
+                recovery
+            case .on, .catchingUp: on
+            }
+        }
+        if showsOptionsWhenOff, !model.status.hasStore || !model.isOn { options }
     }
 
     private func perform(_ action: SyncCard.Action) {
@@ -77,20 +85,40 @@ public struct SyncView<Questions: View, Options: View>: View {
             Section {
                 Hero(symbol: "icloud.slash", title: "iCloud isn’t available",
                      text: "Sign in to iCloud on this \(device) to sync. Until then your \(app.content) \(app.isPlural ? "stay" : "stays") here, and everything else works.") {
-                    Button("Open Settings") { SystemSettings.openCloud() }.buttonStyle(.borderedProminent)
+                    Button { SystemSettings.openCloud() } label: { Text("Open Settings").onTint() }.buttonStyle(.borderedProminent)
                 }
+            }
+        } else if let left = model.status.turnedOff, model.foundLibrary != false {
+            Section {
+                Hero(symbol: "icloud", title: "Sync is off", text: turnedOffText(left)) {
+                    Button { sheet = left == .alone ? .recover : .join } label: { Text(left == .alone ? "Use Recovery Code" : "Join Another Device").onTint() }
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+            Section {
+                if left == .alone { joinRow } else { recoveryRow }
+                Row(title: "Start a New Library", detail: "If you have neither another device nor the code", symbol: "plus") { sheet = .turnOn }
             }
         } else {
             Section {
                 Hero(symbol: "icloud", title: "Sync is off", text: offText) {
-                    Button("Turn On Sync") { sheet = .turnOn }.buttonStyle(.borderedProminent)
+                    Button { sheet = .turnOn } label: { Text("Turn On Sync").onTint() }.buttonStyle(.borderedProminent)
                 }
             }
             Section("Already syncing?") {
-                Row(title: "Join Another Device", detail: "With a code from that device", symbol: "iphone") { sheet = .join }
+                joinRow
                 recoveryRow
             }
         }
+    }
+
+    private var joinRow: some View {
+        Row(title: "Join Another Device", detail: "With a code from that device", symbol: "iphone") { sheet = .join }
+    }
+
+    private func turnedOffText(_ left: TurnedOff) -> String {
+        let here = "You turned it off on this \(device). Your \(app.content) \(app.isPlural ? "stay" : "stays") here, but changes don’t reach "
+        return here + (left == .alone ? "iCloud. To sync again, use your recovery code." : "your other devices. To sync again, join one of them.")
     }
 
     private var offText: String {
@@ -140,6 +168,9 @@ public struct SyncView<Questions: View, Options: View>: View {
         options
         Section {
             Row(title: "Recovery Code", detail: model.status.recoveryCodeSavedAt.map { "Saved \(SyncText.moment($0, now: model.clock()))" }, symbol: "key") { sheet = .recoveryCode }
+        }
+        Section {
+            Button("Turn Off Sync…", role: .destructive) { sheet = .turnOff }.disabled(model.status.phase != .on)
         }
     }
 
@@ -243,7 +274,7 @@ struct CardSection: View {
 
     @ViewBuilder private var buttons: some View {
         ForEach(Array(card.actions.enumerated()), id: \.offset) { index, action in
-            let button = Button { perform(action) } label: { Text(action.title).lineLimit(1).fixedSize().frame(maxWidth: .infinity) }
+            let button = Button { perform(action) } label: { Text(action.title).lineLimit(1).fixedSize().frame(maxWidth: .infinity).onTint(index == 0) }
             if index == 0 { button.buttonStyle(.borderedProminent) } else { button.buttonStyle(.bordered) }
         }
     }
@@ -265,7 +296,7 @@ struct DeviceView: View {
     }
 
     var body: some View {
-        Form {
+        SheetForm {
             if let device {
                 Section {
                     LabeledContent("Name") { Text(device.name).personal() }
@@ -281,7 +312,6 @@ struct DeviceView: View {
                 }
             }
         }
-        .formStyle(.grouped)
         .sheetTitle(device?.isThisDevice == true ? "This \(model.text.device)" : hidesPersonal ? "Device" : device?.name ?? "Device")
         .toolbar { CloseButton(title: "Done") { close(false) } }
         .confirmationDialog("Remove “\(device?.name ?? "")”?", isPresented: $asks, titleVisibility: .visible) {

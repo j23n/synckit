@@ -46,6 +46,10 @@ public enum JoinProgress: Sendable, Equatable {
     /// The person confirmed the number here, but hasn't approved this device
     /// on the other one yet.
     case waitingForApproval
+    /// The person didn't approve this device on the other one, such as because
+    /// the numbers differ. This device has stopped joining, and nothing on it
+    /// has changed.
+    case refused
     /// This device is in the vault. Sync to get everything.
     case joined
 }

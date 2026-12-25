@@ -148,6 +148,14 @@ struct ModelTests {
         phone.model.setActive(false)
     }
 
+    @Test func aPushWaitsForTheFiles() async throws {
+        let mac = try await place.first()
+        try await mac.service.engine.attach(Data(repeating: 7, count: 400), to: try await mac.service.add("Photo"), as: "file")
+        await mac.model.syncWithFiles()
+        #expect(mac.model.transfers.uploadsLeft == 0)
+        #expect(try await mac.service.engine.blobsToUpload().isEmpty)
+    }
+
     @Test func theAppHearsOfWhatFailed() async throws {
         let mac = try await place.first()
         #expect(mac.model.headline?.kind == .good)
@@ -171,8 +179,11 @@ struct ModelTests {
         try await place.pair(pad, via: mac)
         for device in [mac, phone, pad] { await device.model.sync() }
         let macID = try #require(mac.model.status.devices.first?.id), phoneID = try #require(phone.model.status.devices.first?.id)
-        async let one = mac.model.remove(phoneID), other = phone.model.remove(macID)
-        _ = await (one, other)
+        // Neither sees yet what the other does.
+        try await phone.store.lag()
+        #expect(await mac.model.remove(phoneID))
+        #expect(await phone.model.remove(macID))
+        phone.store.catchUp()
         await pad.model.sync()
         #expect(Set(pad.cards) == ["held/" + macID, "held/" + phoneID])
         #expect(pad.model.isPaused)
@@ -268,7 +279,7 @@ struct CardTests {
         var status = SyncStatus()
         status.phase = .on
         status.lastSynced = now - 10
-        func headline() -> SyncHeadline { SyncHeadline(status, isSyncing: false, isPaused: false, now: now, device: "Mac") }
+        func headline() -> SyncHeadline { SyncHeadline(status, isSyncing: false, isPaused: false, now: now, device: "Mac", arrivalNote: notes.arrivalNote) }
         #expect(headline().title == "Up to date" && headline().detail == "Synced just now")
         status.transfers = SyncTransfers(uploadsLeft: 126, download: SyncProgress(done: 86, total: 212, unit: "songs"))
         #expect(headline().title == "126 files left to upload")
@@ -280,6 +291,18 @@ struct CardTests {
         #expect(headline().detail == "86 of 212 songs")
         status.transfers.download?.done = 212
         #expect(headline().kind == .good)
+    }
+
+    @Test func aTypedCodeIsInGroups() {
+        #expect(SyncText.typedCode("ABCD", "ABCDE") == "ABCD E")
+        #expect(SyncText.typedCode("ABCD E", "ABCD EF") == "ABCD EF")
+        #expect(SyncText.typedCode("", "abcd-efgh jk") == "abcd efgh jk")
+        // Deleting and edits in the middle stay as they are.
+        #expect(SyncText.typedCode("ABCD E", "ABCD ") == "ABCD ")
+        #expect(SyncText.typedCode("ABCD EF", "ABXCD EF") == "ABXCD EF")
+        #expect(SyncText.typedCode("", "j23n-pair:a.b:ABCDE") == "j23n-pair:a.b:ABCDE")
+        let code = RecoveryCode()
+        #expect(RecoveryCode(SyncText.typedCode("", code.groups.joined())) == code)
     }
 
     @Test func momentsReadAsInASentence() throws {

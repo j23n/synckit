@@ -69,6 +69,8 @@ try await engine.uploadBlobs()
 
 **When the recovery code is lost.** On a device that's still in the vault, the app syncs, removes the other devices, downloads `blobsElsewhere()`, and calls `start(savedCode:besidesOthers:)` with a new code. That sets up a new vault with everything on the device. The others report `removed`, and the person adds them again with `keepingEdits`, so that what they hadn't sent isn't lost.
 
+**When the person turns sync off.** On a device in the vault, the app syncs, downloads `blobsElsewhere()`, and calls `turnOff()`. The device keeps its library and can go on editing it. The other devices list it until one of them removes it. To sync again, it joins with a code from another device or uses the recovery code, both with `keepingEdits`, and what it changed meanwhile goes along.
+
 **Recovery takes a while.** `recover(with:…)` returns once the whole vault, without the blobs, has gone up again under the new device's name. Show that it's working, and let the person cancel it.
 
 **Stores.** `FolderObjectStore` uses the local file system. For a folder in iCloud Drive, or one that another app keeps in step, pass `CoordinatedFolderAccess(inside:)`, which coordinates access, downloads files first, and says in `isUploaded(at:)` whether a file has reached iCloud. Its `inside` is a folder that is there whenever the store can be reached, such as the one the person picked or the app's iCloud container. A `FolderAccess` of your own throws from `listFiles(in:)` when it can't reach the folder, and never returns an empty list then: the engine would take that for a store that lost everything. SyncKit deletes nothing that another object replaces before that one is up. A store of your own does the same with `isStored(_:)`.
@@ -115,7 +117,7 @@ SyncKit decides what it can. The rest is in each `SyncReport` and in the errors 
 | `CloudAccountChanged` | Asks whether the library should move to the account that is signed in, then calls `startAgain()`. |
 | `ObjectStoreError.unavailable` | Says that the other devices can't be reached. Tries again by itself. With `CloudKitObjectStore.storageFull` or `.signedOut` as the reason, only the person can end it: asks them to. |
 
-Every app also shows the devices from `devices()` with a way to remove one, when it last synced, and a way to change the recovery code. Each field and error is documented where it's declared.
+Every app also shows the devices from `devices()` with a way to remove one, when it last synced, a way to change the recovery code, and a way to turn sync off. Each field and error is documented where it's declared.
 
 ## The screens
 
@@ -136,7 +138,8 @@ let model = SyncModel(
     service: MusicSync(engine: engine, cloud: cloud))
 await model.start()        // once the library is open
 model.setActive(true)      // while the app is in front
-model.requestSync()        // after an edit, and when a push arrives
+model.requestSync()        // after an edit, and when a push arrives in front
+await model.syncWithFiles()   // when a push arrives in the background, before the app tells the system that it's done
 ```
 
 | Screen | Where it goes |
@@ -148,13 +151,15 @@ model.requestSync()        // after an edit, and when a push arrives
 | `SyncView` | A page of the settings or of a sidebar. `wayToSync` tells the person how to find it. |
 | `SyncOpeningFailureView` | When `SyncEngine.init` throws. In an app that keeps the library in files of its own, too, set `SyncAppInfo.keepsOwnLibrary`: it then says that only sync doesn't work. |
 
-`badge` counts what needs the person, for a dot on the way to `SyncView`. `headline` is that page's first line, such as “Up to date”, “126 files left to upload” or why the last sync didn't work, and `transfers` has the numbers, for a sidebar. `.syncTurnOnSheet(_:isPresented:)` opens the steps that turn on sync from a button of the app's own. The accent color is the app's `tint`.
+`badge` counts what needs the person, for a dot on the way to `SyncView`. `headline` is that page's first line, such as “Up to date”, “126 files left to upload” or why the last sync didn't work, and `transfers` has the numbers, for a sidebar. `.syncTurnOnSheet(_:isPresented:)` opens the steps that turn on sync from a button of the app's own. The accent color is the app's `tint`. White text on a light one reads poorly, so the environment's `syncTextOnTint` gives the prominent buttons another color.
 
 **The rules.** The app holds the library, and never asks where to keep it. Sync goes through iCloud and is off until the person turns it on. Importing copies files in, as often as the person wants, and has nothing to do with sync.
 
-**What an app adds.** `appCards` are its own cards at the top, each with up to two buttons. `SyncView` takes two groups of sections: `questions` above the devices, counted in `appQuestions`, and `options` below them. `libraryPlace` says where the library is when it isn't only on this device, such as in iCloud Drive. `transfers()` says how many files are on their way, in the app's own unit. `failed(_:_:)` tells about each sync or transfer that didn't work, for the app's log. Every method of `SyncService` can be replaced, such as `start(savedCode:besidesOthers:)` in an app that first moves an older library.
+**What an app adds.** `appCards` are its own cards at the top, each with up to two buttons. `SyncView` takes two groups of sections: `questions` above the devices, counted in `appQuestions`, and `options` below them, which `showsOptionsWhenOff` keeps on the page while sync is off. `libraryPlace` says where the library is when it isn't only on this device, such as in iCloud Drive. `SyncAppInfo.takesEditsEarly` is for an app that keeps edits until a joined library has arrived. The environment's `syncCardColor` gives the cards another color than the system's, for a page that has its own. On a Mac, `SyncView` keeps the system's cards, which let the page's color through. `syncPageColor` is the color behind the steps in the sheets, and gives the cards there `syncCardColor` too. `transfers()` says how many files are on their way, in the app's own unit. `failed(_:_:)` tells about each sync or transfer that didn't work, for the app's log. Every method of `SyncService` can be replaced, such as `start(savedCode:besidesOthers:)` in an app that first moves an older library.
 
 **Joining.** `joinQuestion()` is asked each time. By default, a device that isn't in a library asks whether to add what it has or to remove it. One that was in it before keeps what it hasn't sent. An app whose library takes the place of what's there answers `.replace` and says what becomes of the old one.
+
+**Turning sync off.** The button is at the bottom of `SyncView`. The steps fetch the files that are only in iCloud first (`fetchEverything()`), then call `SyncService.turnOff()`. An app replaces that one only if it keeps something of its own about sync. The library stays, and there is nothing to read again.
 
 **Without iCloud.** A build that isn't signed for iCloud must not make a `CloudKitObjectStore`. It gives the engine a store that always throws `ObjectStoreError.unavailable`, and answers `false` for `hasStore`. A test build can use a `FolderObjectStore` instead. Then `cloud` is `nil` and `hasStore` stays `true`.
 
@@ -164,7 +169,7 @@ model.requestSync()        // after an edit, and when a push arrives
 
 **CloudKit's environments.** An app that Xcode installs uses the development environment, and one from TestFlight or the App Store the production one. They never see each other's data. Before the first TestFlight build, sync once from Xcode with a file larger than 200 KB in the library, then choose Deploy Schema Changes in the CloudKit Console.
 
-**Trying it.** `tools/sample.sh open` opens a sample app on a Mac, with two made-up devices side by side. `SyncPicture` has every screen with made-up content, for previews. It's in Debug builds only.
+**Trying it.** `tools/sample.sh open` opens a sample app on a Mac, with two made-up devices side by side. `SyncPicture` has every screen with made-up content, for previews, at any time (`now`). It's in Debug builds only.
 
 ## Three kinds of app
 

@@ -325,7 +325,7 @@ A person who lost the recovery code can set up a new vault from a device in the 
 | `snap/<device>/<random>/index` | What the snapshot covers | The same |
 | `seen/<device>/<n>` | How far that device has read | That device, while it's current |
 | `blob/<writer>/<id>/<k>` | A chunk of a blob, or the hashes of its chunks | Nobody: a document's reference has its hash |
-| `pair/<place>/<commit, offer, request or reply>` | The messages that add a device | Nobody: they're protected with the pairing code |
+| `pair/<place>/<commit, offer, request, reply or refusal>` | The messages that add a device | Nobody: they're protected with the pairing code |
 
 - In the store, the vault's ID follows the first part of the name: `keys/1/…` is stored as `keys/<vault ID>/1/…`. So listing `keys/` finds every vault without listing everything. Pairing messages are outside any vault.
 - An object is never changed, only created or deleted.
@@ -399,9 +399,15 @@ A device's database went back when the store shows a log, read marker or snapsho
 
 When the folder goes back to before the device took a new ID, the old ID's keys are gone. Then it keeps its entities but isn't in the vault. When it joins the same vault again, it merges them in like a device that starts over.
 
+### Turning sync off
+
+A person can turn sync off on a device that is in the vault. The device then keeps its entities, forgets the keyring and what waited to go out, and writes nothing to the store. A device can't remove itself (rule 8 of "Checking a version"), so the others still list it, and wait for it as for any device that is quiet, until one of them removes it. Its keys stay in its Keychain, because only they may open some keyring versions.
+
+It comes back like a device whose old ID's keys are gone: it joins under a new ID, or recovers the vault, and merges its entities in.
+
 ## Adding a device
 
-The two devices talk through four messages at `pair/<place>/`, each sealed with AES-256-GCM under its own pairing key (`commit`, `offer`, `request`, `reply`), authenticating its name, and stored as nonce, ciphertext and tag. A message is at most 1 MB. `place` is the first 16 bytes, in hex, of the pairing key `place`.
+The two devices talk through messages at `pair/<place>/`, each sealed with AES-256-GCM under its own pairing key (`commit`, `offer`, `request`, `reply`, `refusal`), authenticating its name, and stored as nonce, ciphertext and tag. A message is at most 1 MB. `place` is the first 16 bytes, in hex, of the pairing key `place`.
 
 1. A device in the vault (the **offering device**) shows a pairing code.
 2. The new device makes its keys and a random 32-byte nonce. Its device ID is the one its edits have had since before it was in any vault ("Actors"), or a new one if it ever offered that to a vault. It notes that in the `SecretStore` too, because its folder may go back to before. It builds its request but doesn't send it yet. It writes `commit`: the SHA-256 of the request's encoded bytes.
@@ -411,6 +417,8 @@ The two devices talk through four messages at `pair/<place>/`, each sealed with 
 6. Both devices show a **confirmation number**: the first 4 bytes of `SHA-256("j23n-sync/1/pair/confirm\0" + offer bytes + request bytes)`, over the encoded bytes before sealing, as a big-endian number, mod 1,000,000, in six digits. The person compares them and confirms **on both devices**.
 7. The offering device syncs. If the offered version lost meanwhile, the code is void. It writes a keyring version that adds the device, then `reply`: that version's number and ID, the new device's public keys, and how far it has read every log.
 8. The new device checks that the reply names its own keys, that the version is in the offer's vault and descends from the offer's version, and every version back to version 1. It joins, and may edit entities once it has read as far as the reply says.
+
+If the person doesn't add the device after the offering device has read `commit`, because the numbers differ or they changed their mind, the offering device writes `refusal`, an empty message, and deletes the others. The new device then stops. Until it reads `reply` or `refusal`, it waits until the code expires: a message that is missing means nothing, because the store may show it late.
 
 Each side commits to what it sends before it sees what the other sends. Someone who has the code and can write to the store can't steer either number, so the two match by chance only, one time in a million. The confirmation on the new device keeps it out of an attacker's vault, and the one on the offering device keeps an attacker's device out of this one.
 

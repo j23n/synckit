@@ -63,6 +63,10 @@ struct JoinView: View {
             StepPage(title: "This \(device) wasn’t added", text: "Different numbers can mean that someone else used the code. They got nothing. Try again with a new code from the other device.") {} buttons: {
                 WideButton(title: "Try Again") { flow.restart() }
             }
+        case .refused:
+            StepPage(title: "This \(device) wasn’t added", text: "It wasn’t confirmed on the other device. If the numbers were different, someone else may have used the code. They got nothing. Try again with a new code from the other device.") {} buttons: {
+                WideButton(title: "Try Again") { flow.restart() }
+            }
         }
     }
 
@@ -141,7 +145,7 @@ struct AddDeviceView: View {
 
     @ViewBuilder private var page: some View {
         switch flow.step {
-        case nil: ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).background(Color.page)
+        case nil: ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).pageBackground()
         case .code(let code):
             StepPage(title: "Scan this on the new device", text: "Open \(app.name) there and choose Join Another Device.") {
                 VStack(spacing: 18) {
@@ -153,7 +157,7 @@ struct AddDeviceView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(14)
-                .background(Color.card, in: .rect(cornerRadius: 16))
+                .cardBackground()
             } buttons: {
                 WaitingLine(text: "Waiting for the new device")
                 FootNote(text: "The code works once, for 10 minutes.")

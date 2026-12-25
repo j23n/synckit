@@ -74,6 +74,42 @@ extension SyncEngine {
         }
     }
 
+    /// Turns sync off on this device. It keeps its entities and the blobs that
+    /// are on it, and can go on editing them. The vault and the other devices
+    /// stay as they are: they still list this one until it's removed there.
+    ///
+    /// First ``sync()``, so that the others get the last edits, and download
+    /// ``blobsElsewhere()``, because this device can't fetch them afterwards.
+    ///
+    /// To sync again, it joins the vault as a new device
+    /// (``requestToJoin(with:keepingEdits:)``) or recovers it. With
+    /// `keepingEdits`, what it hadn't sent and what it changed meanwhile goes
+    /// along. When no other device is in the vault, only the recovery code
+    /// opens it.
+    ///
+    /// Throws ``SyncError/notReady`` while this device is still reading what
+    /// the vault has.
+    public func turnOff() async throws {
+        try await exclusively {
+            _ = try readyKeyring()
+            guard state.rebuild == nil, state.replacing == nil else { throw SyncError.notReady }
+            try main.change { state in
+                let old = state
+                state = old.outside()
+                state.names = old.names
+                state.leftVaults = old.leftVaults
+                // Their keys stay in the Keychain, for what only they open.
+                state.oldIDs = old.oldIDs + [old.device]
+                // What waits there is signed by the old ID. The entities have
+                // it all.
+                try main.takeBack(prefix: "")
+            }
+            (keys, keyring, joinedWith) = (nil, nil, nil)
+            (rivals, contested, formerIDs, isVoided, justWritten, offers) = ([], [], [:], false, [], [:])
+            actor = Self.newActor(device)
+        }
+    }
+
     /// Puts the blobs whose content is here in line to go up. Call inside a
     /// change.
     func upload(where isWanted: (BlobReference) -> Bool) throws {
@@ -162,7 +198,7 @@ extension SyncEngine {
             throw SyncError.codeExpired
         }
         if joining.offer == nil {
-            guard let offer = try await read(code, "offer") else { return .waiting }
+            guard let offer = try await read(code, "offer") else { return try await isRefused(joining) ? .refused : .waiting }
             guard let decoded = try? Wire.decode(PairOffer.self, from: offer), Keyring.isDeviceID(decoded.vault),
                   decoded.keyring.count == 32 else { throw SyncError.untrusted("offer") }
             // Kept before the request goes out: whoever reads the request may
@@ -177,8 +213,10 @@ extension SyncEngine {
             _ = try stillJoining(joining)
             self.joining?.hasSentRequest = true
         }
-        guard self.joining?.isConfirmed == true else { return .confirm(confirmationNumber(offer: offerBytes, request: joining.request)) }
-        guard let replyBytes = try await read(code, "reply") else { return .waitingForApproval }
+        guard self.joining?.isConfirmed == true else {
+            return try await isRefused(joining) ? .refused : .confirm(confirmationNumber(offer: offerBytes, request: joining.request))
+        }
+        guard let replyBytes = try await read(code, "reply") else { return try await isRefused(joining) ? .refused : .waitingForApproval }
         guard let reply = try? Wire.decode(PairReply.self, from: replyBytes), reply.requester == joining.keys.publicKeys, reply.isSound else {
             throw SyncError.untrusted("reply")
         }
@@ -204,6 +242,15 @@ extension SyncEngine {
         }
         try? await store.delete(code.name("reply"))
         return .joined
+    }
+
+    /// Whether the other device said no. Then this one stops joining. Only its
+    /// message counts: the store may show the others late, or not any more.
+    private func isRefused(_ joining: Joining) async throws -> Bool {
+        guard try await read(joining.code, "refusal") != nil else { return false }
+        for purpose in ["commit", "request", "refusal"] { try? await store.delete(joining.code.name(purpose)) }
+        if self.joining?.id == joining.id { self.joining = nil }
+        return true
     }
 
     /// The keyring, once this device has read what the vault had when it came.
@@ -386,7 +433,10 @@ extension SyncEngine {
     /// Makes a code useless, whether or not anyone used it.
     public func cancelOffer(_ code: PairingCode) async throws {
         voidPlaces.insert(code.place)
-        offers[code.place] = nil
+        // Only a device that has used the code waits for an answer.
+        if offers.removeValue(forKey: code.place) != nil {
+            do { try await store.create(code.name("refusal"), code.protect(Data(), as: "refusal")) } catch ObjectStoreError.alreadyExists {}
+        }
         for purpose in ["commit", "offer", "request", "reply"] { try await store.delete(code.name(purpose)) }
     }
 

@@ -12,7 +12,7 @@ struct ReturnedView: View {
     private var items: [ReturnedItem] { model.returnedItems }
 
     var body: some View {
-        Form {
+        SheetForm {
             Section {
                 Button("Keep All") { perform(.keepEntities(items.map(\.id))) }
                 Button("Delete All…", role: .destructive) { deleting = items.map(\.id) }
@@ -35,7 +35,6 @@ struct ReturnedView: View {
                 }
             }
         }
-        .formStyle(.grouped)
         .disabled(isWorking)
         .sheetTitle("Deleted, but Back")
         .toolbar { CloseButton(title: "Done") { close(false) } }

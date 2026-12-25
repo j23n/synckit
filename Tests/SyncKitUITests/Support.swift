@@ -24,14 +24,23 @@ final class TestStore: ObjectStore, @unchecked Sendable {
     private let base: FolderObjectStore
     private let lock = NSLock()
     private var failure: (any Error)?
+    /// What it shows, while it lags behind the others.
+    private var visible: Set<String>?
     init(_ folder: URL) { base = FolderObjectStore(folder: folder) }
 
     func fail(_ error: (any Error)?) { lock.withLock { failure = error } }
+    /// Hides what others write from now on, until `catchUp`.
+    func lag() async throws {
+        let names = Set(try await base.list(""))
+        lock.withLock { visible = names }
+    }
+    func catchUp() { lock.withLock { visible = nil } }
+    private func shows(_ name: String) -> Bool { lock.withLock { visible?.contains(name) ?? true } }
     private func check() throws { if let failure = lock.withLock({ failure }) { throw failure } }
 
-    func list(_ prefix: String) async throws -> [String] { try check(); return try await base.list(prefix) }
-    func get(_ name: String) async throws -> Data { try check(); return try await base.get(name) }
-    func create(_ name: String, _ data: Data) async throws { try check(); try await base.create(name, data) }
+    func list(_ prefix: String) async throws -> [String] { try check(); return try await base.list(prefix).filter(shows) }
+    func get(_ name: String) async throws -> Data { try check(); guard shows(name) else { throw ObjectStoreError.notFound(name) }; return try await base.get(name) }
+    func create(_ name: String, _ data: Data) async throws { try check(); try await base.create(name, data); _ = lock.withLock { visible?.insert(name) } }
     func delete(_ name: String) async throws { try check(); try await base.delete(name) }
 }
 

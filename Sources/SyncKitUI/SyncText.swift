@@ -87,6 +87,21 @@ public struct SyncText: Sendable {
         return ".!?…".contains(last) ? text : text + "."
     }
 
+    // MARK: Codes
+
+    /// What a field for a code shows after `old` became `new`: in groups of
+    /// four, as the code is written, when something was added at the end.
+    /// Without the spaces, the field would break the line with a hyphen that
+    /// isn't in the code. An edit in the middle stays as it is, because the
+    /// cursor would jump.
+    static func typedCode(_ old: String, _ new: String) -> String {
+        guard new.count > old.count, new.hasPrefix(old) else { return new }
+        let characters = new.filter { !$0.isWhitespace && $0 != "-" }
+        // Something else was pasted, such as what a QR code holds.
+        guard characters.allSatisfy({ $0.isLetter || $0.isNumber }) else { return new }
+        return stride(from: 0, to: characters.count, by: 4).map { String(characters.dropFirst($0).prefix(4)) }.joined(separator: " ")
+    }
+
     // MARK: Times and sizes
 
     /// `just now`, `at 14:02`, `yesterday` or `14 June`, for after `Synced`.

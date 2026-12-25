@@ -398,7 +398,7 @@ A device's database went back when the store shows a log, read marker or snapsho
 3. It merges in every entity it had, deleted ones too, and sends what the vault lacks as its own. So it has read what it had read before, and its `applied` says so, also where the store has lost those logs: a new device may be waiting for them. What it has erased stays erased, also when the store has lost the log that deleted it.
 4. For 60 days, on each sync, it looks for logs of its old ID that don't count, reads the edits it no longer has from them, and sends those as its own. The store may show them late.
 
-When the folder goes back to before the device took a new ID, the old ID's keys are gone. Then it keeps its entities but isn't in the vault. When it joins the same vault again, it merges them in like a device that starts over.
+When the folder goes back to before the device took a new ID, the version followed removes the old ID, and the old ID signed that version itself. A device that still has the keys of the ID it added goes on with step 2. If the old ID's keys are gone already, because that version can't lose any more, it keeps its entities but isn't in the vault. When it joins the same vault again, it merges them in like a device that starts over.
 
 ### Turning sync off
 

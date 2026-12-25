@@ -407,6 +407,38 @@ import Testing
         #expect(phone.secrets.deviceKeys.count == 1)
     }
 
+    /// The database goes back again and again, to before the device took a new
+    /// ID. The new ID isn't a removal by someone else, and what it wrote stays.
+    @Test(arguments: [false, true]) func aDatabaseThatGoesBackAgainStaysInTheVault(hasWritten: Bool) async throws {
+        let vault = TestVault()
+        let devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1]
+        let backup = try await phone.backup()
+        var ids = [await phone.id]
+        try await phone.set("person:ada", "name", "After the backup")
+        try await phone.sync()
+        for round in 0..<4 {
+            try await phone.restore(backup)
+            #expect(await phone.id == ids[0])
+            try await phone.set("person:ada", "unsent\(round)", "Unsent")
+            try await phone.sync()
+            #expect(await phone.engine.phase == .on)
+            ids.append(await phone.id)
+            if hasWritten {
+                try await phone.set("person:ada", "written\(round)", "New ID")
+                try await phone.sync()
+            }
+        }
+        #expect(ids[1] != ids[0])
+        try await vault.settle([phone, mac])
+        try await expectSame(devices)
+        #expect(try await mac.value("person:ada", "name") == "After the backup")
+        for round in 0..<4 {
+            #expect(try await mac.value("person:ada", "unsent\(round)") == "Unsent")
+            if hasWritten { #expect(try await mac.value("person:ada", "written\(round)") == "New ID") }
+        }
+        #expect(await mac.engine.devices().map(\.name).sorted() == ["Mac", "iPhone"])
+    }
+
     /// The store didn't show what the device had sent, so it used a log
     /// number twice.
     @Test func aLogNumberUsedTwiceLosesNothing() async throws {

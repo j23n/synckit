@@ -10,7 +10,9 @@ public struct LocalSize: Sendable, Equatable {
     /// remember.
     public let database: Int64
 
-    package init(blobs: Int64, database: Int64) { (self.blobs, self.database) = (blobs, database) }
+    /// For an app that replaces `SyncService.localSize()`, such as one whose
+    /// engine isn't always there.
+    public init(blobs: Int64, database: Int64) { (self.blobs, self.database) = (blobs, database) }
 
     /// The bytes of a file, or of all files in a folder and the folders in it.
     /// 0 for one that isn't there, such as one deleted meanwhile.

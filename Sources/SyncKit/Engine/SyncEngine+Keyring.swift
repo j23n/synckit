@@ -183,6 +183,7 @@ extension SyncEngine {
         if state.isDisputed != isDisputed { try main.change { $0.isDisputed = isDisputed } }
         if last.payload.format > SyncFormat.version { throw SyncError.needsNewerApp }
         if last.id != current.id {
+            try takeUpNewID(last, tree, choice)
             let opened: Keyring?
             do { opened = try Self.open(last, for: state, secrets) } catch SyncError.removed {
                 try main.change { $0.removed = true }
@@ -228,6 +229,29 @@ extension SyncEngine {
             return try hold(next, &report)
         }
         try hold(choice, &report)
+    }
+
+    /// Notes the ID under which `last` lists this device, when its folder went
+    /// back to before it took that one. It then goes on as after a stop in the
+    /// middle of starting over. Without this, it would take its own change for
+    /// a removal by another device.
+    private func takeUpNewID(_ last: Keyring.Checked, _ tree: KeyringTree, _ choice: KeyringTree.Choice) throws {
+        let listed = Set(last.payload.devices.map(\.id))
+        guard !listed.contains(device), state.replacing.map({ listed.contains($0.id) }) != true,
+              let old = last.payload.removed.first(where: { $0.id == device }),
+              // Its old ID signed for the new one, and only this device has the
+              // keys of both.
+              let id = choice.formerIDs.first(where: { listed.contains($0.key) && $0.value.contains(device) })?.key, try secrets.read(Self.keyName(id)) != nil else { return }
+        let path = tree.lineage(of: last.id), first = tree.versions.first { path.contains($0.id) && $0.payload.devices.contains { $0.id == id } }
+        try main.change { state in
+            // With 0, none of the old ID's logs count (``Replacing``).
+            state.replacing = .init(id: id, lastLog: old.lastLog, tag: old.tag, hasTwoHistories: old.lastLog == 0 && state.applied[device] ?? 0 > 0, since: now)
+            // It makes that change again if the version loses.
+            if let first, let new = first.payload.devices.first(where: { $0.id == id }),
+               let before = first.payload.removed.first(where: { $0.id == first.payload.signer }), !state.pending.contains(where: { $0.name == first.name }) {
+                state.pending.append(.init(change: .replace(old: before.id, lastLog: LastLog(number: before.lastLog, tag: before.tag), new: new), name: first.name, since: now))
+            }
+        }
     }
 
     /// Puts versions back that the store lost or damaged. Every device keeps

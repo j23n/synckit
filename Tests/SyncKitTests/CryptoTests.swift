@@ -29,6 +29,19 @@ private let app = "com.example.notes"
         #expect(code.place != PairingCode(app: app).place)
     }
 
+    @Test func aMistypedPairingCodeIsNoticed() throws {
+        let code = try #require(PairingCode(Fixed.pairingCode, app: app))
+        #expect(!code.isLikelyMistyped)
+        for _ in 0..<100 { #expect(!PairingCode(app: app).isLikelyMistyped) }
+        // Another character, two that changed places, and keys that landed in
+        // the wrong place.
+        for typed in ["ABCD EFGH JKLM NPQR SW" + code.text.suffix(2), "BACD EFGH JKLM NPQR " + code.groups[4], "ABCD EJKL MFGH NPQR " + code.groups[4]] {
+            #expect(try #require(PairingCode(typed, app: app)).isLikelyMistyped)
+        }
+        // Codes were all random once. They still work.
+        #expect(try #require(PairingCode("ABCD EFGH JKLM NPQR STUV", app: app)).isLikelyMistyped)
+    }
+
     @Test func sealedObjectsOpenOnlyUnderTheirName() throws {
         let sealer = Sealer(vault: UUID().uuidString.lowercased(), current: SymmetricKey(size: .bits256))
         let sealed = try sealer.seal(Data("hello".utf8), name: "log/a/1")

@@ -2,6 +2,7 @@
 enum Fixed {
     static let keyID = "13095b9269562134"
     static let place = "pair/b5bf5eb8e70055d5f6ec9c036497aaf0"
+    static let pairingCode = "ABCD EFGH JKLM NPQR STF2"
     static let recoveryCode = "HL8P ES9N QHM9 3Y8C JHDA Y9FX X4X9 A3T9"
     static let recoveryKeys = "782a7bb272c1d7d3603dd5164193bbc25875fea6743c5b6312ea3f9c6f2f870e"
     static let confirmation = "314248"

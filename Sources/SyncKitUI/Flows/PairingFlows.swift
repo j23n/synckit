@@ -15,6 +15,9 @@ final class JoinFlow {
         case question(SyncJoinQuestion)
         /// Looking for the other device.
         case looking
+        /// It still looks, but nothing came for a while. The code may be a
+        /// wrong one, which only the person can tell. Its groups.
+        case stillLooking([String])
         /// Both devices show it. The person says whether they're the same.
         case number(String)
         /// The person has to confirm it on the other device, too.
@@ -33,15 +36,26 @@ final class JoinFlow {
     @ObservationIgnored private let model: SyncModel
     @ObservationIgnored private var code: PairingCode?
     @ObservationIgnored private var task: Task<Void, Never>?
-    @ObservationIgnored private var appID: String?
+    /// The code that the person was asked to compare.
+    @ObservationIgnored private var doubted: PairingCode?
+
+    /// How long the other device may take to answer before the person is asked
+    /// to check the code. iCloud often needs a few seconds.
+    static let patience: TimeInterval = 30
 
     init(_ model: SyncModel, step: Step = .code) { (self.model, self.step) = (model, step) }
 
     var canContinue: Bool { step == .code && !isWorking && typed.filter { !$0.isWhitespace && $0 != "-" }.count >= 20 }
 
-    /// Reads what the person typed.
+    /// Reads what the person typed. A code that looks mistyped goes on when
+    /// they enter it a second time.
     func submit() async {
-        guard canContinue else { return }
+        guard canContinue, let service = model.service else { return }
+        if let code = PairingCode(typed, app: await service.appID), code.isLikelyMistyped, code != doubted {
+            doubted = code
+            error = "That code seems to have a typing mistake. Compare it with the one on the other device. If it’s the same there, choose Continue again."
+            return
+        }
         if await !use(typed) { error = "That isn’t a code from \(model.app.name). Check it and try again." }
     }
 
@@ -52,6 +66,7 @@ final class JoinFlow {
         isWorking = true
         defer { isWorking = false }
         guard let code = PairingCode(text, app: await service.appID) else { return false }
+        if let earlier = self.code, earlier != code { await service.cancelJoining() }
         self.code = code
         let question = await service.joinQuestion()
         if question == .none { begin(keepingEdits: true) } else { step = .question(question) }
@@ -74,12 +89,13 @@ final class JoinFlow {
 
     /// Whether this device joined.
     private func pair(_ service: any SyncService, _ code: PairingCode, _ keepingEdits: Bool) async -> Bool {
-        var hasAsked = false
+        var hasAsked = false, startedAt: Date?
         while !Task.isCancelled {
             do {
                 if !hasAsked {
                     // Files that only the library it leaves has would be lost.
                     if await service.phase == .on { try await service.fetchEverything() }
+                    startedAt = startedAt ?? model.clock()
                     try await service.requestToJoin(with: code, keepingEdits: keepingEdits)
                     hasAsked = true
                 }
@@ -106,9 +122,20 @@ final class JoinFlow {
                 self.error = model.text.text(for: error)
                 return false
             }
+            if step == .looking, !Task.isCancelled, let startedAt, model.clock().timeIntervalSince(startedAt) >= Self.patience {
+                step = .stillLooking(code.groups)
+            }
             try? await Task.sleep(for: model.pairingInterval)
         }
         return false
+    }
+
+    /// Goes back to the code from ``Step/stillLooking(_:)``. The other device
+    /// may have seen this one already, so the same code goes on where it was.
+    func enterAgain() {
+        guard case .stillLooking = step else { return }
+        task?.cancel()
+        step = .code
     }
 
     /// The person says that both devices show the same number.

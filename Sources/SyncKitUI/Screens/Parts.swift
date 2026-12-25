@@ -255,7 +255,9 @@ struct CodeGroups: View {
     }
 }
 
-/// A field for a pairing code or a recovery code.
+/// A field for a pairing code or a recovery code. It never changes what the
+/// person types: a key that arrives while the text is replaced would land in
+/// the wrong place. The groups are shown below it instead.
 struct CodeField: View {
     let label: String
     let example: String
@@ -268,16 +270,17 @@ struct CodeField: View {
                 .textFieldStyle(.plain).lineLimit(1...3)
                 .font(.body.monospaced())
                 .autocorrectionDisabled()
-                .onChange(of: text) { old, new in
-                    let grouped = SyncText.typedCode(old, new)
-                    if grouped != new { text = grouped }
-                }
                 #if os(iOS)
                 .textInputAutocapitalization(.characters)
                 #endif
                 .padding(16)
                 .cardBackground(cornerRadius: 14)
                 .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(.secondary.opacity(0.6)) }
+            if let groups = SyncText.codeGroups(text) {
+                Text(verbatim: groups).font(.callout.monospaced()).foregroundStyle(.secondary).personal()
+                    .padding(.horizontal, 16)
+                    .accessibilityHidden(true)
+            }
         }
     }
 }

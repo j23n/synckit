@@ -175,7 +175,7 @@ The **app ID** is the app's bundle ID, the keyring's `app`. HPKE uses the cipher
 **Codes.** Both codes use the 32 characters `ABCDEFGHJKLMNPQRSTUVWXYZ23456789`. Spaces and dashes are ignored and lowercase is accepted. A code goes into HKDF as its characters, uppercase, without spaces, in UTF-8.
 
 - The **recovery code** is 30 random characters (150 bits) and 2 check characters, the first two bytes of `SHA-256("j23n-sync/1/recovery-check/" + the 30)`, each mod 32. All 32 characters go into HKDF. It's shown as eight groups of four.
-- The **pairing code** is 20 random characters (100 bits), shown as five groups of four and as a QR code holding `j23n-pair:<app ID>:<the 20>`. It works once, for ten minutes.
+- The **pairing code** is 18 random characters (90 bits) and 2 check characters, made like those of the recovery code with the label `j23n-sync/1/pair-check/`. All 20 go into HKDF. A device where the person types a code whose check characters don't fit asks them to compare it, and takes it when they say that it's the same: earlier versions made all 20 at random, and accept any 20. It's shown as five groups of four and as a QR code holding `j23n-pair:<app ID>:<the 20>`. It works once, for ten minutes.
 
 ## Sealed objects
 
@@ -423,7 +423,7 @@ If the person doesn't add the device after the offering device has read `commit`
 
 Each side commits to what it sends before it sees what the other sends. Someone who has the code and can write to the store can't steer either number, so the two match by chance only, one time in a million. The confirmation on the new device keeps it out of an attacker's vault, and the one on the offering device keeps an attacker's device out of this one.
 
-The code never goes through the store. With 100 bits, the store can't work it out from the place name within ten minutes, and someone who works it out later finds public keys and a device name.
+The code never goes through the store. With 90 bits, the store can't work it out from the place name within ten minutes, and someone who works it out later finds public keys and a device name.
 
 ## Removing a device
 

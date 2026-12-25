@@ -89,6 +89,80 @@ struct FlowTests {
         await other.cancel()
     }
 
+    @Test func aMistypedCodeIsRefusedOnce() async throws {
+        let phone = try place.device("iPhone"), flow = JoinFlow(phone.model)
+        flow.typed = "ABCD EFGH JKLM NPQR STUV"
+        await flow.submit()
+        #expect(flow.step == .code && flow.error?.contains("typing mistake") == true)
+        flow.error = nil
+        flow.typed = "ABCD EFGH JKLM NPQR STUW"
+        await flow.submit()
+        #expect(flow.step == .code && flow.error != nil)
+        flow.error = nil
+        flow.typed = PairingCode(app: "test.notes").text
+        await flow.submit()
+        #expect(flow.step == .looking && flow.error == nil)
+        await flow.cancel()
+    }
+
+    /// Earlier versions show codes without check characters.
+    @Test func aCodeWithoutCheckCharactersWorksTheSecondTime() async throws {
+        let mac = try await place.first(), phone = try place.device("iPhone"), flow = JoinFlow(phone.model)
+        let code = try #require(PairingCode("ABCD EFGH JKLM NPQR STUV", app: "test.notes")), offered = place.clock.now
+        flow.typed = code.text
+        await flow.submit()
+        #expect(flow.step == .code)
+        await flow.submit()
+        #expect(flow.step == .looking)
+        for _ in 0..<500 {
+            if case .number = flow.step { break }
+            _ = try await mac.service.joinRequest(for: code, offeredAt: offered)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        if case .number = flow.step {} else { Issue.record("The other device wasn’t found") }
+        await flow.cancel()
+    }
+
+    /// Lets the time pass after which the person is asked to check the code.
+    private func waitInVain(_ join: JoinFlow, _ device: TestDevice) async throws {
+        for _ in 0..<500 where try await device.store.list("pair/").isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(join.step == .looking)
+        place.clock.advance(days: (JoinFlow.patience + 1) / 86400)
+        try await until { join.step != .looking }
+    }
+
+    @Test func asksToCheckTheCodeWhenNothingComes() async throws {
+        let mac = try await place.first(), phone = try place.device("iPhone")
+        let offer = AddDeviceFlow(mac.model), join = JoinFlow(phone.model)
+        await offer.begin()
+        guard case .code(let code)? = offer.step else { throw Unexpected() }
+        let wrong = PairingCode(app: "test.notes")
+        await join.use(wrong.text)
+        try await waitInVain(join, phone)
+        #expect(join.step == .stillLooking(wrong.groups))
+        join.enterAgain()
+        #expect(join.step == .code)
+        #expect(await join.use(code.text))
+        try await until { if case .number = join.step { true } else { false } }
+        #expect(join.error == nil)
+        await join.cancel()
+        await offer.cancel()
+    }
+
+    @Test func theSameCodeGoesOnWhenItIsEnteredAgain() async throws {
+        let mac = try await place.first(), phone = try place.device("iPhone"), code = PairingCode(app: "test.notes"), join = JoinFlow(phone.model)
+        await join.use(code.text)
+        try await waitInVain(join, phone)
+        #expect(join.step == .stillLooking(code.groups))
+        // The other device has seen the commitment by now, and takes no other.
+        #expect(try await mac.service.joinRequest(for: code, offeredAt: place.clock.now) == nil)
+        join.enterAgain()
+        #expect(await join.use(code.text))
+        try await until { if case .number = join.step { true } else { false } }
+        #expect(try await mac.service.joinRequest(for: code, offeredAt: place.clock.now) != nil)
+        await join.cancel()
+    }
+
     @Test func differentNumbersAddNothing() async throws {
         let mac = try await place.first(), phone = try place.device("iPhone")
         try await phone.service.add("Milk")

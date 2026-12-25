@@ -53,7 +53,7 @@ try await engine.uploadBlobs()
 
 **SQLCipher.** It encrypts the folder's database. Show its license (BSD) among the app's acknowledgments. An app that also links the system's SQLite may give SyncKit that one by accident. Then the engine doesn't open, instead of writing a readable file: list SyncKit before `libsqlite3` in the target.
 
-**Adding a device.** The device in the vault shows a `PairingCode` and calls `joinRequest(for:offeredAt:)` every few seconds. The new one calls `requestToJoin(with:keepingEdits:)`, which asks whether what's on it goes into the vault, then `continueJoining(with:)` every few seconds. Both show a number. When the person says they match, the new device calls `confirmJoining(with:)` and the other one `approve(_:for:offeredAt:)`.
+**Adding a device.** The device in the vault shows a `PairingCode` and calls `joinRequest(for:offeredAt:)` every few seconds. The new one calls `requestToJoin(with:keepingEdits:)`, which asks whether what's on it goes into the vault, then `continueJoining(with:)` every few seconds. When `isLikelyMistyped` is true for a code that the person typed, the app asks them to compare it first. Nothing tells a wrong code from a store that shows things late, so after a while the app asks them to check it. Both show a number. When the person says they match, the new device calls `confirmJoining(with:)` and the other one `approve(_:for:offeredAt:)`.
 
 **Who wrote what.** Every Automerge change carries the ID of the device that made it. `SyncEngine.writer(of:)` reads it from a change's actor, and `writer(_:)` gives that device's name, also when it was removed since.
 

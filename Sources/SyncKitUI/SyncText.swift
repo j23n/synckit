@@ -89,17 +89,15 @@ public struct SyncText: Sendable {
 
     // MARK: Codes
 
-    /// What a field for a code shows after `old` became `new`: in groups of
-    /// four, as the code is written, when something was added at the end.
-    /// Without the spaces, the field would break the line with a hyphen that
-    /// isn't in the code. An edit in the middle stays as it is, because the
-    /// cursor would jump.
-    static func typedCode(_ old: String, _ new: String) -> String {
-        guard new.count > old.count, new.hasPrefix(old) else { return new }
-        let characters = new.filter { !$0.isWhitespace && $0 != "-" }
-        // Something else was pasted, such as what a QR code holds.
-        guard characters.allSatisfy({ $0.isLetter || $0.isNumber }) else { return new }
-        return stride(from: 0, to: characters.count, by: 4).map { String(characters.dropFirst($0).prefix(4)) }.joined(separator: " ")
+    /// What the person typed so far, in groups of four, as the other device or
+    /// their note shows the code. `nil` when the field shows it like that
+    /// already, or when it holds something else, such as what a QR code holds.
+    static func codeGroups(_ typed: String) -> String? {
+        let typed = typed.uppercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let characters = typed.filter { !$0.isWhitespace && $0 != "-" }
+        guard characters.allSatisfy({ $0.isLetter || $0.isNumber }) else { return nil }
+        let grouped = stride(from: 0, to: characters.count, by: 4).map { String(characters.dropFirst($0).prefix(4)) }.joined(separator: " ")
+        return grouped == typed ? nil : grouped
     }
 
     // MARK: Times and sizes

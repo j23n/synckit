@@ -52,6 +52,13 @@ struct JoinView: View {
         case .question(let question): KeepQuestion(model: model, question: question) { flow.begin(keepingEdits: $0) }
         case .looking, .joined:
             StepPage(title: "Looking for your other device", text: "Keep the code open there.") {} buttons: { WaitingLine(text: "Waiting for the other device") }
+        case .stillLooking(let groups):
+            StepPage(title: "Still looking for your other device", text: "Check that it shows this code, and that both devices are online with the same iCloud account.") {
+                CodeGroups(groups: groups, columns: 5, font: .callout)
+            } buttons: {
+                WaitingLine(text: "Waiting for the other device")
+                WideButton(title: "Enter the Code Again", isProminent: false) { flow.enterAgain() }
+            }
         case .number(let number):
             StepPage(title: "Same number on both devices?", text: "If it is, nobody else is in between.") { NumberCard(number: number) } buttons: {
                 WideButton(title: "It’s the Same") { Task { await flow.confirm() } }

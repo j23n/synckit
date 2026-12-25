@@ -37,6 +37,12 @@ enum CodeAlphabet {
             inputKeyMaterial: SymmetricKey(data: Data(String(characters).utf8)),
             salt: Data(app.utf8), info: SyncFormat.label(info), outputByteCount: 32)
     }
+
+    /// Two characters that catch typing mistakes in `secret`.
+    static func checksum(_ secret: some Sequence<Character>, _ purpose: String) -> [Character] {
+        let digest = Array(SHA256.hash(data: SyncFormat.label(purpose + "/" + String(secret))))
+        return digest.prefix(2).map { characters[Int($0) % characters.count] }
+    }
 }
 
 /// The way back in when every device is lost: eight groups of four
@@ -48,14 +54,14 @@ public struct RecoveryCode: Sendable, Equatable {
 
     public init() {
         let secret = CodeAlphabet.random(30)
-        characters = secret + Self.checksum(secret)
+        characters = secret + CodeAlphabet.checksum(secret, Self.check)
         groups = CodeAlphabet.groups(characters)
     }
 
     /// `nil` when a character is wrong or missing.
     public init?(_ text: String) {
         guard let characters = CodeAlphabet.normalize(text), characters.count == 32,
-              Self.checksum(Array(characters.prefix(30))) == Array(characters.suffix(2)) else { return nil }
+              CodeAlphabet.checksum(characters.prefix(30), Self.check) == Array(characters.suffix(2)) else { return nil }
         self.characters = characters
         groups = CodeAlphabet.groups(characters)
     }
@@ -67,19 +73,18 @@ public struct RecoveryCode: Sendable, Equatable {
         try .derive { CodeAlphabet.key(characters, app: app, info: "recovery/\($0)") }
     }
 
-    private static func checksum(_ secret: [Character]) -> [Character] {
-        let digest = Array(SHA256.hash(data: SyncFormat.label("recovery-check/" + String(secret))))
-        return digest.prefix(2).map { CodeAlphabet.characters[Int($0) % 32] }
-    }
+    private static let check = "recovery-check"
 }
 
 /// The one-time secret a new device scans or types: five groups of four
-/// characters, 100 bits. It never goes through the store. Both sides use it
-/// to prove that their messages are genuine.
+/// characters. Eighteen are random, which is 90 bits; the last two catch
+/// typing mistakes. It never goes through the store. Both sides use it to
+/// prove that their messages are genuine.
 public struct PairingCode: Sendable, Equatable {
     public static let lifetime: TimeInterval = 10 * 60
     static let length = 20
     static let scheme = "j23n-pair:"
+    private static let check = "pair-check"
 
     /// The app's ID, which salts the code's keys and is in the QR code.
     public let app: String
@@ -88,12 +93,14 @@ public struct PairingCode: Sendable, Equatable {
 
     public init(app: String) {
         self.app = app
-        characters = CodeAlphabet.random(Self.length)
+        let secret = CodeAlphabet.random(Self.length - 2)
+        characters = secret + CodeAlphabet.checksum(secret, Self.check)
         groups = CodeAlphabet.groups(characters)
     }
 
     /// Reads typed characters or the contents of the QR code. `nil` for a
-    /// code of another app, or one with a wrong or missing character.
+    /// code of another app, one that isn't whole, or one with a character that
+    /// no code has. ``isLikelyMistyped`` finds the other mistakes.
     public init?(_ text: String, app: String) {
         self.app = app
         var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -106,6 +113,12 @@ public struct PairingCode: Sendable, Equatable {
         self.characters = characters
         groups = CodeAlphabet.groups(characters)
     }
+
+    /// Whether the last two characters don't fit the others. Then it has a
+    /// typing mistake, or it's from a version of SyncKit whose codes were all
+    /// random. So the app asks the person to compare it, and goes on when they
+    /// say that it's the same.
+    public var isLikelyMistyped: Bool { CodeAlphabet.checksum(characters.dropLast(2), Self.check) != Array(characters.suffix(2)) }
 
     public var text: String { groups.joined(separator: " ") }
     /// What the QR code holds: `j23n-pair:<app ID>:<the 20>`.

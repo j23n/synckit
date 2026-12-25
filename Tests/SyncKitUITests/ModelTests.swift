@@ -293,16 +293,18 @@ struct CardTests {
         #expect(headline().kind == .good)
     }
 
-    @Test func aTypedCodeIsInGroups() {
-        #expect(SyncText.typedCode("ABCD", "ABCDE") == "ABCD E")
-        #expect(SyncText.typedCode("ABCD E", "ABCD EF") == "ABCD EF")
-        #expect(SyncText.typedCode("", "abcd-efgh jk") == "abcd efgh jk")
-        // Deleting and edits in the middle stay as they are.
-        #expect(SyncText.typedCode("ABCD E", "ABCD ") == "ABCD ")
-        #expect(SyncText.typedCode("ABCD EF", "ABXCD EF") == "ABXCD EF")
-        #expect(SyncText.typedCode("", "j23n-pair:a.b:ABCDE") == "j23n-pair:a.b:ABCDE")
+    @Test func aTypedCodeIsShownInGroups() {
+        #expect(SyncText.codeGroups("abcde") == "ABCD E")
+        #expect(SyncText.codeGroups("abcd-efgh jk") == "ABCD EFGH JK")
+        #expect(SyncText.codeGroups("ABXCD EF") == "ABXC DEF")
+        // The field looks like that already.
+        #expect(SyncText.codeGroups("") == nil)
+        #expect(SyncText.codeGroups("ABC") == nil)
+        #expect(SyncText.codeGroups("abcd ") == nil)
+        #expect(SyncText.codeGroups("ABCD EF") == nil)
+        #expect(SyncText.codeGroups("j23n-pair:a.b:ABCDE") == nil)
         let code = RecoveryCode()
-        #expect(RecoveryCode(SyncText.typedCode("", code.groups.joined())) == code)
+        #expect(SyncText.codeGroups(code.groups.joined()) == code.text)
     }
 
     @Test func momentsReadAsInASentence() throws {

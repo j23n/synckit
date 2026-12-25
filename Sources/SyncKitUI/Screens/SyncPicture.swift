@@ -11,7 +11,7 @@ public enum SyncPicture: String, CaseIterable, Sendable {
     case turnOff = "turn-off", turnOffAlone = "turn-off-alone", turnOffFetching = "turn-off-fetching", turnOffMissing = "turn-off-missing"
     case turnedOff = "turned-off", turnedOffAlone = "turned-off-alone"
     case addDevice = "add-device", addNumber = "add-number", added
-    case join, joinKeep = "join-keep", joinNumber = "join-number", joinDifferent = "join-different", joinRefused = "join-refused"
+    case join, joinKeep = "join-keep", joinLooking = "join-looking", joinNumber = "join-number", joinDifferent = "join-different", joinRefused = "join-refused"
     case recover, recoverDevices = "recover-devices", recoverRemoving = "recover-removing", recoverColor = "recover-color", recoverSides = "recover-sides", settle
     case returnedList = "returned-list", redacted, arrival, broken, brokenSync = "broken-sync"
 
@@ -62,7 +62,7 @@ private struct PictureView: View {
         case .noCloud: status.trouble = .signedOut
         case .turnedOff: (status.turnedOff, status.vaultExists) = (.shared, true)
         case .turnedOffAlone: (status.turnedOff, status.vaultExists) = (.alone, true)
-        case .offer, .off, .offOptions, .turnOn, .join, .joinKeep, .joinNumber, .joinDifferent, .joinRefused, .recover, .broken, .brokenSync: break
+        case .offer, .off, .offOptions, .turnOn, .join, .joinKeep, .joinLooking, .joinNumber, .joinDifferent, .joinRefused, .recover, .broken, .brokenSync: break
         default:
             status.phase = picture == .arrival ? .catchingUp : picture == .removed ? .removed : .on
             status.devices = picture == .removed ? [] : devices
@@ -133,6 +133,7 @@ private struct PictureView: View {
         case .added: AddDeviceView(model: model, flow: AddDeviceFlow(model, step: .added("iPad"))) { _ in }
         case .join: join(model, .code)
         case .joinKeep: join(model, .question(.addOrRemove(SyncContents("212 songs and 9 playlists"))))
+        case .joinLooking: join(model, .stillLooking(PairingCode(app: "org.example.sample").groups))
         case .joinNumber: join(model, .number("418207"))
         case .joinDifferent: join(model, .different)
         case .joinRefused: join(model, .refused)

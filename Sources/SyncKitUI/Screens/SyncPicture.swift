@@ -6,7 +6,7 @@ import SyncKit
 /// in Debug builds.
 public enum SyncPicture: String, CaseIterable, Sendable {
     case welcome, welcomeFound = "welcome-found", welcomeTint = "welcome-tint", offer
-    case off, offOptions = "off-options", offFound = "off-found", noCloud = "no-cloud", on, onColor = "on-color", uploading, questions, returned, full, removed
+    case off, offOptions = "off-options", offFound = "off-found", noCloud = "no-cloud", on, onColor = "on-color", onOwnLibrary = "on-own-library", uploading, questions, returned, full, removed
     case turnOn = "turn-on", recoveryCode = "recovery-code"
     case turnOff = "turn-off", turnOffAlone = "turn-off-alone", turnOffFetching = "turn-off-fetching", turnOffMissing = "turn-off-missing"
     case turnedOff = "turned-off", turnedOffAlone = "turned-off-alone"
@@ -35,6 +35,11 @@ private struct PictureView: View {
         var app = app
         app.keepsOwnLibrary = true
         return app
+    }
+
+    private var storage: SyncStorage {
+        picture == .onOwnLibrary ? SyncStorage(LocalSize(blobs: 310_000_000, database: 24_000_000), own: [SyncStoragePart("Songs and covers", bytes: 420_000_000)], app: ownLibrary)
+            : SyncStorage(LocalSize(blobs: 3_800_000_000, database: 24_000_000), own: [], app: app)
     }
 
     private var devices: [SyncDevice] {
@@ -89,17 +94,22 @@ private struct PictureView: View {
     }
 
     var body: some View {
-        let model = SyncModel(app: app, showing: status, device: SyncText.deviceNoun, now: now)
+        let model = SyncModel(app: picture == .onOwnLibrary ? ownLibrary : app, showing: status, storage: storage, device: SyncText.deviceNoun, now: now)
         switch picture {
         case .welcome, .welcomeFound: SyncWelcomeView(model: model, icon: icon) {}
         case .welcomeTint:
             SyncWelcomeView(model: model, icon: icon) {}.background(Color.page).environment(\.syncTextOnTint, .black).tint(Color(red: 0.45, green: 0.85, blue: 0.8)).environment(\.colorScheme, .dark)
         case .offer: ScrollView { SyncOfferView(model: model).padding(16) }.background(Color.page)
-        case .off, .offFound, .noCloud, .on, .uploading, .questions, .returned, .full, .removed, .turnedOff, .turnedOffAlone: NavigationStack { SyncView(model: model) }
+        case .off, .offFound, .noCloud, .on, .onOwnLibrary, .uploading, .questions, .returned, .full, .removed, .turnedOff, .turnedOffAlone: NavigationStack { SyncView(model: model) }
         case .offOptions:
             // The app's text color around the page doesn't reach the buttons.
             NavigationStack {
-                SyncView(model: model, showsOptionsWhenOff: true, options: { Section("Storage") { LabeledContent("On this \(SyncText.deviceNoun)", value: "3.8 GB") } })
+                SyncView(model: model, showsOptionsWhenOff: true, showsStorage: false, options: {
+                    Section("Storage") {
+                        SyncStorageRows(model: model)
+                        Toggle("Keep every song here", isOn: .constant(true))
+                    }
+                })
             }.foregroundStyle(Color(red: 0.2, green: 0.1, blue: 0.4))
         case .onColor:
             NavigationStack { SyncView(model: model).scrollContentBackground(.hidden).background(Color(red: 0.93, green: 0.9, blue: 0.97)) }.environment(\.syncCardColor, .white).environment(\.colorScheme, .light)

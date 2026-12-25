@@ -55,6 +55,7 @@ final class NotesService: SyncService, @unchecked Sendable {
     var reloads = 0
     var startedAgain = 0
     var failures: [SyncWork] = []
+    var storage: [SyncStoragePart] = []
     /// Shown instead of the engine's.
     var shownPhase: SyncEngine.Phase?
     var phase: SyncEngine.Phase { get async { if let shownPhase { shownPhase } else { await engine.phase } } }
@@ -65,6 +66,7 @@ final class NotesService: SyncService, @unchecked Sendable {
         let count = ((try? await engine.entities()) ?? []).count
         return count > 0 ? SyncContents("\(count) notes") : nil
     }
+    func ownStorage() async -> [SyncStoragePart] { storage }
     func title(of id: EntityID) async -> String? { await title(id) }
     func apply(_ report: SyncReport) async throws {}
     func reload() async throws { reloads += 1 }

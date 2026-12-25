@@ -12,6 +12,7 @@ public struct SyncView<Questions: View, Options: View>: View {
     private let questions: Questions
     private let options: Options
     private let showsOptionsWhenOff: Bool
+    private let showsStorage: Bool
     @State private var sheet: SyncSheet?
     @State private var asked: SyncCard.Action?
     @Environment(\.syncCardColor) private var cardColor
@@ -23,11 +24,16 @@ public struct SyncView<Questions: View, Options: View>: View {
     ///     instead (``SyncModel/appCards``).
     ///   - showsOptionsWhenOff: whether `options` are there while sync is off,
     ///     too, at the end of the page.
+    ///   - showsStorage: whether the page says how much room the library takes
+    ///     on this device. Turn it off in an app that has ``SyncStorageRows`` in
+    ///     a section of its own.
     ///   - options: the app's own sections below the devices, such as whether to
     ///     keep every file here.
-    public init(model: SyncModel, @ViewBuilder questions: () -> Questions = { EmptyView() }, showsOptionsWhenOff: Bool = false, @ViewBuilder options: () -> Options = { EmptyView() }) {
+    public init(model: SyncModel, @ViewBuilder questions: () -> Questions = { EmptyView() }, showsOptionsWhenOff: Bool = false, showsStorage: Bool = true,
+                @ViewBuilder options: () -> Options = { EmptyView() }) {
         self.model = model
         self.showsOptionsWhenOff = showsOptionsWhenOff
+        self.showsStorage = showsStorage
         self.questions = questions()
         self.options = options()
     }
@@ -63,7 +69,14 @@ public struct SyncView<Questions: View, Options: View>: View {
             case .on, .catchingUp: on
             }
         }
-        if showsOptionsWhenOff, !model.status.hasStore || !model.isOn { options }
+        if !model.status.hasStore || !model.isOn {
+            if showsOptionsWhenOff { options }
+            storage
+        }
+    }
+
+    @ViewBuilder private var storage: some View {
+        if showsStorage { Section("Storage") { SyncStorageRows(model: model) } }
     }
 
     private func perform(_ action: SyncCard.Action) {
@@ -166,6 +179,7 @@ public struct SyncView<Questions: View, Options: View>: View {
             Button("Add a Device…") { sheet = .addDevice }
         } header: { Text("Devices") } footer: { Text("Only these devices can read your \(app.content).") }
         options
+        storage
         Section {
             Row(title: "Recovery Code", detail: model.status.recoveryCodeSavedAt.map { "Saved \(SyncText.moment($0, now: model.clock()))" }, symbol: "key") { sheet = .recoveryCode }
         }
@@ -175,6 +189,24 @@ public struct SyncView<Questions: View, Options: View>: View {
     }
 
     private func synced(_ item: SyncDevice) -> String { DeviceView.synced(item, now: model.clock()) }
+}
+
+/// How much room the library takes on this device, in all and by kind: rows for
+/// a section of a form. ``SyncView`` has them already.
+public struct SyncStorageRows: View {
+    private let model: SyncModel
+
+    public init(model: SyncModel) { self.model = model }
+
+    public var body: some View {
+        LabeledContent("On this \(model.text.device)") {
+            if let storage = model.storage { Text(SyncText.size(storage.total)) } else { ProgressView().controlSize(.small) }
+        }
+        .task(id: model.isSyncing) { await model.measureStorage() }
+        ForEach(Array((model.storage?.details ?? []).enumerated()), id: \.offset) { _, part in
+            LabeledContent { Text(SyncText.size(part.bytes)) } label: { Text(part.title).foregroundStyle(.secondary) }
+        }
+    }
 }
 
 /// A row that opens something.

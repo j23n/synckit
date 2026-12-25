@@ -1,4 +1,5 @@
 import Foundation
+import SyncKit
 
 /// What the shared screens say about an app, in the app's own words.
 public struct SyncAppInfo: Sendable, Equatable {
@@ -59,6 +60,42 @@ public struct SyncContents: Sendable, Equatable {
         self.text = text
         self.bytes = bytes
     }
+}
+
+/// One kind of data that takes room on this device.
+public struct SyncStoragePart: Sendable, Equatable {
+    /// Such as `Messages and photos`.
+    public var title: String
+    public var bytes: Int64
+
+    public init(_ title: String, bytes: Int64) {
+        self.title = title
+        self.bytes = bytes
+    }
+
+    /// Adds up files, and folders with everything in them. What isn't there
+    /// counts as nothing. An SQLite database has a `-wal` and a `-shm` file
+    /// next to it.
+    public init(_ title: String, files: [URL]) {
+        self.init(title, bytes: files.reduce(0) { $0 + LocalSize.bytes(at: $1) })
+    }
+}
+
+/// What the library takes on this device: SyncKit's folder, and what the app
+/// keeps beside it.
+struct SyncStorage: Sendable, Equatable {
+    /// Those that take any room.
+    let parts: [SyncStoragePart]
+
+    init(_ size: LocalSize, own: [SyncStoragePart], app: SyncAppInfo) {
+        let shared = app.keepsOwnLibrary ? [SyncStoragePart("Sync’s copy", bytes: size.blobs + size.database)]
+            : [SyncStoragePart("Files", bytes: size.blobs), SyncStoragePart("Database", bytes: size.database)]
+        parts = (own + shared).filter { $0.bytes > 0 }
+    }
+
+    var total: Int64 { parts.reduce(0) { $0 + $1.bytes } }
+    /// What the total is made of. Nothing when it's all one.
+    var details: [SyncStoragePart] { parts.count > 1 ? parts : [] }
 }
 
 /// How far something has come, in the app's own unit.

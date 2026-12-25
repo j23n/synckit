@@ -62,6 +62,9 @@ public final class SyncModel {
     public private(set) var hasStarted = false
 
     private(set) var status = SyncStatus()
+    /// What the library takes on this device. `nil` until a page that shows it
+    /// has measured it.
+    private(set) var storage: SyncStorage?
     /// What the last tap ran into, for an alert.
     var problem: String?
 
@@ -118,9 +121,10 @@ public final class SyncModel {
     }
 
     /// Shows a status that nothing stands behind, for previews and pictures.
-    init(app: SyncAppInfo, showing status: SyncStatus, device: String, now: Date) {
+    init(app: SyncAppInfo, showing status: SyncStatus, storage: SyncStorage? = nil, device: String, now: Date) {
         self.app = app
         self.status = status
+        self.storage = storage
         service = nil
         defaults = UserDefaults(suiteName: "SyncKitUI.pictures") ?? .standard
         clock = { now }
@@ -268,6 +272,15 @@ public final class SyncModel {
             defaults.removeObject(forKey: Key.turnedOff)
         }
         if status != new { status = new }
+    }
+
+    /// Measures again what the library takes on this device. ``SyncView`` and
+    /// ``SyncStorageRows`` do it when they appear and with each sync. Call it
+    /// after the person freed up space.
+    public func measureStorage() async {
+        guard let service else { return }
+        let new = SyncStorage(await service.localSize(), own: await service.ownStorage(), app: app)
+        if storage != new { storage = new }
     }
 
     // MARK: Files

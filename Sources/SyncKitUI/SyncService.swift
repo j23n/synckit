@@ -31,6 +31,14 @@ public protocol SyncService: Sendable {
     /// What's on this device, or `nil` when there's nothing to lose.
     func contents() async -> SyncContents?
 
+    /// What the app keeps on this device outside SyncKit's folder, such as a
+    /// database of its own or previews. ``SyncView`` adds it to the size of
+    /// that folder, with a row for each. None by default.
+    func ownStorage() async -> [SyncStoragePart]
+
+    /// How much room SyncKit's folder takes on this device.
+    func localSize() async -> LocalSize
+
     /// What the person calls an entity, or `nil` when the app can't tell.
     func title(of id: EntityID) async -> String?
 
@@ -129,6 +137,8 @@ extension SyncService {
     public var appID: String { get async { await engine.app.id } }
     public var hasStore: Bool { get async { true } }
 
+    public func ownStorage() async -> [SyncStoragePart] { [] }
+    public func localSize() async -> LocalSize { await engine.localSize() }
     public func title(of id: EntityID) async -> String? { nil }
     public func reload() async throws {}
 

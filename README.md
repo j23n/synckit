@@ -61,7 +61,7 @@ try await engine.uploadBlobs()
 
 **What the app must show** is in ["What an app shows"](#what-an-app-shows), and [`SyncKitUI`](#the-screens) shows it: a row for everything a report or an error says that only the person can act on.
 
-**When something deleted comes back.** `revived` names the entities that one device deleted and another edited without knowing. They stay, so nothing is lost. `revival(of:)` says which devices those were, and `returned()` lists them until the app calls `keep(_:)` or deletes them again. The app says that the entity is back, and lets the person delete it.
+**When something deleted comes back.** `revived` names the entities that one device deleted and another edited without knowing. They stay, so nothing is lost. `revival(of:)` says which devices those were, and `returned()` lists them until the app calls `keep(_:)` or deletes them again, on any device. The app says that the entity is back, and lets the person delete it.
 
 **When devices disagree.** If two devices removed each other, any other device of the vault names both in `heldFor`, and the person removes the lost one there. Without a third device, the person enters the recovery code on one they still have (`recover(with:keeping:keepingEdits:side:acceptingLosses:)`), which keeps everything it has. A new device asks `keyringSides(with:)` first and shows the lists of devices to pick from. If the recovery code was changed on two devices at once, the person adds the other side's devices again, and the app calls `giveUpOtherSides()`.
 

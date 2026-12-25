@@ -84,8 +84,28 @@ struct StoredEntity {
 
     mutating func add(_ tombstones: [Tombstone], sent: Bool) {
         for tombstone in tombstones {
-            if let index = marks.firstIndex(where: { $0.tombstone == tombstone }) { marks[index].isSent = marks[index].isSent || sent }
-            else { marks.append(Mark(tombstone: tombstone, isSent: sent)) }
+            guard let index = marks.firstIndex(where: { $0.tombstone.isSame(as: tombstone) }) else {
+                marks.append(Mark(tombstone: tombstone, isSent: sent))
+                continue
+            }
+            switch (marks[index].tombstone.isKept == true, tombstone.isKept == true) {
+            case (false, true): marks[index] = Mark(tombstone: tombstone, isSent: sent)
+            // Others don't know yet that it was kept.
+            case (true, false): break
+            default: marks[index].isSent = marks[index].isSent || sent
+            }
+        }
+    }
+
+    /// Whether it came back from a deletion and nobody has said that they want
+    /// to keep it.
+    var isUnanswered: Bool { !isDead && marks.contains { $0.tombstone.isKept != true } }
+
+    /// Notes that the person wants to keep it, whoever deleted it so far.
+    mutating func keep() {
+        for index in marks.indices where marks[index].tombstone.isKept != true {
+            marks[index].tombstone.isKept = true
+            marks[index].isSent = false
         }
     }
 

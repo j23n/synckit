@@ -88,10 +88,11 @@ A document must keep to the same limits once the changes are in it, and be under
 
 ### Deleting
 
-A deleted entity gets a **tombstone**, `{heads, at, device}`, where `heads` are the document's heads that the person saw when they deleted it.
+A deleted entity gets a **tombstone**, `{heads, at, device, isKept?}`, where `heads` are the document's heads that the person saw when they deleted it.
 
 - The entity is dead while its tombstones together hold every one of the document's current heads.
 - An edit made on another device without knowing about the deletion adds a head that no tombstone holds, so the entity comes back. The sync report lists it as revived. It can be deleted again.
+- When the person wants to keep an entity that came back, the device sets `isKept` on all its tombstones and sends them again. Two tombstones that differ only in that are the same one, and `isKept` wins. The devices no longer ask about an entity whose tombstones are all kept. `isKept` changes nothing about whether the entity is dead, and a later deletion adds a tombstone without it. A version of SyncKit that doesn't know it ignores it and goes on asking.
 - A tombstone has at most 256 heads, and its `device` is a device ID. A log or snapshot part with any other counts as damaged. A device that deletes a document with more heads writes several, which together hold them all.
 - An entity keeps at most 32 tombstones: first those that hold a head of the document that no newer one holds, then the newest by `at`.
 - An entity with a random name is never edited while it's dead. Bringing it back makes a copy under a new ID, because another device may have erased the original. An entity with a natural key can be made again under the same ID; its document goes on. When it's made again with just what it held, the device still adds a change, because only a new head brings it back.
@@ -479,7 +480,7 @@ Payload        { format: integer, app: string, vault: string, version: integer, 
 Envelope       { keyring: data, body: data }
 Log            { after: {string: integer}, previous?: data, operations: [Operation] }
 Operation      { entity: string, changes?: data, heads?: data, tombstones?: [Tombstone] }
-Tombstone      { heads: data, at: date, device: string }
+Tombstone      { heads: data, at: date, device: string, isKept?: bool }
 SnapshotIndex  { covers: {string: integer}, tags: {string: data}, at: date, parts: integer,
                  dropped: [string], erased: data }
 SnapshotPart   { entities: [{entity: string, document: data, tombstones?: [Tombstone]}] }

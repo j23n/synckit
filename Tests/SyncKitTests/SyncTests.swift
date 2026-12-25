@@ -370,6 +370,69 @@ import Testing
         #expect(try await devices[0].engine.revival(of: photo) == nil)
     }
 
+    /// Two devices had it gone, and both ask. The answer on one counts on
+    /// both, also after a snapshot from before it, until it's deleted again.
+    @Test(arguments: [false, true]) func keepingItCountsOnEveryDevice(isNews: Bool) async throws {
+        let vault = TestVault()
+        let devices = try await vault.devices("Mac", "iPhone", "iPad"), mac = devices[0], phone = devices[1], pad = devices[2]
+        func comeBack(_ caption: String) async throws {
+            // The iPad edits what it doesn't know is gone.
+            try await mac.engine.delete(photo)
+            try await mac.sync()
+            try await phone.sync()
+            try await pad.set(photo.description, "caption", caption)
+            try await pad.sync()
+        }
+        try await mac.set(photo.description, "place", "Rome")
+        try await vault.settle(devices)
+        try await comeBack("Holiday")
+        #expect(try await mac.sync().revived == [photo])
+        if !isNews {
+            #expect(try await phone.sync().revived == [photo])
+            #expect(try await phone.engine.returned() == [photo])
+        }
+        let known = try await mac.engine.main.entity(photo), old = try #require(known)
+        try await mac.engine.keep(photo)
+        #expect(try await mac.engine.hasUnsentEdits())
+        try await mac.sync()
+        #expect(try await phone.sync().revived.isEmpty)
+        #expect(try await phone.engine.returned().isEmpty)
+        #expect(try await phone.engine.unhandledChanges().revived.isEmpty)
+        for device in [mac, phone] { try await device.engine.receiveAgain(old) }
+        try await vault.settle(devices)
+        try await expectSame(devices)
+        let new = try vault.device("New")
+        try await vault.pair(new, via: pad)
+        for device in devices + [new] {
+            #expect(try await device.engine.returned().isEmpty)
+            #expect(try await device.engine.revival(of: photo) == nil)
+            #expect(try await device.value(photo.description, "caption") == "Holiday")
+        }
+        try await comeBack("Again")
+        for device in [mac, phone] {
+            try await device.sync()
+            #expect(try await device.engine.returned() == [photo])
+            #expect(try await device.engine.revival(of: photo)?.deletedOn == mac.id)
+        }
+        try await vault.settle(devices + [new])
+        try await expectSame(devices + [new])
+    }
+
+    /// What was kept while others see the same deletion again isn't taken for
+    /// sent.
+    @Test func keptGoesOutThoughTheDeletionIsKnown() throws {
+        var entity = StoredEntity(id: photo, document: Document())
+        try entity.document.put(obj: .ROOT, key: "a", value: .Int(1))
+        let mark = Tombstone(heads: Data(repeating: 1, count: 32), at: Date(timeIntervalSince1970: 1), device: UUID().uuidString.lowercased())
+        entity.add([mark], sent: true)
+        #expect(entity.isUnanswered)
+        entity.keep()
+        entity.add([mark], sent: true)
+        #expect(entity.marks.count == 1 && entity.marks[0].tombstone.isKept == true && !entity.marks[0].isSent)
+        entity.add([entity.marks[0].tombstone], sent: true)
+        #expect(entity.marks[0].isSent && !entity.isUnanswered)
+    }
+
     /// Deleted on two devices at once, each with an edit the other hadn't
     /// seen: both people wanted it gone.
     @Test func deletedTwiceStaysDeleted() async throws {

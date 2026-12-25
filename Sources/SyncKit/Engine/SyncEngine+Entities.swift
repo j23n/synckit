@@ -59,17 +59,23 @@ extension SyncEngine {
     }
 
     /// The entities that came back after they were gone from this device, from
-    /// every report that was handled. Each stays here until ``keep(_:)``, or until it's
-    /// deleted again, so that the person can be asked about it at any time.
+    /// every report that was handled. Each stays here until it's kept
+    /// (``keep(_:)``) or deleted again on any device, so that the person can be
+    /// asked about it at any time.
     public func returned() throws -> Set<EntityID> {
         guard let returned = state.returned else { return [] }
-        return try returned.filter { try main.entity($0).map { !$0.isDead } ?? false }
+        return try returned.filter { try main.entity($0)?.isUnanswered == true }
     }
 
-    /// The person wants to keep an entity that came back (``returned()``).
+    /// The person wants to keep an entity that came back (``returned()``). The
+    /// other devices don't ask about it any more once they've synced. When
+    /// someone deletes it after that and it comes back again, they do.
     public func keep(_ id: EntityID) throws {
-        guard state.returned?.contains(id) == true else { return }
         try main.change { state in
+            if var entity = try main.entity(id), entity.isUnanswered {
+                entity.keep()
+                try main.save(entity)
+            }
             state.returned?.remove(id)
             if state.returned?.isEmpty == true { state.returned = nil }
         }
@@ -78,7 +84,8 @@ extension SyncEngine {
     func fill(_ report: inout SyncReport) throws {
         let changes = try main.changes()
         report.changed = Set(changes.map(\.id))
-        report.revived = Set(changes.filter(\.isRevived).map(\.id))
+        // Not one that the person already kept on another device.
+        report.revived = Set(try changes.filter { try $0.isRevived && main.entity($0.id).map { $0.isDead || $0.isUnanswered } != false }.map(\.id))
         report.lastChange = changes.last?.number ?? 0
         report.tooLarge = Set(try main.overfull())
         report.recoveryCodeChanged = state.isCodeChanged
@@ -151,15 +158,14 @@ extension SyncEngine {
     }
 
     /// Who deleted an entity that is there all the same, and who edited it, to
-    /// ask the person whether to keep it. `nil` when nobody deleted it, or it's
-    /// gone.
+    /// ask the person whether to keep it. `nil` when nobody deleted it, it's
+    /// gone, or the person kept it (``keep(_:)``).
     ///
     /// One with a natural key may also have been made again on purpose, which
-    /// looks the same. The answer stays the same when the person keeps the
-    /// entity, so remember that they were asked.
+    /// looks the same.
     public func revival(of id: EntityID) throws -> Revival? {
-        guard let entity = try main.entity(id), !entity.isDead,
-              let deletion = entity.marks.map(\.tombstone).max(by: { ($0.at, $0.device) < ($1.at, $1.device) }) else { return nil }
+        guard let entity = try main.entity(id), entity.isUnanswered,
+              let deletion = entity.marks.map(\.tombstone).filter({ $0.isKept != true }).max(by: { ($0.at, $0.device) < ($1.at, $1.device) }) else { return nil }
         let edits = entity.heads.subtracting(entity.deletedHeads).compactMap { hash in
             entity.document.change(hash: hash).flatMap { change in Self.writer(of: change.actorId).map { (device: $0, at: change.timestamp) } }
         }

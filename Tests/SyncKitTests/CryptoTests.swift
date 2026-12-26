@@ -6,6 +6,13 @@ import Testing
 private let app = "com.example.notes"
 
 @Suite struct CryptoTests {
+    @Test func hexadecimalGoesBothWays() {
+        let all = Data((0...255).map { UInt8($0) })
+        #expect(all.hex.hasPrefix("000102") && all.hex.hasSuffix("fdfeff") && all.hex.count == 512 && all.dropFirst(254).hex == "feff" && Data().hex == "")
+        #expect(Data(hex: all.hex) == all && Data(hex: all.hex.uppercased()) == all && Data(hex: "") == Data())
+        for bad in ["0", "0g", "+1", " 1", "é", "１２", "0x"] { #expect(Data(hex: bad) == nil) }
+    }
+
     @Test func recoveryCodesReadBackAndCatchTypos() throws {
         let code = RecoveryCode()
         #expect(code.groups.count == 8)

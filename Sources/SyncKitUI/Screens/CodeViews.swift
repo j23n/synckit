@@ -11,16 +11,16 @@ struct NewCodeView: View {
     let close: @MainActor (Bool) -> Void
     @State private var flow: NewCodeFlow
 
-    init(model: SyncModel, purpose: NewCodeFlow.Purpose, usesFolder: Bool = false, code: RecoveryCode = RecoveryCode(), join: @escaping () -> Void = {}, typeAgain: @escaping () -> Void = {},
+    init(model: SyncModel, purpose: NewCodeFlow.Purpose, usesOther: Bool = false, code: RecoveryCode = RecoveryCode(), join: @escaping () -> Void = {}, typeAgain: @escaping () -> Void = {},
          close: @escaping @MainActor (Bool) -> Void) {
         (self.model, self.join, self.typeAgain, self.close) = (model, join, typeAgain, close)
-        _flow = State(initialValue: NewCodeFlow(model, purpose, usesFolder: usesFolder, code: code))
+        _flow = State(initialValue: NewCodeFlow(model, purpose, usesOther: usesOther, code: code))
     }
 
     private var app: SyncAppInfo { model.app }
 
-    /// Until sync is on, the folder that was used last may still be there.
-    private var paper: SyncText { flow.purpose == .turnOn && !flow.usesFolder ? SyncText(app: app, device: model.device) : model.text }
+    /// Until sync is on, the place that was used last may still be there.
+    private var paper: SyncText { flow.purpose == .turnOn && !flow.usesOther ? SyncText(app: app, device: model.device) : model.text }
 
     private var title: String {
         switch flow.purpose {
@@ -149,7 +149,7 @@ struct RecoverView: View {
         page
             .sheetTitle("Use Recovery Code")
             .toolbar { CloseButton { flow.cancel(); close(false) } }
-            .interactiveDismissDisabled(flow.step == .working)
+            .interactiveDismissDisabled(flow.step == .working || flow.isLooking)
             .errorAlert($flow.error)
             .confirmationDialog("\(model.text.thereFirst) doesn’t show everything yet", isPresented: $flow.isIncomplete, titleVisibility: .visible) {
                 Button("Go On Without It", role: .destructive) { flow.recover(acceptingLosses: true) }
@@ -163,6 +163,8 @@ struct RecoverView: View {
         switch flow.step {
         case .place: PlacePage(model: model, flow: flow)
         case .noLibrary(let folder): NoLibraryPage(model: model, folder: folder, isWorking: flow.isLooking) { await flow.choose($0) } lookAgain: { await flow.lookAgain() }
+        case .signIn(let kind): SameAccountPage(model: model, kind: kind, isWorking: flow.isLooking) { await flow.signIn(server: $0, on: $1) } back: { flow.choosePlace() }
+        case .noLibraryIn(let account): NoLibraryInAccountPage(model: model, account: account, isWorking: flow.isLooking) { await flow.signIn(server: $0, on: $1) } lookAgain: { await flow.lookAgain() }
         case .code:
             StepPage(title: "Enter your recovery code", text: "You saved it when you turned on sync. It has 8 groups of 4 characters.") {
                 CodeField(label: "Recovery code", example: "XXXX XXXX XXXX XXXX …", text: $flow.typed)
@@ -225,7 +227,7 @@ struct RecoverView: View {
     private func added(_ device: SyncDevice) -> String { DeviceView.synced(device, now: model.clock()) }
 }
 
-/// Whether the library is in iCloud or in a folder.
+/// Where the library is.
 private struct PlacePage: View {
     let model: SyncModel
     let flow: RecoverFlow
@@ -233,11 +235,11 @@ private struct PlacePage: View {
 
     var body: some View {
         StepPage(title: "Where is your library?", text: "It’s where your lost devices synced.") {
-            PlaceList(cloud: model.status.foundInCloud(model.app), folder: model.status.folderName.map { "With one called “\($0)” in it" }, hasCloud: model.status.hasCloud) {
+            PlaceList(cloud: model.status.foundInCloud(model.app), services: model.status.services, folder: model.status.folderName.map { "With one called “\($0)” in it" }, hasCloud: model.status.hasCloud) {
                 Task { await flow.chooseCloud() }
-            } chooseFolder: { isPicking = true }
+            } chooseService: { flow.choose($0) } chooseFolder: { isPicking = true }
                 .disabled(flow.isLooking)
-            Text("Choose the folder first. Then you enter the recovery code.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text("Choose the place first. Then you enter the recovery code.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         } buttons: { if flow.isLooking { WaitingLine(text: "Looking in the folder") } }
             .folderPicker(isPresented: $isPicking) { await flow.choose($0) }
     }
@@ -306,11 +308,13 @@ enum RecoveryPaper {
     static func text(_ code: RecoveryCode, _ words: SyncText) -> String {
         let app = words.app
         let rows = [code.groups.prefix(4), code.groups.suffix(4)].map { $0.joined(separator: "   ") }.joined(separator: "\n\n")
-        return "\(app.name) recovery code\n\n\(rows)\n\nIf you lose all your devices, install \(app.name) on a new one that \(place(words.folder)), choose Join Another Device, then I Don’t Have Another Device."
+        return "\(app.name) recovery code\n\n\(rows)\n\nIf you lose all your devices, install \(app.name) on a new one that \(place(words)), choose Join Another Device, then I Don’t Have Another Device."
     }
 
-    private static func place(_ folder: SyncFolder?) -> String {
-        folder.map { "can open the folder “\($0.name)” (\($0.location))" } ?? "is signed in to your iCloud"
+    private static func place(_ words: SyncText) -> String {
+        if let folder = words.folder { return "can open the folder “\(folder.name)” (\(folder.location))" }
+        guard let account = words.service else { return "is signed in to your iCloud" }
+        return "can sign in to your \(account.kind.name)" + (account.name.isEmpty ? "" : " (\(account.name))")
     }
 
     /// Keeps the code off other devices' clipboards, and out of clipboard

@@ -104,7 +104,7 @@ public struct SyncOfferView: View {
     }
 
     private var text: String {
-        let offer = "Sync puts your \(app.content) on your other devices, and an encrypted copy in \(model.status.hasCloud ? "your iCloud" : "a folder that you choose")."
+        let offer = "Sync puts your \(app.content) on your other devices, and an encrypted copy in \(model.status.hasCloud ? "your iCloud" : model.status.otherPlaces)."
         if let place = model.libraryPlace { return "\(place) \(offer)" }
         return app.isInBackups ? offer : offer + " Until then, there’s no backup."
     }
@@ -112,7 +112,7 @@ public struct SyncOfferView: View {
     private var card: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 12) {
-                Image(systemName: model.status.hasCloud ? "icloud" : "folder").font(.title2).foregroundStyle(.tint).accessibilityHidden(true)
+                Image(systemName: model.status.hasCloud ? "icloud" : model.status.otherSymbol).font(.title2).foregroundStyle(.tint).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(model.libraryPlace == nil ? "Only on this \(model.text.device)" : "Sync your \(app.content)").font(.headline)
                     Text(text)

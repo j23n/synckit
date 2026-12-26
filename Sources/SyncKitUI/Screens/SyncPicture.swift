@@ -17,6 +17,10 @@ public enum SyncPicture: String, CaseIterable, Sendable {
     case folderOff = "folder-off", folderOnly = "folder-only", folderOnlyOffer = "folder-only-offer", folderPlaces = "folder-places", folderAbout = "folder-about", folderCheck = "folder-check", folderOther = "folder-other", folderLibrary = "folder-library", folderOn = "folder-on"
     case folderUploading = "folder-uploading", folderGone = "folder-gone", folderStuck = "folder-stuck", folderAgain = "folder-again", folderAdd = "folder-add"
     case folderJoinPlace = "folder-join-place", folderJoin = "folder-join", folderJoinWrong = "folder-join-wrong", folderRecover = "folder-recover"
+    case serviceOff = "service-off", serviceOnlyOffer = "service-only-offer", servicePlaces = "service-places", serviceAbout = "service-about", serviceServer = "service-server", serviceAccount = "service-account"
+    case serviceSmall = "service-small", serviceLibrary = "service-library", serviceOn = "service-on", serviceSignIn = "service-sign-in", serviceAgain = "service-again", serviceFull = "service-full"
+    case serviceGone = "service-gone", serviceSilent = "service-silent", serviceMoved = "service-moved", serviceAdd = "service-add", serviceTurnOff = "service-turn-off"
+    case serviceJoinPlace = "service-join-place", serviceJoin = "service-join", serviceJoinWrong = "service-join-wrong", serviceRecover = "service-recover"
 
     /// - Parameters:
     ///   - icon: the app's icon.
@@ -50,6 +54,14 @@ private struct PictureView: View {
         return SyncFolder(url: URL(fileURLWithPath: "/Music/\(app.name) Sync"), picked: isOther ? "Backup" : "Music", place: isOther ? "Dropbox" : SyncFolder.cloudDrive, tellsUploads: !isOther)
     }
 
+    private var account: ServiceAccount {
+        switch picture {
+        case .serviceSilent, .serviceMoved: ServiceAccount(kind: .nextcloud, id: "mia", name: "mia@cloud.example.org")
+        case .serviceGone: ServiceAccount(kind: .oneDrive, id: "mia", name: "mia@example.org")
+        default: ServiceAccount(kind: .googleDrive, id: "mia", name: "mia@example.org")
+        }
+    }
+
     private var devices: [SyncDevice] {
         let day: TimeInterval = 86400
         return [
@@ -64,7 +76,10 @@ private struct PictureView: View {
         status.contents = SyncContents("212 songs and 9 playlists", bytes: 3_800_000_000)
         status.vaultExists = false
         if picture.rawValue.hasPrefix("folder-") { (status.mayUseFolder, status.folderName) = (true, folder.name) }
+        if picture.rawValue.hasPrefix("service-") { (status.mayUseFolder, status.folderName, status.services) = (true, folder.name, ServiceKind.allCases) }
         switch picture {
+        case .serviceOnlyOffer: (status.hasStore, status.hasCloud) = (false, false)
+        case .serviceOff, .servicePlaces, .serviceAbout, .serviceServer, .serviceAccount, .serviceSmall, .serviceLibrary, .serviceJoinPlace, .serviceJoin, .serviceJoinWrong, .serviceRecover: break
         case .folderOnly, .folderOnlyOffer: (status.hasStore, status.hasCloud) = (false, false)
         case .folderOff, .folderPlaces, .folderAbout, .folderCheck, .folderOther, .folderLibrary, .folderJoinPlace, .folderJoin, .folderJoinWrong, .folderRecover: break
         case .welcome, .welcomeTint: status.contents = nil
@@ -81,6 +96,17 @@ private struct PictureView: View {
             status.recoveryCodeSavedAt = now - 80 * 86400
         }
         switch picture {
+        case .serviceOn, .serviceAdd: status.service = account
+        case .serviceTurnOff: (status.service, status.devices) = (account, Array(devices.prefix(1)))
+        case .serviceSignIn, .serviceAgain: (status.service, status.trouble) = (account, .needsSignIn)
+        case .serviceGone: (status.service, status.trouble) = (account, .dataCleared)
+        case .serviceFull:
+            (status.service, status.transferTrouble) = (account, .storageFull)
+            status.transfers = SyncTransfers(uploadsLeft: 126)
+        case .serviceSilent, .serviceMoved:
+            (status.service, status.trouble) = (account, .waits("cloud.example.org can’t be reached."))
+            status.since[SyncCards.unreachable] = now - 2 * 86400
+            status.lastSynced = now - 2 * 86400
         case .folderOn, .folderAdd: status.folder = folder
         case .folderUploading, .folderStuck:
             status.folder = folder
@@ -119,8 +145,8 @@ private struct PictureView: View {
         case .welcome, .welcomeFound: SyncWelcomeView(model: model, icon: icon) {}
         case .welcomeTint:
             SyncWelcomeView(model: model, icon: icon) {}.background(Color.page).environment(\.syncTextOnTint, .black).tint(Color(red: 0.45, green: 0.85, blue: 0.8)).environment(\.colorScheme, .dark)
-        case .offer, .folderOnlyOffer: ScrollView { SyncOfferView(model: model).padding(16) }.background(Color.page)
-        case .off, .offFound, .noCloud, .on, .onOwnLibrary, .uploading, .questions, .returned, .full, .removed, .turnedOff, .turnedOffAlone, .folderOff, .folderOnly, .folderOn, .folderUploading, .folderGone, .folderStuck: NavigationStack { SyncView(model: model) }
+        case .offer, .folderOnlyOffer, .serviceOnlyOffer: ScrollView { SyncOfferView(model: model).padding(16) }.background(Color.page)
+        case .off, .offFound, .noCloud, .on, .onOwnLibrary, .uploading, .questions, .returned, .full, .removed, .turnedOff, .turnedOffAlone, .folderOff, .folderOnly, .folderOn, .folderUploading, .folderGone, .folderStuck, .serviceOff, .serviceOn, .serviceSignIn, .serviceFull, .serviceGone, .serviceSilent: NavigationStack { SyncView(model: model) }
         case .offOptions:
             // The app's text color around the page doesn't reach the buttons.
             NavigationStack {
@@ -152,8 +178,19 @@ private struct PictureView: View {
         case .addNumber: AddDeviceView(model: model, flow: AddDeviceFlow(model, step: .number(.init(name: "iPad", kind: "ipad", number: "418207")))) { _ in }
         case .added: AddDeviceView(model: model, flow: AddDeviceFlow(model, step: .added("iPad"))) { _ in }
         case .join: join(model, .code)
-        case .folderJoinPlace: join(model, .place)
-        case .folderPlaces: turnOnElsewhere(model, .place)
+        case .folderJoinPlace, .serviceJoinPlace: join(model, .place)
+        case .folderPlaces, .servicePlaces: turnOnElsewhere(model, .place)
+        case .serviceAbout: turnOnElsewhere(model, .signIn(.googleDrive))
+        case .serviceServer: turnOnElsewhere(model, .signIn(.nextcloud))
+        case .serviceAccount: turnOnElsewhere(model, .account(account), roomLeft: 11_200_000_000)
+        case .serviceSmall: turnOnElsewhere(model, .account(account), roomLeft: 1_900_000_000)
+        case .serviceLibrary: turnOnElsewhere(model, .libraryIn(account))
+        case .serviceAgain, .serviceMoved: SignInAgainView(model: model) { _ in }
+        case .serviceAdd: AddDeviceView(model: model, flow: AddDeviceFlow(model, step: .code(PairingCode(app: "made.up", service: JoinFlow.service(account))))) { _ in }
+        case .serviceTurnOff: TurnOffView(model: model) { _ in }
+        case .serviceJoin: join(model, .signIn(account.kind, account.name))
+        case .serviceJoinWrong: join(model, .noLibraryIn(ServiceAccount(kind: account.kind, id: "work", name: "mia@work.example"), account.name))
+        case .serviceRecover: RecoverView(model: model, flow: RecoverFlow(model, step: .place)) { _ in }
         case .folderAbout: turnOnElsewhere(model, .about)
         case .folderCheck, .folderOther: turnOnElsewhere(model, .check(folder))
         case .folderLibrary: turnOnElsewhere(model, .library(folder))
@@ -181,8 +218,8 @@ private struct PictureView: View {
 
     private func join(_ model: SyncModel, _ step: JoinFlow.Step) -> some View { JoinView(model: model, flow: JoinFlow(model, step: step), recover: {}) { _ in } }
 
-    private func turnOnElsewhere(_ model: SyncModel, _ step: FolderFlow.Step) -> some View {
-        TurnOnElsewhereView(model: model, flow: FolderFlow(model, step: step), useCloud: {}, join: {}) { _ in }
+    private func turnOnElsewhere(_ model: SyncModel, _ step: FolderFlow.Step, roomLeft: Int64? = nil) -> some View {
+        TurnOnElsewhereView(model: model, flow: FolderFlow(model, step: step, roomLeft: roomLeft), useCloud: {}, join: {}) { _ in }
     }
 
     private func recover(_ model: SyncModel, _ sides: [KeyringSide], _ step: RecoverFlow.Step, asks: Bool = false) -> some View {

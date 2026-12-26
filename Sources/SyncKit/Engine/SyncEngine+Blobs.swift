@@ -176,7 +176,13 @@ extension SyncEngine {
     }
 
     /// The blobs that haven't all gone up.
-    public func blobsToUpload() throws -> [BlobReference] { try main.blobUploads().compactMap { BlobReference($0) } }
+    @concurrent
+    public nonisolated func blobsToUpload() async throws -> [BlobReference] {
+        // Beside the engine: the first upload of a large library has 100,000.
+        try await blobUploads().compactMap { BlobReference($0) }
+    }
+
+    private func blobUploads() throws -> [String] { try main.blobUploads() }
 
     /// Frees the space of a blob's content on this device. The store then may
     /// hold the only copy. Returns `false`, and keeps it, until all of it has
@@ -314,7 +320,7 @@ extension SyncEngine {
         isUploading = true
         defer { isUploading = false }
         return try await withThrowingTaskGroup(of: (Bool, SyncError?).self) { group in
-            var line = try uploadLine(), readAt = ContinuousClock.now
+            var line = try await uploadLine(), readAt = ContinuousClock.now
             var finished = 0, lost: SyncError?, givenUp: Set<BlobReference> = []
             while true {
                 while uploading.count < max(1, atOnce), let next = line.popLast() {
@@ -329,7 +335,7 @@ extension SyncEngine {
                     lost = lost ?? error
                 }
                 // A long upload is no reason for new ones to wait.
-                if readAt.duration(to: .now) > .seconds(10) { (line, readAt) = (try uploadLine(), .now) }
+                if readAt.duration(to: .now) > .seconds(10) { (line, readAt) = (try await uploadLine(), .now) }
             }
             if let lost { throw lost }
             return finished
@@ -337,8 +343,9 @@ extension SyncEngine {
     }
 
     /// The blobs to upload, the next one last.
-    private func uploadLine() throws -> [BlobReference] {
-        try blobsToUpload().enumerated().sorted { ($0.element.size, $0.offset) > ($1.element.size, $1.offset) }.map(\.element)
+    @concurrent
+    private nonisolated func uploadLine() async throws -> [BlobReference] {
+        try await blobsToUpload().enumerated().sorted { ($0.element.size, $0.offset) > ($1.element.size, $1.offset) }.map(\.element)
     }
 
     private func uploadChecked(_ reference: BlobReference) async throws -> (Bool, SyncError?) {

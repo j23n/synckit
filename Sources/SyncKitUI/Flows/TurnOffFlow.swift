@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import SyncKit
 
-/// Turns sync off on this device, once the files that are only in iCloud are
+/// Turns sync off on this device, once the files that are only in the store are
 /// here.
 @Observable
 @MainActor
@@ -17,7 +17,7 @@ final class TurnOffFlow {
     }
 
     private(set) var step = Step.question
-    /// How many files are only in iCloud.
+    /// How many files are only in the store.
     private(set) var filesLeft = 0
     private(set) var isWorking = false
     var error: String?

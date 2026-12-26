@@ -26,10 +26,18 @@ public protocol ObjectStore: Sendable {
     /// counts as one whose ``create(_:_:)`` returns once the object is up. It
     /// isn't asked about an object that the store doesn't list.
     func isStored(_ name: String) async throws -> Bool
+    /// Whether the store knows for certain that an object is safe with it.
+    /// Only then may a device drop its own copy of a file. A folder that can't
+    /// tell what has gone up returns `true` from ``isStored(_:)`` once the
+    /// object is written, so that nothing waits forever, but `false` here.
+    /// Without its own answer, the same as ``isStored(_:)``. A store that wraps
+    /// another one passes both on.
+    func isConfirmed(_ name: String) async throws -> Bool
 }
 
 extension ObjectStore {
     public func isStored(_ name: String) async throws -> Bool { true }
+    public func isConfirmed(_ name: String) async throws -> Bool { try await isStored(name) }
 
     /// Whether `name` is a valid object name: lowercase letters, digits, `-`
     /// and `/`, never `.`. Anything else (iCloud Drive's conflict copies, a
@@ -61,12 +69,22 @@ public protocol FolderAccess: Sendable {
     /// empty now, up to `folder`, which stays.
     func removeFile(at url: URL, in folder: URL) async throws
     /// Whether a file is safe outside this device. In iCloud Drive that's
-    /// `ubiquitousItemIsUploadedKey`. Without its own answer, `true`.
+    /// `ubiquitousItemIsUploadedKey`. `true` for a folder that can't tell.
+    /// Without its own answer, `true`.
     func isUploaded(at url: URL) async throws -> Bool
+    /// The same, but `false` for a folder that can't tell. Without its own
+    /// answer, the same as ``isUploaded(at:)``.
+    func isConfirmed(at url: URL) async throws -> Bool
+    /// Drops the copy on this device of a file that is safe elsewhere, and
+    /// that comes down again when it's read. Does nothing without its own
+    /// answer.
+    func dropCopy(of url: URL) async throws
 }
 
 extension FolderAccess {
     public func isUploaded(at url: URL) async throws -> Bool { true }
+    public func isConfirmed(at url: URL) async throws -> Bool { try await isUploaded(at: url) }
+    public func dropCopy(of url: URL) async throws {}
 }
 
 /// The local file system, for tests and for trying sync on one Mac. It
@@ -180,6 +198,31 @@ public struct FolderObjectStore: ObjectStore {
     public func isStored(_ name: String) async throws -> Bool {
         do { return try await files.isUploaded(at: url(name)) } catch { throw ObjectStoreError.unavailable(error.localizedDescription) }
     }
+
+    public func isConfirmed(_ name: String) async throws -> Bool {
+        do { return try await files.isConfirmed(at: url(name)) } catch { throw ObjectStoreError.unavailable(error.localizedDescription) }
+    }
+
+    /// Looks through the whole folder: returns the names of the objects that
+    /// haven't gone up yet, and drops the folder's copies of blobs that have.
+    /// The engine keeps its own copy of a blob, so the folder's would take the
+    /// same room again. Call it now and then, and not while nothing was written
+    /// or read, because it asks about every object.
+    @discardableResult
+    public func settle() async throws -> [String] {
+        var waiting: [String] = []
+        for name in try await list("") {
+            try Task.checkCancellation()
+            if try await !isStored(name) {
+                // It may have been deleted meanwhile.
+                if await files.fileExists(at: url(name)) { waiting.append(name) }
+            } else if name.hasPrefix("blob/"), try await isConfirmed(name) {
+                // One that's in use stays until the next time.
+                try? await files.dropCopy(of: url(name))
+            }
+        }
+        return waiting
+    }
 }
 
 /// The objects of one vault (docs/FORMAT.md, "Objects in the store"). The
@@ -204,4 +247,5 @@ struct VaultStore: ObjectStore {
     func create(_ name: String, _ data: Data) async throws { try await base.create(stored(name), data) }
     func delete(_ name: String) async throws { try await base.delete(stored(name)) }
     func isStored(_ name: String) async throws -> Bool { try await base.isStored(stored(name)) }
+    func isConfirmed(_ name: String) async throws -> Bool { try await base.isConfirmed(stored(name)) }
 }

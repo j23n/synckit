@@ -175,7 +175,7 @@ The **app ID** is the app's bundle ID, the keyring's `app`. HPKE uses the cipher
 **Codes.** Both codes use the 32 characters `ABCDEFGHJKLMNPQRSTUVWXYZ23456789`. Spaces and dashes are ignored and lowercase is accepted. A code goes into HKDF as its characters, uppercase, without spaces, in UTF-8.
 
 - The **recovery code** is 30 random characters (150 bits) and 2 check characters, the first two bytes of `SHA-256("j23n-sync/1/recovery-check/" + the 30)`, each mod 32. All 32 characters go into HKDF. It's shown as eight groups of four.
-- The **pairing code** is 18 random characters (90 bits) and 2 check characters, made like those of the recovery code with the label `j23n-sync/1/pair-check/`. All 20 go into HKDF. A device where the person types a code whose check characters don't fit asks them to compare it, and takes it when they say that it's the same: earlier versions made all 20 at random, and accept any 20. It's shown as five groups of four and as a QR code holding `j23n-pair:<app ID>:<the 20>`. It works once, for ten minutes.
+- The **pairing code** is 18 random characters (90 bits) and 2 check characters, made like those of the recovery code with the label `j23n-sync/1/pair-check/`. All 20 go into HKDF. A device where the person types a code whose check characters don't fit asks them to compare it, and takes it when they say that it's the same: earlier versions made all 20 at random, and accept any 20. It's shown as five groups of four and as a QR code holding `j23n-pair:<app ID>:<the 20>`. When the vault is in a folder that the person picked, `:folder:<the folder's name>:<where it is>` follows, both percent-encoded and up to 60 characters, so that the new device can ask for the same one. Another word in place of `folder` is another kind of place, and a device that doesn't know it refuses the code. The name and the place aren't secret and nothing is derived from them. It works once, for ten minutes.
 
 ## Sealed objects
 
@@ -507,9 +507,11 @@ A store lists, reads, creates and deletes objects by name (`ObjectStore`). It ma
 
 It also says whether an object is **safe** (`isStored`): held by the service, and not only by this device. iCloud Drive shows a file at once and uploads it later. An object that the store doesn't have isn't safe. Until an object is safe, nothing that it replaces is deleted: not the logs and snapshots that a snapshot covers, nor a device's own copy of a blob.
 
+A folder that another app keeps in step may not be able to tell. There an object counts as safe once it's written, or logs would never be tidied up and a recovery would never end. But it isn't **confirmed** (`isConfirmed`), and a device drops its own copy of a blob only once every object of it is.
+
 | Store | Notes |
 | --- | --- |
-| A folder (`FolderObjectStore`) | Files are written beside their name, then hard-linked into place. For iCloud Drive the app passes a `FolderAccess` that coordinates access and downloads files first, for a folder outside `Documents/`: `CoordinatedFolderAccess` writes a file elsewhere on the volume, then moves it into place. |
+| A folder (`FolderObjectStore`) | Files are written beside their name, then hard-linked into place. For iCloud Drive the app passes a `FolderAccess` that coordinates access and downloads files first, for a folder outside `Documents/`: `CoordinatedFolderAccess` writes a file elsewhere on the volume, then moves it into place. For a folder that the person picks, `SyncPlaceStore` keeps the objects in a folder of the app's own inside it. |
 | CloudKit, the private database (`CloudKitObjectStore`) | One record of type `SealedObject` per object, in a zone of its own. The record's name is the object's, with `.` in place of `/`. The object is in the field `data`, or in the asset `file` when it's over 200,000 bytes. A record that exists is never overwritten. |
 
 When the person deletes the app's data in iCloud's settings, the CloudKit store uploads nothing until the app has asked whether they want to go on. The same holds when another iCloud account is signed in than the one its list of names is of.

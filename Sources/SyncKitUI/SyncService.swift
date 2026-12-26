@@ -20,10 +20,15 @@ public protocol SyncService: Sendable {
     /// in a test build, or none.
     var cloud: CloudKitObjectStore? { get async }
 
+    /// The engine's store, in an app that lets the person sync through a folder
+    /// instead of iCloud. `nil` for one that doesn't, and then the screens never
+    /// speak of folders.
+    var places: SyncPlaceStore? { get async }
+
     /// Whether this build has a store. A build that isn't signed for iCloud has
     /// none. It must not make a ``CloudKitObjectStore``, because CloudKit stops
     /// the app then: it gives the engine a store that always throws
-    /// ``ObjectStoreError/unavailable(_:)``, and returns `false` here.
+    /// ``ObjectStoreError/unavailable(_:)``, and returns `false` here. With ``places``, that says it.
     var hasStore: Bool { get async }
 
     // MARK: The library
@@ -81,6 +86,8 @@ public protocol SyncService: Sendable {
     /// Syncs once, and applies what came.
     func sync() async throws -> SyncReport
     func vaultExists() async throws -> Bool
+    /// Whether another store has the library that this device is in.
+    func isLibrary(in other: any ObjectStore) async throws -> Bool
     func start(savedCode code: RecoveryCode, besidesOthers: Bool) async throws
     /// Sets sync up again with a new code, on a device that is in the library.
     func startOver(savedCode code: RecoveryCode) async throws
@@ -127,7 +134,7 @@ public protocol SyncService: Sendable {
 
 /// What runs by itself, and can fail while nobody is looking.
 public enum SyncWork: Sendable, Equatable {
-    /// Syncing, or looking whether iCloud has a library before sync is on.
+    /// Syncing, or looking whether there is a library before sync is on.
     case sync
     /// Sending and fetching files.
     case transfer
@@ -135,7 +142,8 @@ public enum SyncWork: Sendable, Equatable {
 
 extension SyncService {
     public var appID: String { get async { await engine.app.id } }
-    public var hasStore: Bool { get async { true } }
+    public var places: SyncPlaceStore? { get async { nil } }
+    public var hasStore: Bool { get async { await places?.hasStore ?? true } }
 
     public func ownStorage() async -> [SyncStoragePart] { [] }
     public func localSize() async -> LocalSize { await engine.localSize() }
@@ -190,6 +198,7 @@ extension SyncService {
     }
 
     public func vaultExists() async throws -> Bool { try await engine.vaultExists() }
+    public func isLibrary(in other: any ObjectStore) async throws -> Bool { try await engine.isVault(in: other) }
     public func start(savedCode code: RecoveryCode, besidesOthers: Bool) async throws { try await engine.start(savedCode: code, besidesOthers: besidesOthers) }
 
     public func startOver(savedCode code: RecoveryCode) async throws {

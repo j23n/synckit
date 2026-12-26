@@ -6,10 +6,26 @@ public struct SyncText: Sendable {
     let app: SyncAppInfo
     /// `iPhone`, `iPad` or `Mac`.
     let device: String
+    /// The folder that the library syncs through. `nil` for iCloud.
+    let folder: SyncFolder?
 
-    @MainActor public init(app: SyncAppInfo) { self.init(app: app, device: Self.deviceNoun) }
+    /// - Parameter folder: the one that the library syncs through
+    ///   (``SyncPlaceStore/folder``), or `nil` for iCloud. ``SyncModel/text``
+    ///   has it already.
+    @MainActor public init(app: SyncAppInfo, folder: SyncFolder? = nil) { self.init(app: app, device: Self.deviceNoun, folder: folder) }
 
-    init(app: SyncAppInfo, device: String) { (self.app, self.device) = (app, device) }
+    init(app: SyncAppInfo, device: String, folder: SyncFolder? = nil) { (self.app, self.device, self.folder) = (app, device, folder) }
+
+    // MARK: Where the library is
+
+    /// `iCloud` or `the folder`, for the middle of a sentence.
+    var there: String { folder == nil ? "iCloud" : "the folder" }
+    /// `iCloud` or `The folder`, for the beginning of one.
+    var thereFirst: String { folder == nil ? "iCloud" : "The folder" }
+    /// `your iCloud` or `your folder`.
+    var yours: String { folder == nil ? "your iCloud" : "your folder" }
+    /// The same, for the beginning of a sentence.
+    var yoursFirst: String { folder == nil ? "Your iCloud" : "Your folder" }
 
     /// `iPhone`, `iPad` or `Mac`, for a device's kind.
     static func noun(_ kind: String) -> String {
@@ -38,6 +54,7 @@ public struct SyncText: Sendable {
         case let error as SyncError: text(for: error)
         case ObjectStoreError.unavailable(CloudKitObjectStore.storageFull): "Your iCloud storage is full."
         case ObjectStoreError.unavailable(CloudKitObjectStore.signedOut): "Sign in to iCloud on this \(device) first."
+        case ObjectStoreError.unavailable(SyncPlaceStore.folderGone): "\(app.name) can’t open its folder."
         case ObjectStoreError.unavailable(let reason): Self.sentence(reason)
         case is ObjectStoreError: "Another device changed something at the same moment. Try again."
         case is CloudDataCleared: "\(app.name)’s data was deleted from your iCloud. Sync asks whether to go on."
@@ -57,7 +74,7 @@ public struct SyncText: Sendable {
 
     private func text(for error: SyncError) -> String {
         switch error {
-        case .alreadySetUp: "Your iCloud already has a \(app.name) library. Join it from this \(device)."
+        case .alreadySetUp: "\(yoursFirst) already has a \(app.name) library. Join it from this \(device)."
         case .notSetUp: "This \(device) isn’t set up for sync."
         case .notReady: "This \(device) is still reading what your other devices have. Try again in a moment."
         case .thisDevice: "A device can’t remove itself. Remove it on another one."
@@ -65,7 +82,7 @@ public struct SyncText: Sendable {
         case .wrongCode: "That recovery code doesn’t open your library. It may have been changed on another device."
         case .codeExpired: "The code has expired or was used already. Start again with a new one."
         case .untrusted: "The other device’s answer couldn’t be checked. Start again with a new code."
-        case .incomplete, .keyringIncomplete: "iCloud doesn’t show everything your devices wrote yet. Try again later."
+        case .incomplete, .keyringIncomplete: "\(thereFirst) doesn’t show everything your devices wrote yet. Try again later."
         case .notOnEverySide: "One of those devices can’t be kept. Leave it out, and add it again afterwards."
         case .needsNewerApp: "Another device has a newer version of \(app.name). Update it on this \(device)."
         case .keyringStalemate: "Your devices removed each other. Your recovery code settles it."
@@ -78,7 +95,7 @@ public struct SyncText: Sendable {
         case .contentLost: "A file on this \(device) is damaged. Add it again."
         case .notUploadedYet: "This file is still on the device that added it. Open \(app.name) there."
         case .notDownloaded: "This file isn’t on this \(device) yet."
-        case .damaged, .unknownKeyring, .replaced: "Something in your iCloud is damaged or hasn’t arrived yet. Try again later."
+        case .damaged, .unknownKeyring, .replaced: "Something in \(yours) is damaged or hasn’t arrived yet. Try again later."
         }
     }
 

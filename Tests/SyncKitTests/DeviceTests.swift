@@ -758,6 +758,31 @@ import Testing
 @Suite struct BlobTests {
     private let photo = EntityID.random(kind: "photo")!
 
+    /// While the Mac uploads, the iPhone finds what's there without asking for
+    /// each file, and asks the others for the rest after a day.
+    @Test func tellsWhichBlobsHaveGoneUp() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1]
+        let small = try await mac.engine.attach(mac.file(10), to: photo, as: "thumb")
+        let large = try await mac.engine.attach(mac.file(BlobReference.chunkSize + 1, seed: 2), to: photo, as: "original")
+        try await vault.settle(devices)
+        #expect(try await phone.engine.blobsInStore([small, large]) == [])
+        try await mac.engine.uploadBlobs()
+        // One chunk of two is not enough.
+        let last = large.objectName(2), stored = try #require(vault.store.names("blob").first { $0.hasSuffix(last.dropFirst(5)) })
+        vault.store.all[stored] = nil
+        #expect(try await phone.engine.blobsInStore([small, large]) == [small])
+        #expect(try await phone.blob(small) == content(10, seed: 1))
+        // The marker asks only for the one that hasn't come.
+        for _ in 0..<2 {
+            vault.clock.advance(days: 1.5)
+            try await vault.settle([phone, mac], rounds: 1)
+            try await mac.engine.uploadBlobs()
+        }
+        #expect(await phone.engine.state.lastSeen?.missingBlobs == [large.description])
+        #expect(try await phone.engine.blobsInStore([small, large]) == [small, large])
+        #expect(try await phone.blob(large) == content(BlobReference.chunkSize + 1, seed: 2))
+    }
+
     @Test(arguments: [0, 1, BlobReference.chunkSize, BlobReference.chunkSize + 1, 2 * BlobReference.chunkSize + 77])
     func blobsArriveWhole(size: Int) async throws {
         let vault = TestVault()

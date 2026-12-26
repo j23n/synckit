@@ -27,6 +27,13 @@ extension SyncEngine {
     /// should join it.
     public func vaultExists() async throws -> Bool { try await !vaults().isEmpty }
 
+    /// Whether another store has the vault that this device is in, such as a
+    /// folder that the person moved and picked again.
+    public func isVault(in other: any ObjectStore) async throws -> Bool {
+        guard let vault = state.vault else { return false }
+        return try await !other.list("keys/\(vault)/").isEmpty
+    }
+
     /// Sets up a vault with the entities on this device, as its first device.
     /// Call only once the person has confirmed that they saved the code: this
     /// is where uploading begins.

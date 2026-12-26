@@ -75,7 +75,11 @@ try await engine.uploadBlobs()
 
 **Recovery takes a while.** `recover(with:…)` returns once the whole vault, without the blobs, has gone up again under the new device's name. Show that it's working, and let the person cancel it.
 
-**Stores.** `FolderObjectStore` uses the local file system. For a folder in iCloud Drive, or one that another app keeps in step, pass `CoordinatedFolderAccess(inside:)`, which coordinates access, downloads files first, and says in `isUploaded(at:)` whether a file has reached iCloud. Its `inside` is a folder that is there whenever the store can be reached, such as the one the person picked or the app's iCloud container. A `FolderAccess` of your own throws from `listFiles(in:)` when it can't reach the folder, and never returns an empty list then: the engine would take that for a store that lost everything. SyncKit deletes nothing that another object replaces before that one is up. A store of your own does the same with `isStored(_:)`.
+**Stores.** `FolderObjectStore` uses the local file system. For a folder in iCloud Drive, or one that another app keeps in step, pass `CoordinatedFolderAccess(inside:)`, which coordinates access, downloads files first, says in `isUploaded(at:)` whether a file has reached iCloud, and in `isConfirmed(at:)` whether it knows that for certain. Its `inside` is a folder that is there whenever the store can be reached, such as the one the person picked or the app's iCloud container. A `FolderAccess` of your own throws from `listFiles(in:)` when it can't reach the folder, and never returns an empty list then: the engine would take that for a store that lost everything. SyncKit deletes nothing that another object replaces before that one is up. A store of your own does the same with `isStored(_:)`, and one that wraps another passes on `isConfirmed(_:)` too: a device drops its copy of a file only after that.
+
+**A folder that the person picks.** `SyncPlaceStore(cloud:folderName:reach:defaults:)` is a store that is in iCloud until the person picks a folder, such as one in iCloud Drive. The app's objects get a folder of their own in it, called `folderName`. With `PickedFolderReach()` it keeps a bookmark, finds a folder that was moved, and reads and writes with file coordination. A folder that it can't open throws `ObjectStoreError.unavailable(SyncPlaceStore.folderGone)`, and so does one whose own folder is missing, because it would look like a store that lost everything. A place changes only while the device is in no vault. A new one is on trial until `keep()`. Whether a folder's files say when they're up is in `SyncFolder.tellsUploads`: in one that can't tell, every file stays on the device. `settle()` says what hasn't gone up from the folder, and drops the folder's copies of files that have, because the engine has its own. Nothing tells an app that something in a folder has changed, so it looks every minute while it's in front.
+
+A picked folder hasn't been tried on a device yet: neither iCloud Drive's answers about uploads there, nor whether it can be read in the background.
 
 ## What an app shows
 
@@ -117,7 +121,9 @@ SyncKit decides what it can. The rest is in each `SyncReport` and in the errors 
 | `KeychainSecretStore.Failure` | Tries again later: the Keychain may be locked. Never deletes the folder for it. |
 | `CloudDataCleared` | Asks whether to go on with sync, then calls `startAgain()`. |
 | `CloudAccountChanged` | Asks whether the library should move to the account that is signed in, then calls `startAgain()`. |
-| `ObjectStoreError.unavailable` | Says that the other devices can't be reached. Tries again by itself. With `CloudKitObjectStore.storageFull` or `.signedOut` as the reason, only the person can end it: asks them to. |
+| `ObjectStoreError.unavailable` | Says that the other devices can't be reached. Tries again by itself. With `CloudKitObjectStore.storageFull` or `.signedOut` as the reason, only the person can end it: asks them to. With `SyncPlaceStore.folderGone` too: asks them to pick the folder again (`replaceFolder(with:if:)`), or to turn sync off. |
+
+An app that syncs through a folder also shows what `SyncPlaceStore.settle()` returns, and says when it hasn't become less for 2 days.
 
 Every app also shows the devices from `devices()` with a way to remove one, when it last synced, a way to change the recovery code, and a way to turn sync off. Each field and error is documented where it's declared.
 
@@ -155,7 +161,7 @@ await model.syncWithFiles()   // when a push arrives in the background, before t
 
 `badge` counts what needs the person, for a dot on the way to `SyncView`. `headline` is that page's first line, such as “Up to date”, “126 files left to upload” or why the last sync didn't work, and `transfers` has the numbers, for a sidebar. `.syncTurnOnSheet(_:isPresented:)` opens the steps that turn on sync from a button of the app's own. The accent color is the app's `tint`. White text on a light one reads poorly, so the environment's `syncTextOnTint` gives the prominent buttons another color.
 
-**The rules.** The app holds the library, and never asks where to keep it. Sync goes through iCloud and is off until the person turns it on. Importing copies files in, as often as the person wants, and has nothing to do with sync.
+**The rules.** The app holds the library, and never asks where to keep it. Sync is off until the person turns it on, and goes through iCloud unless they choose a folder. Importing copies files in, as often as the person wants, and has nothing to do with sync.
 
 **What an app adds.** `appCards` are its own cards at the top, each with up to two buttons. `SyncView` takes two groups of sections: `questions` above the devices, counted in `appQuestions`, and `options` below them, which `showsOptionsWhenOff` keeps on the page while sync is off. `ownStorage()` says what the app keeps outside SyncKit's folder ("Storage"). `libraryPlace` says where the library is when it isn't only on this device, such as in iCloud Drive. `SyncAppInfo.takesEditsEarly` is for an app that keeps edits until a joined library has arrived. The environment's `syncCardColor` gives the cards another color than the system's, for a page that has its own. On a Mac, `SyncView` keeps the system's cards, which let the page's color through. `syncPageColor` is the color behind the steps in the sheets, and gives the cards there `syncCardColor` too. `transfers()` says how many files are on their way, in the app's own unit. `failed(_:_:)` tells about each sync or transfer that didn't work, for the app's log. Every method of `SyncService` can be replaced, such as `start(savedCode:besidesOthers:)` in an app that first moves an older library.
 
@@ -165,7 +171,16 @@ await model.syncWithFiles()   // when a push arrives in the background, before t
 
 **Turning sync off.** The button is at the bottom of `SyncView`. The steps fetch the files that are only in iCloud first (`fetchEverything()`), then call `SyncService.turnOff()`. An app replaces that one only if it keeps something of its own about sync. The library stays, and there is nothing to read again.
 
-**Without iCloud.** A build that isn't signed for iCloud must not make a `CloudKitObjectStore`. It gives the engine a store that always throws `ObjectStoreError.unavailable`, and answers `false` for `hasStore`. A test build can use a `FolderObjectStore` instead. Then `cloud` is `nil` and `hasStore` stays `true`.
+**Another place than iCloud.** An app that lets the person sync through a folder gives the engine a `SyncPlaceStore` and returns it from `SyncService.places`:
+
+```swift
+let places = SyncPlaceStore(cloud: cloud, folderName: "LocalMusic Sync", reach: PickedFolderReach(), defaults: .standard)
+let engine = try SyncEngine(app: app, folder: folder, store: places, …)
+```
+
+`SyncView` then offers another place below Turn On Sync, and the steps let the person pick the folder. Joining does too: a scanned code says which folder it is, and for a typed one the person says where the library is. The cards and texts speak of the folder instead of iCloud. `SyncModel.text` has the right words for the app's own messages. Without `places`, the screens never mention a folder. On a Mac, a sandboxed app needs the entitlements for files that the person selects and for app-scoped bookmarks.
+
+**Without iCloud.** A build that isn't signed for iCloud must not make a `CloudKitObjectStore`. It gives the engine a store that always throws `ObjectStoreError.unavailable`, and answers `false` for `hasStore`. A test build can use a `FolderObjectStore` instead. Then `cloud` is `nil` and `hasStore` stays `true`. With a `SyncPlaceStore`, pass `cloud: nil`: `hasStore` is `false` until the person picks a folder, which they still can.
 
 **Info.plist.** `NSCameraUsageDescription`, to scan a code on an iPhone or iPad: without it, the person types the code. `NSFaceIDUsageDescription`: changes to the devices and to the recovery code ask for Face ID, Touch ID or the passcode.
 

@@ -2,6 +2,66 @@
 import SwiftUI
 import SyncKit
 
+/// The steps that turn on sync through iCloud. A large library asks first
+/// whether there's room for it.
+struct TurnOnView: View {
+    let model: SyncModel
+    let join: () -> Void
+    let close: @MainActor (Bool) -> Void
+    /// Decided once, so that the page doesn't change under the person.
+    @State private var asksAboutRoom: Bool
+
+    init(model: SyncModel, join: @escaping () -> Void, close: @escaping @MainActor (Bool) -> Void) {
+        (self.model, self.join, self.close) = (model, join, close)
+        _asksAboutRoom = State(initialValue: model.asksAboutRoom)
+    }
+
+    var body: some View {
+        if asksAboutRoom {
+            CloudRoomView(model: model, next: { asksAboutRoom = false }, close: close)
+        } else {
+            NewCodeView(model: model, purpose: .turnOn, join: join, close: close)
+        }
+    }
+}
+
+/// Says how much goes up to iCloud, and asks the person to check that it fits.
+struct CloudRoomView: View {
+    let model: SyncModel
+    let next: () -> Void
+    let close: @MainActor (Bool) -> Void
+
+    private var app: SyncAppInfo { model.app }
+
+    /// An app may open only its own page in Settings on an iPhone.
+    private var way: String {
+        #if os(macOS)
+        "See how much is free in System Settings: click your name, then iCloud."
+        #else
+        "See how much is free in the Settings app: tap your name, then iCloud."
+        #endif
+    }
+
+    var body: some View {
+        StepPage(title: "Is there room in your iCloud?", text: "\(app.name) can’t see how much is free.") {
+            VStack(alignment: .leading, spacing: 12) { LabeledContent("Room needed", value: SyncText.size(model.roomNeeded ?? 0)) }
+                .padding(16)
+                .cardBackground()
+            PointsCard(points: [
+                ("icloud", "Check your storage", way),
+                ("exclamationmark.triangle", "If it doesn’t fit", "Uploads stop, and other apps and your device backups can’t save to iCloud either. Your \(app.content) \(app.isPlural ? "stay" : "stays") safe on this \(model.text.device)."),
+            ])
+        } buttons: {
+            WideButton(title: "Continue", action: next)
+            #if os(macOS)
+            WideButton(title: "Open System Settings", isProminent: false) { SystemSettings.openCloud() }
+            #endif
+        }
+        .sheetTitle("Turn On Sync")
+        .toolbar { CloseButton { close(false) } }
+    }
+}
+
 /// Shows a new recovery code, and goes on once the person saved it.
 struct NewCodeView: View {
     let model: SyncModel

@@ -160,7 +160,7 @@ struct UseAccountPage: View {
         StepPage(title: "Use this account?", text: "All your devices sign in to it.") {
             VStack(alignment: .leading, spacing: 12) {
                 AccountRow(kind: account.kind, name: account.name)
-                if let bytes = model.status.contents?.bytes {
+                if let bytes = model.roomNeeded {
                     Divider()
                     LabeledContent("Room needed", value: SyncText.size(bytes))
                 }

@@ -96,10 +96,14 @@ public final class SyncModel {
     private static let interval: Duration = .seconds(60)
     /// How long ``SyncOfferView`` stays away after Not Now.
     static let offerPause: TimeInterval = 30 * 86400
+    /// The same for its card that says that the storage is full.
+    static let fullPause: TimeInterval = 7 * 86400
+    /// From this size on, turning on sync asks first whether iCloud has room.
+    static let muchRoom: Int64 = 1_000_000_000
 
     private enum Key {
         static let since = "SyncKitUI.since", apart = "SyncKitUI.staysApart", apartFrom = "SyncKitUI.apartFrom"
-        static let quiet = "SyncKitUI.quietKept", notNow = "SyncKitUI.notNow", turnedOff = "SyncKitUI.turnedOff"
+        static let quiet = "SyncKitUI.quietKept", notNow = "SyncKitUI.notNow", turnedOff = "SyncKitUI.turnedOff", fullNotNow = "SyncKitUI.fullNotNow"
         static let uploads = "SyncKitUI.uploads", uploadsSince = "SyncKitUI.uploadsSince"
     }
 
@@ -463,6 +467,18 @@ public final class SyncModel {
         defaults.set(status.uploadsSince, forKey: Key.uploadsSince)
     }
 
+    /// How much room the library needs where it syncs through. When the app
+    /// doesn't say, it's what the library takes here. `nil` until that's
+    /// measured, and when there's nothing to upload.
+    var roomNeeded: Int64? {
+        guard let contents = status.contents else { return nil }
+        return contents.bytes ?? storage?.total
+    }
+
+    /// Whether to ask the person to check their iCloud before sync is on. No app
+    /// can see how much room is left there.
+    var asksAboutRoom: Bool { roomNeeded.map { $0 >= Self.muchRoom } ?? false }
+
     // MARK: Files
 
     private func transfer() {
@@ -656,6 +672,25 @@ public final class SyncModel {
     }
 
     func hideOffer() { offerHiddenUntil = clock().addingTimeInterval(Self.offerPause) }
+
+    /// What ``SyncOfferView`` says while nothing more goes up, because few
+    /// people look at the page about sync. Not Now hides it there.
+    var fullCard: SyncCard? {
+        // Read first, so that a view follows it.
+        let hidden = fullHiddenAt
+        guard isOn, status.isFull, hidden.map({ clock().timeIntervalSince($0) >= Self.fullPause }) ?? true else { return nil }
+        return cards.first { $0.id == SyncCards.full }
+    }
+
+    private var fullHiddenAt: Date? {
+        get {
+            access(keyPath: \.fullHiddenAt)
+            return defaults.object(forKey: Key.fullNotNow) as? Date
+        }
+        set { withMutation(keyPath: \.fullHiddenAt) { defaults.set(newValue, forKey: Key.fullNotNow) } }
+    }
+
+    func hideFullCard() { fullHiddenAt = clock() }
 }
 
 /// What opens over a screen.

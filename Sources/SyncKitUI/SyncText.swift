@@ -38,6 +38,8 @@ public struct SyncText: Sendable {
     var yours: String { folder == nil ? "your \(name)" : "your folder" }
     /// The same, for the beginning of a sentence.
     var yoursFirst: String { folder == nil ? "Your \(name)" : "Your folder" }
+    /// What to say when nothing more fits there.
+    var full: String { folder == nil && service == nil ? "Your iCloud storage is full" : "\(yoursFirst) is full" }
     /// A symbol for it.
     var placeSymbol: String { folder != nil ? "folder" : service != nil ? "externaldrive" : "icloud" }
 

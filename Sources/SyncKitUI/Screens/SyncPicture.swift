@@ -7,7 +7,7 @@ import SyncKit
 public enum SyncPicture: String, CaseIterable, Sendable {
     case welcome, welcomeFound = "welcome-found", welcomeTint = "welcome-tint", offer
     case off, offOptions = "off-options", offFound = "off-found", noCloud = "no-cloud", on, onColor = "on-color", onOwnLibrary = "on-own-library", uploading, questions, returned, full, removed
-    case turnOn = "turn-on", recoveryCode = "recovery-code"
+    case turnOn = "turn-on", turnOnRoom = "turn-on-room", fullOffer = "full-offer", recoveryCode = "recovery-code"
     case turnOff = "turn-off", turnOffAlone = "turn-off-alone", turnOffFetching = "turn-off-fetching", turnOffMissing = "turn-off-missing"
     case turnedOff = "turned-off", turnedOffAlone = "turned-off-alone"
     case addDevice = "add-device", addNumber = "add-number", added
@@ -88,7 +88,7 @@ private struct PictureView: View {
         case .noCloud: status.trouble = .signedOut
         case .turnedOff: (status.turnedOff, status.vaultExists) = (.shared, true)
         case .turnedOffAlone: (status.turnedOff, status.vaultExists) = (.alone, true)
-        case .offer, .off, .offOptions, .turnOn, .join, .joinKeep, .joinLooking, .joinNumber, .joinDifferent, .joinRefused, .recover, .broken, .brokenSync: break
+        case .offer, .off, .offOptions, .turnOn, .turnOnRoom, .join, .joinKeep, .joinLooking, .joinNumber, .joinDifferent, .joinRefused, .recover, .broken, .brokenSync: break
         default:
             status.phase = picture == .arrival ? .catchingUp : picture == .removed ? .removed : .on
             status.devices = picture == .removed ? [] : devices
@@ -117,7 +117,7 @@ private struct PictureView: View {
             status.trouble = .folderGone
             status.lastSynced = now - 86400
         case .uploading: status.transfers = SyncTransfers(uploadsLeft: 126)
-        case .full:
+        case .full, .fullOffer:
             status.transfers = SyncTransfers(uploadsLeft: 126)
             status.transferTrouble = .storageFull
         case .questions:
@@ -145,7 +145,7 @@ private struct PictureView: View {
         case .welcome, .welcomeFound: SyncWelcomeView(model: model, icon: icon) {}
         case .welcomeTint:
             SyncWelcomeView(model: model, icon: icon) {}.background(Color.page).environment(\.syncTextOnTint, .black).tint(Color(red: 0.45, green: 0.85, blue: 0.8)).environment(\.colorScheme, .dark)
-        case .offer, .folderOnlyOffer, .serviceOnlyOffer: ScrollView { SyncOfferView(model: model).padding(16) }.background(Color.page)
+        case .offer, .fullOffer, .folderOnlyOffer, .serviceOnlyOffer: ScrollView { SyncOfferView(model: model).padding(16) }.background(Color.page)
         case .off, .offFound, .noCloud, .on, .onOwnLibrary, .uploading, .questions, .returned, .full, .removed, .turnedOff, .turnedOffAlone, .folderOff, .folderOnly, .folderOn, .folderUploading, .folderGone, .folderStuck, .serviceOff, .serviceOn, .serviceSignIn, .serviceFull, .serviceGone, .serviceSilent: NavigationStack { SyncView(model: model) }
         case .offOptions:
             // The app's text color around the page doesn't reach the buttons.
@@ -169,6 +169,7 @@ private struct PictureView: View {
     @ViewBuilder private func sheet(_ model: SyncModel) -> some View {
         switch picture {
         case .turnOn: NewCodeView(model: model, purpose: .turnOn, code: Self.code) { _ in }
+        case .turnOnRoom: CloudRoomView(model: model, next: {}) { _ in }
         case .turnOff: TurnOffView(model: model, flow: TurnOffFlow(model, step: .question, filesLeft: 38)) { _ in }
         case .turnOffAlone: TurnOffView(model: model) { _ in }
         case .turnOffFetching: TurnOffView(model: model, flow: TurnOffFlow(model, step: .fetching, filesLeft: 38)) { _ in }

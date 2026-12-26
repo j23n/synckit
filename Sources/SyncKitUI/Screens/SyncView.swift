@@ -146,7 +146,7 @@ public struct SyncView<Questions: View, Options: View>: View {
     }
 
     private var offText: String {
-        let size = model.status.contents?.bytes.map { " It needs about \(SyncText.size($0)) of \(model.status.hasCloud ? "your iCloud storage" : "room there")." } ?? ""
+        let size = model.roomNeeded.map { " It needs about \(SyncText.size($0)) of \(model.status.hasCloud ? "your iCloud storage" : "room there")." } ?? ""
         if model.foundLibrary == true, !model.status.staysApart {
             return "\(model.text.yoursFirst) already has a \(app.name) library, and this \(device) isn’t in it. Join it from here. If you turn on sync instead, you have two libraries that don’t mix."
         }
@@ -291,6 +291,22 @@ private struct HeadlineRow: View {
     }
 }
 
+/// What a card says, without its buttons.
+struct CardText: View {
+    let card: SyncCard
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "exclamationmark.triangle").font(.title3).foregroundStyle(.orange).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(card.title).font(.headline).personal()
+                Text(card.text).font(.subheadline).foregroundStyle(.secondary).personal()
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 struct CardSection: View {
     let card: SyncCard
     let perform: (SyncCard.Action) -> Void
@@ -298,14 +314,7 @@ struct CardSection: View {
     var body: some View {
         Section {
             VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .top, spacing: 12) {
-                    Image(systemName: "exclamationmark.triangle").font(.title3).foregroundStyle(.orange).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(card.title).font(.headline).personal()
-                        Text(card.text).font(.subheadline).foregroundStyle(.secondary).personal()
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                }
+                CardText(card: card)
                 if !card.actions.isEmpty {
                     // One above the other where they don't fit.
                     ViewThatFits(in: .horizontal) {

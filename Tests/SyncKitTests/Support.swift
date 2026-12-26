@@ -94,6 +94,8 @@ final class LaggingStore: ObjectStore, @unchecked Sendable {
     let base: MemoryStore
     private let lock = NSLock()
     private var random: Seeded
+    /// Every other seed takes several objects at once, as iCloud does.
+    private let limit: BatchLimit
     private var visible: Set<String>
     private var isLagging = true
     private var countdown: Int?
@@ -101,8 +103,11 @@ final class LaggingStore: ObjectStore, @unchecked Sendable {
     init(_ base: MemoryStore, seed: Int) {
         self.base = base
         random = Seeded(seed)
+        limit = seed % 2 == 0 ? BatchLimit(count: 3, bytes: 9_000_000) : .one
         visible = Set(base.all.keys)
     }
+
+    func batchLimit() -> BatchLimit { limit }
 
     func stopLagging() { lock.withLock { isLagging = false } }
 

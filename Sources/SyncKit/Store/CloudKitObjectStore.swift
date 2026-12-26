@@ -6,8 +6,9 @@ protocol CloudDatabase: Sendable {
     func account() async throws -> String
     /// The next page of what changed after `token`, or of everything.
     func changes(after token: Data?) async throws -> CloudChanges
-    /// Throws ``CloudError/exists`` instead of overwriting.
-    func save(_ name: String, _ data: Data) async throws
+    /// Saves the objects in one request. Returns what went wrong for each, in
+    /// the same order: ``CloudError/exists`` instead of overwriting.
+    func save(_ objects: [NewObject]) async throws -> [(any Error)?]
     func fetch(_ name: String) async throws -> Data
     func delete(_ name: String) async throws
     /// Does nothing when the zone is there.
@@ -29,6 +30,10 @@ enum CloudError: Error, Equatable {
     /// Not the account that the list is of.
     case otherAccount
     case tokenExpired
+    /// A request with too much in it.
+    case tooLarge
+    /// iCloud asks to wait for this many seconds.
+    case busy(TimeInterval)
     case unavailable(String)
 }
 
@@ -76,6 +81,17 @@ public actor CloudKitObjectStore: ObjectStore {
     /// because a page may be from before that.
     private var written: [String: Bool] = [:]
 
+    /// A record holds up to 1 MB. Anything over this goes in an asset.
+    static let inlineLimit = 200_000
+    /// What the records of one request hold without their assets. iCloud takes
+    /// 2 MB.
+    static let requestLimit = 1_500_000
+    /// iCloud takes 200 assets in a request, and may want more than one of its
+    /// tokens for each.
+    private static let limit = BatchLimit(count: 100, bytes: 9_000_000)
+    /// For how many seconds in all files wait when iCloud is busy.
+    private static let patience: TimeInterval = 120
+
     /// For how many seconds a changed list isn't saved again.
     private static let savedEvery: TimeInterval = 300
 
@@ -102,18 +118,90 @@ public actor CloudKitObjectStore: ObjectStore {
     }
 
     public func create(_ name: String, _ data: Data) async throws {
-        guard Self.isValidName(name) else { throw ObjectStoreError.unavailable("invalid name \(name)") }
-        do {
-            try await checkAccount()
-            do { try await database.save(name, data) } catch CloudError.noZone {
-                // The first object of all, unless the zone was there before.
-                refreshedAt = nil
-                try await refresh()
-                try await database.makeZone()
-                try await database.save(name, data)
+        for result in await create([NewObject(name, data)], patience: 10) { try result.get() }
+    }
+
+    public func batchLimit() -> BatchLimit { Self.limit }
+
+    public func create(_ objects: [NewObject]) async -> [Result<Void, any Error>] { await create(objects, patience: Self.patience) }
+
+    private func create(_ objects: [NewObject], patience: TimeInterval) async -> [Result<Void, any Error>] {
+        var results = objects.map { object -> Result<Void, any Error>? in
+            Self.isValidName(object.name) ? nil : .failure(ObjectStoreError.unavailable("invalid name \(object.name)"))
+        }
+        await withTaskGroup(of: [(Int, (any Error)?)].self) { group in
+            for request in Self.requests(for: objects.indices.filter { results[$0] == nil }, of: objects) {
+                group.addTask { await zip(request, self.save(request.map { objects[$0] }, patience: patience)).map { ($0, $1) } }
             }
-        } catch { throw Self.translate(error, name) }
-        note(name, exists: true)
+            for await saved in group {
+                for (index, error) in saved {
+                    let name = objects[index].name
+                    if error == nil { note(name, exists: true) }
+                    results[index] = error.map { .failure(Self.translate($0, name)) } ?? .success(())
+                }
+            }
+        }
+        return results.map { $0 ?? .failure(CancellationError()) }
+    }
+
+    /// Splits objects into requests that iCloud takes: those that fit into
+    /// their records apart from those that need an asset.
+    static func requests(for indices: [Int], of objects: [NewObject]) -> [[Int]] {
+        let large = indices.filter { objects[$0].data.count > inlineLimit }
+        var result = large.isEmpty ? [] : [large], small: [Int] = [], bytes = 0
+        for index in indices where objects[index].data.count <= inlineLimit {
+            let size = objects[index].data.count
+            if bytes + size > requestLimit {
+                result.append(small)
+                (small, bytes) = ([], 0)
+            }
+            small.append(index)
+            bytes += size
+        }
+        return small.isEmpty ? result : result + [small]
+    }
+
+    /// Returns what went wrong for each. Waits while iCloud is busy, if that
+    /// isn't for long, and halves what is too much for one request.
+    private func save(_ objects: [NewObject], patience: TimeInterval) async -> [(any Error)?] {
+        var errors = [(any Error)?](repeating: nil, count: objects.count), left = Array(objects.indices), waited: TimeInterval = 0, madeZone = false
+        while !left.isEmpty {
+            do {
+                try await checkAccount()
+                for (index, error) in zip(left, try await database.save(left.map { objects[$0] })) { errors[index] = error }
+            } catch CloudError.tooLarge where left.count > 1 {
+                let half = left.count / 2
+                for part in [left.prefix(half), left.dropFirst(half)] {
+                    for (index, error) in zip(part, await save(part.map { objects[$0] }, patience: patience)) { errors[index] = error }
+                }
+                return errors
+            } catch { for index in left { errors[index] = error } }
+            do {
+                let zoneless = left.filter { errors[$0] as? CloudError == .noZone }
+                if !zoneless.isEmpty, !madeZone {
+                    // The first object of all, unless the zone was there before.
+                    madeZone = true
+                    refreshedAt = nil
+                    try await refresh()
+                    try await database.makeZone()
+                    left = zoneless
+                    continue
+                }
+                var wait: TimeInterval = 0
+                left = left.filter { index in
+                    guard case CloudError.busy(let seconds)? = errors[index] else { return false }
+                    wait = max(wait, seconds)
+                    return true
+                }
+                waited += max(wait, 1)
+                guard !left.isEmpty, waited <= patience else { return errors }
+                try await Task.sleep(for: .seconds(wait))
+            } catch {
+                for index in left { errors[index] = error }
+                return errors
+            }
+        }
+        return errors
     }
 
     public func delete(_ name: String) async throws {
@@ -146,6 +234,8 @@ public actor CloudKitObjectStore: ObjectStore {
         case CloudError.notFound: ObjectStoreError.notFound(name)
         case CloudError.cleared: CloudDataCleared()
         case CloudError.otherAccount: CloudAccountChanged()
+        case CloudError.busy: ObjectStoreError.unavailable("iCloud is busy")
+        case CloudError.tooLarge: ObjectStoreError.unavailable("Too much for iCloud at once")
         case let CloudError.unavailable(reason): ObjectStoreError.unavailable(reason)
         case CloudError.noZone, CloudError.tokenExpired: ObjectStoreError.unavailable("iCloud changed meanwhile")
         default: error

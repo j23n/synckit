@@ -28,6 +28,8 @@ public struct BlobReference: Sendable, Hashable, Codable, CustomStringConvertibl
     /// The name of chunk `number`, from 1. Number 0 is the list of the
     /// chunks' hashes, which only a blob of more than one chunk has.
     func objectName(_ number: Int) -> String { objectPrefix + String(number) }
+    /// How many bytes of content chunk `number` has.
+    func objectSize(_ number: Int) -> Int { number == 0 ? chunks * 32 : min(Self.chunkSize, size - (number - 1) * Self.chunkSize) }
     var objectPrefix: String { "blob/\(writer)/\(id)/" }
     /// Every object of the blob.
     var objectNames: [String] {

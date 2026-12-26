@@ -363,6 +363,10 @@ public final class SyncPlaceStore: ObjectStore, @unchecked Sendable {
     public func list(_ prefix: String) async throws -> [String] { try await current().list(prefix) }
     public func get(_ name: String) async throws -> Data { try await current(touches: name.hasPrefix("blob/")).get(name) }
     public func create(_ name: String, _ data: Data) async throws { try await current(touches: true).create(name, data) }
+    public func create(_ objects: [NewObject]) async -> [Result<Void, any Error>] {
+        do { return try await current(touches: true).create(objects) } catch { return objects.map { _ in .failure(error) } }
+    }
+    public func batchLimit() async throws -> BatchLimit { try await current().batchLimit() }
     public func delete(_ name: String) async throws { try await current().delete(name) }
     public func isStored(_ name: String) async throws -> Bool { try await current().isStored(name) }
     public func isConfirmed(_ name: String) async throws -> Bool { try await current().isConfirmed(name) }

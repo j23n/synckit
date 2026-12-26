@@ -81,6 +81,8 @@ public protocol SyncService: Sendable {
     /// Syncs once, and applies what came.
     func sync() async throws -> SyncReport
     func vaultExists() async throws -> Bool
+    /// Sets sync up, without the first sync: that one sends the whole library,
+    /// and the person shouldn't wait for it. ``SyncModel`` runs it afterwards.
     func start(savedCode code: RecoveryCode, besidesOthers: Bool) async throws
     /// Sets sync up again with a new code, on a device that is in the library.
     func startOver(savedCode code: RecoveryCode) async throws
@@ -190,7 +192,7 @@ extension SyncService {
     }
 
     public func vaultExists() async throws -> Bool { try await engine.vaultExists() }
-    public func start(savedCode code: RecoveryCode, besidesOthers: Bool) async throws { try await engine.start(savedCode: code, besidesOthers: besidesOthers) }
+    public func start(savedCode code: RecoveryCode, besidesOthers: Bool) async throws { try await engine.start(savedCode: code, besidesOthers: besidesOthers, syncs: false) }
 
     public func startOver(savedCode code: RecoveryCode) async throws {
         var isStuck = false

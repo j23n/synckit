@@ -37,6 +37,10 @@ public final class SyncModel {
     /// Entities can't be edited until it's done. ``SyncArrivalView`` says so.
     public var isGettingLibrary: Bool { status.phase == .catchingUp }
 
+    /// Whether sync is on, but hasn't been through once. It sends the whole
+    /// library then, which can take minutes, and files only go up afterwards.
+    public var isFirstSync: Bool { status.phase == .on && status.lastSynced == nil }
+
     /// Whether edits wait until the person answers.
     public var isPaused: Bool {
         !status.report.heldFor.isEmpty || status.phase == .removed || status.trouble?.hasCard == true

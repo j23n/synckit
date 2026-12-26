@@ -28,6 +28,13 @@ final class TestStore: ObjectStore, @unchecked Sendable {
     private var visible: Set<String>?
     init(_ folder: URL) { base = FolderObjectStore(folder: folder) }
 
+    /// Objects with this in their name don't go up until it's `nil`.
+    var held: String? {
+        get { lock.withLock { heldName } }
+        set { lock.withLock { heldName = newValue } }
+    }
+    private var heldName: String?
+
     func fail(_ error: (any Error)?) { lock.withLock { failure = error } }
     /// Hides what others write from now on, until `catchUp`.
     func lag() async throws {
@@ -40,7 +47,12 @@ final class TestStore: ObjectStore, @unchecked Sendable {
 
     func list(_ prefix: String) async throws -> [String] { try check(); return try await base.list(prefix).filter(shows) }
     func get(_ name: String) async throws -> Data { try check(); guard shows(name) else { throw ObjectStoreError.notFound(name) }; return try await base.get(name) }
-    func create(_ name: String, _ data: Data) async throws { try check(); try await base.create(name, data); _ = lock.withLock { visible?.insert(name) } }
+    func create(_ name: String, _ data: Data) async throws {
+        while let held, name.contains(held) { try await Task.sleep(for: .milliseconds(5)) }
+        try check()
+        try await base.create(name, data)
+        _ = lock.withLock { visible?.insert(name) }
+    }
     func delete(_ name: String) async throws { try check(); try await base.delete(name) }
 }
 

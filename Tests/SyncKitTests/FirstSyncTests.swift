@@ -4,6 +4,22 @@ import Testing
 
 /// Turning on sync for a library that's already there.
 @Suite struct FirstSyncTests {
+    @Test func aVaultCanBeSetUpBeforeItsFirstSync() async throws {
+        let vault = TestVault(), mac = try vault.device("Mac")
+        try await mac.set("song:1", "title", "One")
+        try await mac.engine.start(savedCode: vault.code, syncs: false)
+        #expect(await mac.engine.phase == .on)
+        #expect(vault.store.all.isEmpty)
+        try await mac.set("song:2", "title", "Two")
+        try await mac.sync()
+        #expect(try await !mac.engine.hasUnsentEdits())
+        let phone = try vault.device("iPhone")
+        try await vault.pair(phone, via: mac)
+        try await expectSame([mac, phone])
+        #expect(try await phone.value("song:1", "title") == "One")
+        #expect(try await phone.value("song:2", "title") == "Two")
+    }
+
     /// A log has what was read for it, and the person goes on editing meanwhile.
     @Test func whatIsEditedWhileALogIsPutTogetherGoesOutLater() async throws {
         let vault = TestVault(), mac = try vault.device("Mac"), phone = try vault.device("iPhone")

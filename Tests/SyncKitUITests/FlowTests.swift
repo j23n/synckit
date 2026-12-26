@@ -43,6 +43,28 @@ struct FlowTests {
         #expect(phone.cards.isEmpty)
     }
 
+    /// The first sync of a large library takes minutes.
+    @Test func theStepsEndBeforeTheFirstSync() async throws {
+        let phone = try place.device("iPhone")
+        let milk = try await phone.service.add("Milk")
+        await phone.model.start()
+        phone.store.held = "log/"
+        let flow = NewCodeFlow(phone.model, .turnOn)
+        flow.isSaved = true
+        let using = Task { await flow.use() }
+        try await until { flow.isDone && phone.model.isOn && phone.model.isSyncing }
+        #expect(phone.model.isFirstSync)
+        #expect(phone.model.headline?.title == "Syncing for the first time" && phone.model.headline?.kind == .busy)
+        // The person goes on meanwhile.
+        try await phone.service.rename(milk, "Oat milk")
+        #expect(try await phone.service.titles() == ["Oat milk"])
+        phone.store.held = nil
+        await using.value
+        #expect(!phone.model.isFirstSync && phone.model.headline?.title == "Up to date")
+        await phone.model.sync()
+        #expect(try await !phone.service.engine.hasUnsentEdits())
+    }
+
     @Test func staysOnWhenTheFirstSyncFails() async throws {
         let phone = try place.device("iPhone")
         phone.store.fail(ObjectStoreError.unavailable("No connection"))

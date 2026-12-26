@@ -320,6 +320,8 @@ public struct SyncHeadline: Sendable, Equatable {
     /// Such as `Synced just now`, or why something waits.
     public let detail: String?
 
+    private static let goOn = "You can go on using the app."
+
     init(_ status: SyncStatus, isSyncing: Bool, isPaused: Bool, now: Date, device: String, arrivalNote: String) {
         let synced = status.lastSynced.map { "Synced \(SyncText.moment($0, now: now))" }
         let left = status.transfers.uploadsLeft, download = status.transfers.download.flatMap { $0.done < $0.total ? $0 : nil }
@@ -335,10 +337,12 @@ public struct SyncHeadline: Sendable, Equatable {
             (kind, title, detail) = (.busy, "Getting your library", arrivalNote)
         } else if left > 0 {
             let reason: String? = if case .waits(let reason)? = status.transferTrouble { reason } else if case .other(let reason)? = status.transferTrouble { reason } else { nil }
-            (kind, title, detail) = (status.transferTrouble == nil ? .busy : .waits, "\(SyncText.files(left)) left to upload", reason ?? "You can go on using the app.")
+            (kind, title, detail) = (status.transferTrouble == nil ? .busy : .waits, "\(SyncText.files(left)) left to upload", reason ?? Self.goOn)
         } else if let download {
             (kind, title, detail) = (.busy, "Getting your files", "\(download.done.formatted()) of \(download.total.formatted()) \(download.unit)")
-        } else if isSyncing || status.lastSynced == nil {
+        } else if status.lastSynced == nil {
+            (kind, title, detail) = (.busy, "Syncing for the first time", Self.goOn)
+        } else if isSyncing {
             (kind, title, detail) = (.busy, "Syncing", synced)
         } else {
             (kind, title, detail) = (.good, "Up to date", synced)

@@ -34,13 +34,17 @@ extension SyncEngine {
     /// When it throws and ``phase`` is `on`, the vault is set up here and only
     /// the first sync failed: the code counts, and ``sync()`` goes on.
     ///
-    /// - Parameter besidesOthers: set up another vault even if there is one,
-    ///   such as when nobody can get into it any more. A device that is in one
-    ///   leaves it, such as when the recovery code is lost. Then ``sync()``,
-    ///   remove the other devices so that they learn of it, and download
-    ///   ``blobsElsewhere()`` first, because the blobs only in the old vault
-    ///   stay there.
-    public func start(savedCode code: RecoveryCode, besidesOthers: Bool = false) async throws {
+    /// - Parameters:
+    ///   - besidesOthers: set up another vault even if there is one, such as
+    ///     when nobody can get into it any more. A device that is in one leaves
+    ///     it, such as when the recovery code is lost. Then ``sync()``, remove
+    ///     the other devices so that they learn of it, and download
+    ///     ``blobsElsewhere()`` first, because the blobs only in the old vault
+    ///     stay there.
+    ///   - syncs: whether it returns only after the first sync, which sends the
+    ///     whole library and may take minutes. With `false`, call ``sync()``
+    ///     right afterwards: until then nothing is in the store.
+    public func start(savedCode code: RecoveryCode, besidesOthers: Bool = false, syncs: Bool = true) async throws {
         try await exclusively {
             guard phase == .off || phase == .removed || (phase == .on && besidesOthers) else { throw SyncError.alreadySetUp }
             if !besidesOthers { guard try await vaults().isEmpty else { throw SyncError.alreadySetUp } }
@@ -70,7 +74,7 @@ extension SyncEngine {
             self.keys = keys
             keyring = created
             actor = Self.newActor(id)
-            _ = try await run()
+            if syncs { _ = try await run() }
         }
     }
 

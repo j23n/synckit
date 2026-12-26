@@ -44,7 +44,7 @@ struct CloudRoomView: View {
 
     var body: some View {
         StepPage(title: "Is there room in your iCloud?", text: "\(app.name) can’t see how much is free.") {
-            VStack(alignment: .leading, spacing: 12) { LabeledContent("Room needed", value: SyncText.size(model.roomNeeded ?? 0)) }
+            RoomRow(title: "Room needed", bytes: model.roomNeeded ?? 0)
                 .padding(16)
                 .cardBackground()
             PointsCard(points: [

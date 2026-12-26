@@ -221,7 +221,7 @@ struct TurnOnElsewhereView: View {
             StepPage(title: "Use this folder?", text: "\(app.name) makes a folder of its own in it, called “\(folder.name)”.") {
                 VStack(alignment: .leading, spacing: 12) {
                     FolderRow(name: folder.picked.isEmpty ? folder.place ?? "" : folder.picked, location: folder.picked.isEmpty ? "" : folder.place ?? "")
-                    if let bytes = model.status.contents?.bytes {
+                    if let bytes = model.roomNeeded {
                         Divider()
                         RoomRow(title: "Room needed", bytes: bytes)
                     }

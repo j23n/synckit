@@ -36,7 +36,7 @@ public struct SyncSummary: Sendable, Equatable {
         let isOnlyHere = status.contents != nil && status.vaultExists != true && status.turnedOff == nil && !hasPlace
         if badge > 0 {
             // Full storage is worth more than that something needs the person.
-            (kind, title, detail) = (.needsPerson, status.isFull ? text.full : "Sync needs you", status.isFull ? headline?.detail : badge == 1 ? "1 question" : "\(badge.formatted()) questions")
+            (kind, title, detail) = (.needsPerson, status.isFull ? text.full : "Sync needs you", status.isFull ? headline?.title : badge == 1 ? "1 question" : "\(badge.formatted()) questions")
         } else if let headline {
             let kind: Kind = switch headline.kind { case .good: .good; case .busy: .busy; case .waits: .waits }
             (self.kind, title, detail) = (kind, headline.title, headline.detail)

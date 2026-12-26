@@ -431,8 +431,8 @@ public struct SyncHeadline: Sendable, Equatable {
         // Into the folder first, and from there on.
         let left = max(status.transfers.uploadsLeft, status.uploads.files), download = status.transfers.download.flatMap { $0.done < $0.total ? $0 : nil }
         if status.isFull {
-            // The app may show only the title, in a sidebar.
-            (kind, title, detail) = (.waits, text.full, left > 0 ? "\(SyncText.files(left)) left to upload" : "Changes wait on this \(device).")
+            // The card above says what's full.
+            (kind, title, detail) = (.waits, left > 0 ? "\(SyncText.files(left)) left to upload" : "Changes wait on this \(device)", "Uploads go on once there’s room.")
         } else if isPaused {
             (kind, title, detail) = (.waits, "Changes wait on this \(device)", synced)
         } else if status.trouble == .signedOut {

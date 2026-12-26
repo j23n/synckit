@@ -73,7 +73,8 @@ struct StorageTests {
         await mac.model.sync()
         #expect(mac.model.fullCard?.title == "Your iCloud storage is full")
         #expect(mac.model.headline == SyncHeadline(mac.model.status, isSyncing: false, isPaused: true, now: place.clock.now, text: mac.model.text))
-        #expect(mac.model.headline?.title == "Your iCloud storage is full" && mac.model.headline?.detail == "1 file left to upload")
+        #expect(mac.model.headline?.title == "1 file left to upload" && mac.model.headline?.detail == "Uploads go on once there’s room.")
+        #expect(mac.model.summary.title == "Your iCloud storage is full" && mac.model.summary.detail == "1 file left to upload")
         mac.model.hideFullCard()
         #expect(mac.model.fullCard == nil && mac.cards == ["full"])
         place.clock.advance(days: 8)
@@ -89,7 +90,7 @@ struct StorageTests {
         var status = SyncStatus()
         (status.phase, status.lastSynced, status.transferTrouble, status.transfers) = (.on, place.clock.now, .storageFull, SyncTransfers(uploadsLeft: 126))
         let headline = SyncHeadline(status, isSyncing: false, isPaused: false, now: place.clock.now, text: SyncText(app: notes, device: "Mac"))
-        #expect(headline.kind == .waits && headline.title == "Your iCloud storage is full" && headline.detail == "126 files left to upload")
+        #expect(headline.kind == .waits && headline.title == "126 files left to upload" && headline.detail == "Uploads go on once there’s room.")
     }
 
     @Test func theSummarySaysTheSameAsThePage() async throws {

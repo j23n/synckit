@@ -54,7 +54,7 @@ struct CloudRoomView: View {
         } buttons: {
             WideButton(title: "Continue", action: next)
             #if os(macOS)
-            WideButton(title: "Open System Settings", isProminent: false) { SystemSettings.openCloud() }
+            WideButton(title: "Open Settings", isProminent: false) { SystemSettings.openCloud() }
             #endif
         }
         .sheetTitle("Turn On Sync")

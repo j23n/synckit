@@ -56,10 +56,11 @@ actor ServiceSession {
     /// Sends a request with the account's authorization. Throws
     /// ``ServiceError/signedOut`` when the service no longer takes it.
     func send(_ request: WebRequest) async throws -> WebResponse {
-        var response = try await transport.sendPatiently(authorized(request, try await valid()), to: service)
+        let used = try await valid()
+        var response = try await transport.sendPatiently(authorized(request, used), to: service)
         if response.status == 401, client != nil {
             // The token may have ended early, such as with a changed clock.
-            response = try await transport.sendPatiently(authorized(request, try await refresh()), to: service)
+            response = try await transport.sendPatiently(authorized(request, try await refresh(used)), to: service)
         }
         if response.status == 401 { throw ServiceError.signedOut }
         return response
@@ -80,13 +81,15 @@ actor ServiceSession {
         let credentials = try current()
         guard client != nil else { return credentials }
         if credentials.accessToken != nil, let expiresAt = credentials.expiresAt, expiresAt.timeIntervalSince(clock()) > 60 { return credentials }
-        return try await refresh()
+        return try await refresh(credentials)
     }
 
     /// Callers at the same time share one, because a service may take each
-    /// refresh token only once.
-    private func refresh() async throws -> ServiceCredentials {
+    /// refresh token only once. One whose answer was slow finds that `used` was
+    /// already renewed.
+    private func refresh(_ used: ServiceCredentials) async throws -> ServiceCredentials {
         if let refreshing { return try await refreshing.value }
+        if let credentials, credentials != used { return credentials }
         guard let client else { throw ServiceError.signedOut }
         let old = try current(), transport = transport, now = clock()
         guard let token = old.refreshToken else { throw ServiceError.signedOut }

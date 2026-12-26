@@ -60,21 +60,26 @@ struct NextcloudSignIn: Sendable {
         let granted = try await withThrowingTaskGroup(of: Granted?.self) { group in
             // The page never comes back, so it's closed once the server says
             // that the person is in. They may also close it themselves then,
-            // before the server was asked again.
+            // so the server is asked a few times more.
+            let closing = Closing()
             group.addTask {
-                do { _ = try await page.open(login, callbackScheme: "nc") } catch {
-                    if !Task.isCancelled { try await Task.sleep(for: interval * 3) }
-                    throw error
-                }
+                do { _ = try await page.open(login, callbackScheme: "nc") } catch is CancellationError { closing.isClosed = true }
                 return nil
             }
-            group.addTask { try await poll(endpoint, begun.poll.token) }
+            group.addTask { try await poll(endpoint, begun.poll.token, closing) }
             defer { group.cancelAll() }
             while let result = try await group.next() { if let result { return result } }
             throw SignInError.failed(.nextcloud)
         }
         guard let own = Self.secure(granted.server).flatMap({ Self.address($0.absoluteString) }) else { throw SignInError.failed(.nextcloud) }
         return try await credentials(own, granted)
+    }
+
+    /// Whether the person closed the page.
+    private final class Closing: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        var isClosed: Bool { get { lock.withLock { value } } set { lock.withLock { value = newValue } } }
     }
 
     /// Behind a proxy, a server may not know that it's reached with encryption.
@@ -84,10 +89,15 @@ struct NextcloudSignIn: Sendable {
         return parts.url
     }
 
-    private func poll(_ endpoint: URL, _ token: String) async throws -> Granted {
+    private func poll(_ endpoint: URL, _ token: String, _ closing: Closing) async throws -> Granted {
         let end = ContinuousClock.now + Self.patience
+        var triesLeft = 3
         while ContinuousClock.now < end {
             try await Task.sleep(for: interval)
+            if closing.isClosed {
+                guard triesLeft > 0 else { throw CancellationError() }
+                triesLeft -= 1
+            }
             let request = try WebForm.post(endpoint.absoluteString, [("token", token)])
             // It's answered with 404 until the person is through. No connection
             // for a moment isn't the end either.

@@ -190,7 +190,7 @@ struct TurnOnElsewhereView: View {
                 ])
             } buttons: {
                 ChooseFolderButton(title: "Choose a Folder", isWorking: flow.isWorking) { await flow.choose($0) }
-                WideButton(title: "Choose Another Place", isProminent: false) { flow.choosePlace() }
+                if model.status.hasSeveralPlaces { WideButton(title: "Choose Another Place", isProminent: false) { flow.choosePlace() } }
             }
         case .signIn(let kind): AboutServicePage(model: model, kind: kind, isWorking: flow.isWorking) { await flow.signIn(server: $0, on: $1) } back: { flow.choosePlace() }
         case .account(let account): UseAccountPage(model: model, flow: flow, account: account)

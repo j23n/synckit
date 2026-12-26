@@ -27,8 +27,8 @@ public struct SyncFolder: Sendable, Equatable {
     public var location: String { [place, picked].compactMap(\.self).filter { !$0.isEmpty }.joined(separator: " › ") }
 }
 
-/// Where the library syncs, when the person may choose: iCloud, or a folder
-/// that they picked. The engine gets this as its store and never notices a
+/// Where the library syncs, when the person may choose: iCloud, a folder that
+/// they picked, or an account with a storage service. The engine gets this as its store and never notices a
 /// change of place, so a place changes only while this device is in no vault.
 ///
 /// A new place is on trial until ``keep()``. ``undo()`` goes back to the one
@@ -45,6 +45,8 @@ public final class SyncPlaceStore: ObjectStore, @unchecked Sendable {
     public let folderName: String
     private let cloud: (any ObjectStore)?
     private let reach: any FolderReach
+    /// `nil` in an app that offers none.
+    public let services: SyncServices?
     private let defaults: UserDefaults
     private let key: String
 
@@ -52,11 +54,16 @@ public final class SyncPlaceStore: ObjectStore, @unchecked Sendable {
     /// newer version.
     private struct Place: Codable, Equatable {
         static let cloud = Place(kind: "cloud")
+        /// `cloud`, `folder` or a ``ServiceKind``.
         var kind: String
         var bookmark: Data?
         /// Whether the app's own folder was there. From then on, a missing one
         /// was moved or deleted.
         var isMade: Bool?
+        /// For a service: the name of its credentials in the `SecretStore`.
+        var credentials: String?
+
+        var service: ServiceKind? { ServiceKind(rawValue: kind) }
     }
 
     private struct Saved: Codable {
@@ -71,23 +78,30 @@ public final class SyncPlaceStore: ObjectStore, @unchecked Sendable {
         let store: FolderObjectStore
     }
 
+    private struct OpenedService {
+        let account: ServiceAccount
+        let store: ServiceObjectStore
+    }
+
     private let lock = NSRecursiveLock()
     // Only with the lock held.
     private var saved: Saved
     private var opened: Opened?
+    private var openedService: OpenedService?
     /// Whether something was written or read since ``settle()`` last found that
     /// all of it is up.
     private var isUnsettled = true
 
     /// - Parameters:
     ///   - cloud: the store in iCloud, which is the place until the person
-    ///     picks a folder. `nil` in a build that can't use iCloud.
-    ///   - folderName: the app's own folder in the one that the person picks,
-    ///     such as `LocalMusic Sync`. It's the same on every device, so never
-    ///     change it.
+    ///     chooses another. `nil` in a build that can't use iCloud.
+    ///   - folderName: the app's own folder in the one that the person picks or
+    ///     in their account, such as `LocalMusic Sync`. It's the same on every
+    ///     device, so never change it.
+    ///   - services: the storage services that the person may choose.
     ///   - defaults: keeps which place it is.
-    public init(cloud: (any ObjectStore)?, folderName: String, reach: any FolderReach, defaults: UserDefaults, key: String = "SyncKit.place") {
-        (self.cloud, self.folderName, self.reach, self.defaults, self.key) = (cloud, folderName, reach, defaults, key)
+    public init(cloud: (any ObjectStore)?, folderName: String, reach: any FolderReach, services: SyncServices? = nil, defaults: UserDefaults, key: String = "SyncKit.place") {
+        (self.cloud, self.folderName, self.reach, self.services, self.defaults, self.key) = (cloud, folderName, reach, services, defaults, key)
         saved = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(Saved.self, from: $0) } ?? Saved(place: .cloud)
     }
 
@@ -101,6 +115,14 @@ public final class SyncPlaceStore: ObjectStore, @unchecked Sendable {
 
     /// The folder, or `nil` in iCloud and while it can't be opened.
     public var folder: SyncFolder? { lock.withLock { isFolder ? try? open().folder : nil } }
+
+    /// Which service the place is with, even one that the person has to sign in
+    /// to again. `nil` for iCloud and a folder.
+    public var serviceKind: ServiceKind? { lock.withLock { saved.place.service } }
+
+    /// The account with that service. `nil` for iCloud and a folder, and while
+    /// it can't be read from the Keychain.
+    public var account: ServiceAccount? { lock.withLock { serviceKind == nil ? nil : try? openService().account } }
 
     /// Whether the place is on trial.
     public var isOnTrial: Bool { lock.withLock { saved.before != nil } }
@@ -121,7 +143,21 @@ public final class SyncPlaceStore: ObjectStore, @unchecked Sendable {
     /// Tries iCloud, such as for a new library after one in a folder.
     public func tryCloud() { lock.withLock { if saved.place != .cloud { change(to: .cloud, nil) } } }
 
+    /// Tries an account that the person just signed in to. It writes nothing
+    /// there.
+    @discardableResult
+    public func tryService(_ service: SignedInService) throws -> ServiceAccount {
+        try lock.withLock {
+            let new = try open(service)
+            change(to: new.place, nil)
+            openedService = new.opened
+            return new.opened.account
+        }
+    }
+
     private func change(to place: Place, _ new: Opened?) {
+        // Another one was on trial, and nobody goes back to that.
+        if saved.before != nil { forget(saved.place) }
         close()
         opened = new
         isUnsettled = true
@@ -143,10 +179,11 @@ public final class SyncPlaceStore: ObjectStore, @unchecked Sendable {
     /// counts as out of reach and not as empty.
     public func keep() {
         lock.withLock {
-            guard saved.before != nil else { return }
+            guard let before = saved.before else { return }
             saved.before = nil
             if isFolder { saved.place.isMade = true }
             save()
+            forget(before)
         }
     }
 
@@ -154,10 +191,12 @@ public final class SyncPlaceStore: ObjectStore, @unchecked Sendable {
     public func undo() {
         lock.withLock {
             guard let before = saved.before else { return }
+            let tried = saved.place
             close()
             isUnsettled = true
             saved = Saved(place: before)
             save()
+            forget(tried)
         }
     }
 
@@ -186,11 +225,84 @@ public final class SyncPlaceStore: ObjectStore, @unchecked Sendable {
         return true
     }
 
+    /// Goes on with an account that the person signed in to again, after the old
+    /// sign-in ended or their server moved. Another account than before counts
+    /// only if `isRight` says that it has the same library. Otherwise nothing
+    /// changes.
+    public func replaceService(with service: SignedInService, if isRight: @Sendable (any ObjectStore) async throws -> Bool) async throws -> Bool {
+        guard let old = lock.withLock({ saved.place.service == nil ? nil : saved.place }) else { return false }
+        let isSame = account == service.account, new = try open(service)
+        do {
+            var isRightOne = isSame
+            if !isRightOne { isRightOne = try await isRight(new.opened.store) }
+            guard isRightOne else {
+                forget(new.place)
+                return false
+            }
+        } catch {
+            forget(new.place)
+            throw error
+        }
+        lock.withLock {
+            close()
+            openedService = new.opened
+            saved.place = new.place
+            save()
+            forget(old)
+        }
+        return true
+    }
+
     private func save() { defaults.set(try? JSONEncoder().encode(saved), forKey: key) }
 
     private func close() {
         if let opened { reach.close(opened.picked) }
-        opened = nil
+        (opened, openedService) = (nil, nil)
+    }
+
+    // MARK: The account
+
+    private func open(_ service: SignedInService) throws -> (place: Place, opened: OpenedService) {
+        guard let services else { throw ObjectStoreError.unavailable(Self.noPlace) }
+        let account = service.account, key = "service-" + UUID().uuidString.lowercased()
+        try services.secrets.write(key, Wire.encode(service.credentials))
+        let store = services.store(account.kind, key: key, account: account.id, folderName: folderName)
+        return (Place(kind: account.kind.rawValue, credentials: key), OpenedService(account: account, store: store))
+    }
+
+    private func openService() throws -> OpenedService {
+        if let openedService { return openedService }
+        guard let services, let kind = saved.place.service, let key = saved.place.credentials else { throw ObjectStoreError.unavailable(Self.noPlace) }
+        // Throws the Keychain's error while it's locked.
+        guard let data = try services.secrets.read(key), let credentials = try? Wire.decode(ServiceCredentials.self, from: data) else {
+            throw ObjectStoreError.unavailable(ServiceObjectStore.signedOut)
+        }
+        let new = OpenedService(account: credentials.account, store: services.store(kind, key: key, account: credentials.accountID, folderName: folderName))
+        openedService = new
+        return new
+    }
+
+    /// Drops the credentials of an account that's no longer the place. Nextcloud
+    /// deletes this device's password too.
+    private func forget(_ place: Place) {
+        guard let services, let kind = place.service, let key = place.credentials else { return }
+        // It reads them before they're gone.
+        let store = services.store(kind, key: key, account: "", folderName: folderName)
+        Task {
+            await store.signOut()
+            try? services.secrets.remove(key)
+        }
+    }
+
+    /// Goes on after ``CloudDataCleared``, when the place is an account. The
+    /// next syncs put back what the vault needs.
+    public func startAgain() async throws { try await lock.withLock { try openService() }.store.startAgain() }
+
+    /// How many bytes the account has left. `nil` when it doesn't say, and for
+    /// iCloud and a folder.
+    public func roomLeft() async throws -> Int64? {
+        guard serviceKind != nil else { return nil }
+        return try await lock.withLock { try openService() }.store.roomLeft()
     }
 
     // MARK: The folder
@@ -235,6 +347,7 @@ public final class SyncPlaceStore: ObjectStore, @unchecked Sendable {
     private func current(touches: Bool = false) throws -> any ObjectStore {
         try lock.withLock {
             if touches { isUnsettled = true }
+            if saved.place.service != nil { return try openService().store }
             if saved.place.kind != Place.cloud.kind { return try open().store }
             guard let cloud else { throw ObjectStoreError.unavailable(Self.noPlace) }
             return cloud
@@ -249,7 +362,7 @@ public final class SyncPlaceStore: ObjectStore, @unchecked Sendable {
     public func isConfirmed(_ name: String) async throws -> Bool { try await current().isConfirmed(name) }
 
     /// What a folder hasn't sent on yet, and frees the room of what it has
-    /// (``FolderObjectStore/settle()``). Nothing in iCloud. It looks only when
+    /// (``FolderObjectStore/settle()``). Nothing in iCloud or an account. It looks only when
     /// something may have changed, so call it after each sync.
     public func settle() async throws -> SyncUploads {
         guard let folder = try lock.withLock({ () -> FolderObjectStore? in

@@ -175,6 +175,26 @@ extension SyncEngine {
         try main.referencedBlobs().compactMap { BlobReference($0) }.filter { !isOnDevice($0) }
     }
 
+    /// The ones of these blobs that the store has whole. Fetch only those while
+    /// another device still uploads: this asks the store once, and
+    /// ``download(_:)`` would ask it for each. The store may show one late, so
+    /// look again after the next sync.
+    public func blobsInStore(_ references: [BlobReference]) async throws -> Set<BlobReference> {
+        guard let session else { throw SyncError.notSetUp }
+        let result = try await Self.listed(references, in: session.objects)
+        // After a day this device asks the others for the rest.
+        let lacking = try references.filter { try !result.contains($0) && state.lacking[$0.description] == nil && !isOnDevice($0) && main.isReferenced($0.description) }
+        if !lacking.isEmpty { try main.change { state in for reference in lacking { state.lacking[reference.description] = now } } }
+        return result
+    }
+
+    /// Away from the actor, because there may be 100,000.
+    @concurrent
+    private nonisolated static func listed(_ references: [BlobReference], in objects: any ObjectStore) async throws -> Set<BlobReference> {
+        let stored = Set(try await objects.list("blob/"))
+        return Set(references.filter { stored.isSuperset(of: $0.objectNames) })
+    }
+
     /// The blobs that haven't all gone up.
     @concurrent
     public nonisolated func blobsToUpload() async throws -> [BlobReference] {
@@ -591,7 +611,8 @@ extension SyncEngine {
             if isLacking, state.lacking[blob] == nil { try main.change { $0.lacking[blob] = now } }
             throw error
         }
-        if state.lacking[blob] != nil { try main.change { $0.lacking[blob] = nil } }
+        // It stays in `lacking` until a later marker. The list is saved as a
+        // whole, which is slow after each of 10,000 thumbnails.
     }
 
     private func fetchAll(_ reference: BlobReference) async throws {

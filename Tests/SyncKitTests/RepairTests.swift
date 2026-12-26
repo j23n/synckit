@@ -316,10 +316,10 @@ private func names(_ device: TestDevice) async -> Set<String> { Set(await device
             try await mac.engine.uploadBlobs()
         }
         #expect(try await phone.blob(reference) == content(size, seed: 1))
-        #expect(await phone.engine.state.lacking.isEmpty)
         // It asks no longer.
         vault.clock.advance(days: 1.5)
         try await vault.settle([phone, mac])
+        #expect(await phone.engine.state.lacking.isEmpty)
         #expect(await mac.engine.state.seen[await phone.id]?.body.missingBlobs == nil)
     }
 

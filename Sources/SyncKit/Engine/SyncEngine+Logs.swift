@@ -237,7 +237,11 @@ extension SyncEngine {
         let applied = isBehind ? state.lastSeen?.applied ?? [:] : state.applied, tags = isBehind ? state.lastSeen?.tags ?? [:] : state.lastTags
         let followed = isBehind ? state.lastSeen?.keyring ?? keyring.id : keyring.id
         let late = state.stuck.filter { now.timeIntervalSince($0.value.since) > Self.patience }.mapValues(\.number), missing = late.isEmpty ? nil : late
-        let lacking = state.lacking.filter { now.timeIntervalSince($0.value) > Self.patience }.keys.sorted(), most = SeenBody.mostMissingBlobs
+        let asked = state.lacking.filter { now.timeIntervalSince($0.value) > Self.patience }.keys.sorted()
+        // Those that have come since.
+        let arrived = Set(asked.filter { BlobReference($0).map(isOnDevice) ?? true })
+        if !arrived.isEmpty { try main.change { state in for blob in arrived { state.lacking[blob] = nil } } }
+        let lacking = asked.filter { !arrived.contains($0) }, most = SeenBody.mostMissingBlobs
         // Others each time, because nobody may have the first ones any more.
         let start = lacking.count > most ? state.seenNumber * most % lacking.count : 0
         let missingBlobs = lacking.isEmpty ? nil : Array((lacking[start...] + lacking[..<start]).prefix(most)).sorted()

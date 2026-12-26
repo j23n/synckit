@@ -7,7 +7,7 @@ import SyncKit
 public enum SyncPicture: String, CaseIterable, Sendable {
     case welcome, welcomeFound = "welcome-found", welcomeTint = "welcome-tint", offer
     case off, offOptions = "off-options", offFound = "off-found", noCloud = "no-cloud", on, onColor = "on-color", onOwnLibrary = "on-own-library", uploading, questions, returned, full, removed
-    case turnOn = "turn-on", turnOnRoom = "turn-on-room", fullOffer = "full-offer", recoveryCode = "recovery-code"
+    case turnOn = "turn-on", turnOnRoom = "turn-on-room", fullOffer = "full-offer", keeping, statusRow = "status-row", recoveryCode = "recovery-code"
     case turnOff = "turn-off", turnOffAlone = "turn-off-alone", turnOffFetching = "turn-off-fetching", turnOffMissing = "turn-off-missing"
     case turnedOff = "turned-off", turnedOffAlone = "turned-off-alone"
     case addDevice = "add-device", addNumber = "add-number", added
@@ -150,15 +150,12 @@ private struct PictureView: View {
         case .offOptions:
             // The app's text color around the page doesn't reach the buttons.
             NavigationStack {
-                SyncView(model: model, showsOptionsWhenOff: true, showsStorage: false, options: {
-                    Section("Storage") {
-                        SyncStorageRows(model: model)
-                        Toggle("Keep every song here", isOn: .constant(true))
-                    }
-                })
+                SyncView(model: model, showsOptionsWhenOff: true, options: { Section("Songs") { Toggle("Import new ones", isOn: .constant(true)) } })
             }.foregroundStyle(Color(red: 0.2, green: 0.1, blue: 0.4))
         case .onColor:
             NavigationStack { SyncView(model: model).scrollContentBackground(.hidden).background(Color(red: 0.93, green: 0.9, blue: 0.97)) }.environment(\.syncCardColor, .white).environment(\.colorScheme, .light)
+        case .keeping: NavigationStack { SyncView(model: model, keeping: SyncKeepsFiles("songs", keepsAll: .constant(false), freeable: 2_100_000_000) { true }) }
+        case .statusRow: Form { SyncStatusRow(model: model) }.formStyle(.grouped)
         case .arrival: SyncArrivalView(model: model)
         case .broken: SyncOpeningFailureView(app: app, error: SyncError.unreadableCopy, retry: {}, startAgain: {})
         case .brokenSync: SyncOpeningFailureView(app: ownLibrary, error: SyncError.unreadableCopy, retry: {}, startAgain: {})

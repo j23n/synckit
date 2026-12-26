@@ -13,6 +13,7 @@ public struct SyncView<Questions: View, Options: View>: View {
     private let options: Options
     private let showsOptionsWhenOff: Bool
     private let showsStorage: Bool
+    private let keeping: SyncKeepsFiles?
     @State private var sheet: SyncSheet?
     @State private var asked: SyncCard.Action?
     @Environment(\.syncCardColor) private var cardColor
@@ -27,13 +28,15 @@ public struct SyncView<Questions: View, Options: View>: View {
     ///   - showsStorage: whether the page says how much room the library takes
     ///     on this device. Turn it off in an app that has ``SyncStorageRows`` in
     ///     a section of its own.
-    ///   - options: the app's own sections below the devices, such as whether to
-    ///     keep every file here.
-    public init(model: SyncModel, @ViewBuilder questions: () -> Questions = { EmptyView() }, showsOptionsWhenOff: Bool = false, showsStorage: Bool = true,
+    ///   - keeping: whether this device keeps every file, for an app with large
+    ///     ones. It's part of the section about storage.
+    ///   - options: the app's own sections below the devices.
+    public init(model: SyncModel, @ViewBuilder questions: () -> Questions = { EmptyView() }, showsOptionsWhenOff: Bool = false, showsStorage: Bool = true, keeping: SyncKeepsFiles? = nil,
                 @ViewBuilder options: () -> Options = { EmptyView() }) {
         self.model = model
         self.showsOptionsWhenOff = showsOptionsWhenOff
         self.showsStorage = showsStorage
+        self.keeping = keeping
         self.questions = questions()
         self.options = options()
     }
@@ -76,7 +79,7 @@ public struct SyncView<Questions: View, Options: View>: View {
     }
 
     @ViewBuilder private var storage: some View {
-        if showsStorage { Section("Storage") { SyncStorageRows(model: model) } }
+        if showsStorage { StorageSection(model: model, keeping: keeping) }
     }
 
     private func perform(_ action: SyncCard.Action) {

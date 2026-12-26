@@ -91,4 +91,24 @@ struct StorageTests {
         let headline = SyncHeadline(status, isSyncing: false, isPaused: false, now: place.clock.now, text: SyncText(app: notes, device: "Mac"))
         #expect(headline.kind == .waits && headline.title == "Your iCloud storage is full" && headline.detail == "126 files left to upload")
     }
+
+    @Test func theSummarySaysTheSameAsThePage() async throws {
+        let mac = try place.device("Mac", kind: "mac")
+        await mac.model.refresh()
+        #expect(mac.model.summary.kind == .off && mac.model.summary.title == "Sync is off" && mac.model.summary.detail == nil)
+        try await mac.service.add("Photo")
+        await mac.model.refresh()
+        #expect(mac.model.summary.detail == "Only on this Mac")
+        mac.model.libraryPlace = "Your library is in iCloud Drive."
+        #expect(mac.model.summary.detail == nil)
+
+        let other = try await TestPlace().first()
+        #expect(other.model.summary.kind == .good && other.model.summary.title == "Up to date" && other.model.summary.detail == other.model.headline?.detail)
+        other.model.appQuestions = 2
+        #expect(other.model.summary.kind == .needsPerson && other.model.summary.title == "Sync needs you" && other.model.summary.detail == "2 questions")
+        other.store.fail(ObjectStoreError.unavailable(CloudKitObjectStore.storageFull))
+        try await other.service.add("Another")
+        await other.model.sync()
+        #expect(other.model.summary.title == "Your iCloud storage is full")
+    }
 }

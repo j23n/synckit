@@ -55,6 +55,9 @@ public final class SyncModel {
         return SyncHeadline(status, isSyncing: isSyncing, isPaused: isPaused, now: clock(), text: text)
     }
 
+    /// How sync is, for a sidebar or the settings. `SyncStatusRow` shows it.
+    public var summary: SyncSummary { SyncSummary(status, headline: headline, badge: badge, text: text, hasPlace: libraryPlace != nil) }
+
     /// The files that are still on their way, as the service last said.
     public var transfers: SyncTransfers { status.transfers }
 

@@ -1,4 +1,5 @@
 import Foundation
+import SyncKit
 #if canImport(LocalAuthentication)
 import LocalAuthentication
 #endif
@@ -39,6 +40,21 @@ enum DeviceOwner {
 }
 
 enum SystemSettings {
+    /// Opens the page on which the person can get more room.
+    @MainActor static func openStorage(_ kind: ServiceKind) {
+        let page: String? = switch kind {
+        case .googleDrive: "https://one.google.com/storage"
+        case .oneDrive: "https://onedrive.live.com/?v=managestorage"
+        case .nextcloud: nil
+        }
+        guard let url = page.flatMap(URL.init(string:)) else { return }
+        #if os(iOS)
+        UIApplication.shared.open(url)
+        #elseif os(macOS)
+        NSWorkspace.shared.open(url)
+        #endif
+    }
+
     /// Opens the Settings app: at iCloud on a Mac, and at this app elsewhere,
     /// which is the only page that an app may open.
     @MainActor static func openCloud() {

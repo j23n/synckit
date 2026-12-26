@@ -63,7 +63,7 @@ public actor CloudKitObjectStore: ObjectStore {
     public static let storageFull = "Your iCloud storage is full"
 
     private let database: any CloudDatabase
-    private let saved: SavedListing
+    private let saved: SavedListing<Listing>
     private let interval: TimeInterval
     private let clock: @Sendable () -> Date
 

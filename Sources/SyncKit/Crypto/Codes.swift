@@ -92,10 +92,21 @@ public struct PairingCode: Sendable, Equatable {
         public init(name: String, place: String) { (self.name, self.place) = (name, place) }
     }
 
+    /// The account that the library syncs through, for the person to sign in to
+    /// the same one on the new device.
+    public struct Service: Sendable, Equatable {
+        public var kind: ServiceKind
+        /// Such as `anna@example.org`. For Nextcloud, the server's address comes
+        /// after the last `@`.
+        public var account: String
+
+        public init(kind: ServiceKind, account: String) { (self.kind, self.account) = (kind, account) }
+    }
+
     public static let lifetime: TimeInterval = 10 * 60
     static let length = 20
     static let scheme = "j23n-pair:"
-    private static let check = "pair-check", folderKind = "folder"
+    private static let check = "pair-check", folderKind = "folder", serviceKind = "service"
 
     /// The app's ID, which salts the code's keys and is in the QR code.
     public let app: String
@@ -103,15 +114,20 @@ public struct PairingCode: Sendable, Equatable {
     /// Where the vault is, when it's in a folder. Only the QR code holds it, so
     /// it's `nil` for a code that the person typed.
     public let folder: Folder?
-    /// Whether it was read from a QR code. Without a ``folder``, the vault is
-    /// then in iCloud.
+    /// The same for a vault in an account with a storage service.
+    public let service: Service?
+    /// Whether it was read from a QR code. Without a ``folder`` or a
+    /// ``service``, the vault is then in iCloud.
     public let isScanned: Bool
     private let characters: [Character]
 
-    /// - Parameter folder: where the vault is, when it's in a folder.
-    public init(app: String, folder: Folder? = nil) {
+    /// - Parameters:
+    ///   - folder: where the vault is, when it's in a folder.
+    ///   - service: the same, when it's in an account.
+    public init(app: String, folder: Folder? = nil, service: Service? = nil) {
         self.app = app
         self.folder = folder
+        self.service = service
         isScanned = false
         let secret = CodeAlphabet.random(Self.length - 2)
         characters = secret + CodeAlphabet.checksum(secret, Self.check)
@@ -126,18 +142,24 @@ public struct PairingCode: Sendable, Equatable {
         var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let prefix = Self.scheme + app + ":"
         isScanned = text.lowercased().hasPrefix(Self.scheme)
-        var folder: Folder?
+        var folder: Folder?, service: Service?
         if isScanned {
             guard text.hasPrefix(prefix) else { return nil }
             let parts = text.dropFirst(prefix.count).split(separator: ":", omittingEmptySubsequences: false).map(String.init)
             text = parts[0]
             if parts.count > 1 {
                 // Another kind of place than this version knows.
-                guard parts.count == 4, parts[1] == Self.folderKind, let name = parts[2].removingPercentEncoding, let place = parts[3].removingPercentEncoding else { return nil }
-                folder = Folder(name: name, place: place)
+                guard parts.count == 4, let name = parts[2].removingPercentEncoding, let place = parts[3].removingPercentEncoding else { return nil }
+                switch parts[1] {
+                case Self.folderKind: folder = Folder(name: name, place: place)
+                case Self.serviceKind:
+                    guard let kind = ServiceKind(rawValue: name) else { return nil }
+                    service = Service(kind: kind, account: place)
+                default: return nil
+                }
             }
         }
-        self.folder = folder
+        (self.folder, self.service) = (folder, service)
         guard let characters = CodeAlphabet.normalize(text), characters.count == Self.length else { return nil }
         self.characters = characters
         groups = CodeAlphabet.groups(characters)
@@ -151,15 +173,20 @@ public struct PairingCode: Sendable, Equatable {
 
     public var text: String { groups.joined(separator: " ") }
     /// What the QR code holds: `j23n-pair:<app ID>:<the 20>`, and for a vault in
-    /// a folder also `:folder:<its name>:<where it is>`. A version of SyncKit
-    /// without folders doesn't take that one.
+    /// a folder also `:folder:<its name>:<where it is>`, or for one in an account
+    /// `:service:<which>:<the account's name>`. A version of SyncKit that
+    /// doesn't know them doesn't take those.
     public var qrContent: String {
         let code = Self.scheme + app + ":" + String(characters)
+        // An account's name isn't cut, because a server's address is in it.
+        if let service { return [code, Self.serviceKind, Self.escape(service.kind.rawValue), Self.escape(service.account)].joined(separator: ":") }
         guard let folder else { return code }
         // A long name would make the squares too small to scan.
-        let parts = [folder.name, folder.place].map { String($0.prefix(60)).addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "" }
+        let parts = [folder.name, folder.place].map { Self.escape(String($0.prefix(60))) }
         return ([code, Self.folderKind] + parts).joined(separator: ":")
     }
+
+    private static func escape(_ text: String) -> String { text.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "" }
 
     /// The same secret, whatever else the QR code said.
     public static func == (one: Self, other: Self) -> Bool { one.app == other.app && one.characters == other.characters }

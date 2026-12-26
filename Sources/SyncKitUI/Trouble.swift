@@ -6,6 +6,8 @@ enum SyncTrouble: Sendable, Equatable {
     /// It's tried again by itself.
     case waits(String)
     case signedOut
+    /// The sign-in to a storage service ended.
+    case needsSignIn
     case storageFull
     /// The folder that the library syncs through can't be opened.
     case folderGone
@@ -20,7 +22,8 @@ enum SyncTrouble: Sendable, Equatable {
     init(_ error: any Error, _ text: SyncText) {
         switch error {
         case ObjectStoreError.unavailable(CloudKitObjectStore.signedOut): self = .signedOut
-        case ObjectStoreError.unavailable(CloudKitObjectStore.storageFull): self = .storageFull
+        case ObjectStoreError.unavailable(ServiceObjectStore.signedOut): self = .needsSignIn
+        case ObjectStoreError.unavailable(CloudKitObjectStore.storageFull), ObjectStoreError.unavailable(ServiceObjectStore.storageFull): self = .storageFull
         case ObjectStoreError.unavailable(SyncPlaceStore.folderGone): self = .folderGone
         case is ObjectStoreError: self = .waits(text.text(for: error))
         case is CloudDataCleared: self = .dataCleared
@@ -35,7 +38,7 @@ enum SyncTrouble: Sendable, Equatable {
     var hasCard: Bool {
         switch self {
         case .waits, .signedOut, .other: false
-        case .storageFull, .folderGone, .dataCleared, .accountChanged, .stalemate, .needsNewerApp: true
+        case .needsSignIn, .storageFull, .folderGone, .dataCleared, .accountChanged, .stalemate, .needsNewerApp: true
         }
     }
 }
@@ -57,8 +60,12 @@ struct SyncStatus: Sendable, Equatable {
     var mayUseFolder = false
     /// What the app calls its own folder there.
     var folderName: String?
-    /// The folder that the library syncs through. `nil` for iCloud.
+    /// The folder that the library syncs through. `nil` for another place.
     var folder: SyncFolder?
+    /// The account that the library syncs through. `nil` for another place.
+    var service: ServiceAccount?
+    /// The storage services that the person can choose.
+    var services: [ServiceKind] = []
     var phase = SyncEngine.Phase.off
     var devices: [SyncDevice] = []
     var lastSynced: Date?
@@ -98,10 +105,15 @@ struct SyncStatus: Sendable, Equatable {
     /// first.
     var canSync: Bool { hasStore || mayUseFolder }
 
+    /// The places besides iCloud, for the middle of a sentence.
+    var otherPlaces: String { services.isEmpty ? "a folder that you choose" : services.map(\.name).joined(separator: ", ") + " or a folder that you choose" }
+    /// A symbol for them.
+    var otherSymbol: String { services.isEmpty ? "folder" : "externaldrive" }
+
     /// Whether iCloud has a library, for a list of places. It's only known while
     /// this device looks there.
     func foundInCloud(_ app: SyncAppInfo) -> String? {
-        guard folder == nil, let vaultExists else { return nil }
+        guard folder == nil, service == nil, let vaultExists else { return nil }
         return vaultExists ? "It has a \(app.name) library" : "No \(app.name) library found"
     }
 }
@@ -115,6 +127,8 @@ struct SyncCards {
     static let hour: TimeInterval = 3600, day: TimeInterval = 86400
     /// After so long, a device that hasn't synced is worth a question.
     static let quietTime = 90 * day
+    /// What ``SyncStatus/since`` calls a service that doesn't answer.
+    static let unreachable = "unreachable"
     /// After so long without progress, the person hears that a folder's files
     /// don't go up.
     static let stuckTime = 2 * day
@@ -145,9 +159,43 @@ struct SyncCards {
         return account + place + membership + notes + returned
     }
 
+    // MARK: The account
+
+    private var isOn: Bool { status.phase == .on || status.phase == .catchingUp }
+
+    private func service(_ account: ServiceAccount) -> [SyncCard] {
+        guard isOn else { return [] }
+        let name = account.kind.name, safe = "Your \(app.content) \(app.isOrAre) safe on this \(device)."
+        let turnOff = SyncCard.Action("Turn Off Sync", .turnOff)
+        if status.trouble == .needsSignIn || status.transferTrouble == .needsSignIn {
+            let whose = account.kind == .nextcloud ? "on your server" : "in your \(account.kind.company) account"
+            return [SyncCard(id: "signIn", title: "Sign in to \(name) again", text: "The sign-in ended, or access was removed \(whose). \(safe)", actions: [.init("Sign In", .signIn), turnOff])]
+        }
+        if status.trouble == .dataCleared || status.transferTrouble == .dataCleared {
+            return [SyncCard(
+                id: "cleared", title: "Your library is gone from \(name)",
+                text: "\(app.name)’s folder there was moved or deleted. This \(device) can upload what it has.\(lost)", actions: [.init("Upload Again", .startAgain), turnOff])]
+        }
+        if status.trouble == .storageFull || status.transferTrouble == .storageFull {
+            let left = status.transfers.uploadsLeft
+            return [SyncCard(
+                id: "full", title: "Your \(name) is full",
+                text: (left > 0 ? "\(SyncText.files(left)) can’t go up" : "Changes from this \(device) can’t go up") + " until there’s room. \(safe)",
+                actions: (account.kind == .nextcloud ? [] : [.init("Manage Storage", .manageStorage)]) + [.init("Try Again", .syncNow)])]
+        }
+        if account.kind == .nextcloud, lasted(Self.unreachable, Self.day), let since = status.since[Self.unreachable] {
+            return [SyncCard(
+                id: "unreachable", title: "Your Nextcloud server doesn’t answer",
+                text: "\(SyncText.server(account.name)) can’t be reached since \(SyncText.moment(since, now: now)). \(app.name) keeps trying.",
+                actions: [.init("Change Address", .signIn), turnOff])]
+        }
+        return []
+    }
+
     // MARK: iCloud
 
     private var account: [SyncCard] {
+        if let service = status.service { return self.service(service) }
         var cards: [SyncCard] = []
         switch status.trouble {
         case .dataCleared:
@@ -177,7 +225,7 @@ struct SyncCards {
     // MARK: The folder
 
     private var place: [SyncCard] {
-        guard let folder = status.folder, status.phase == .on || status.phase == .catchingUp else { return [] }
+        guard let folder = status.folder, isOn else { return [] }
         if status.trouble == .folderGone || status.transferTrouble == .folderGone {
             return [SyncCard(
                 id: "gone", title: "\(app.name) can’t open its folder",
@@ -393,7 +441,7 @@ public struct SyncHeadline: Sendable, Equatable {
         } else if isSyncing || status.lastSynced == nil {
             (kind, title, detail) = (.busy, "Syncing", synced)
         } else {
-            (kind, title, detail) = (.good, "Up to date", synced.map { status.folder == nil ? $0 : $0 + ", through a folder" })
+            (kind, title, detail) = (.good, "Up to date", synced.map { $0 + (status.folder != nil ? ", through a folder" : status.service.map { ", through \($0.kind.name)" } ?? "") })
         }
     }
 }

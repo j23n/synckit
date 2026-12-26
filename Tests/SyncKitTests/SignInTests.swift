@@ -2,34 +2,6 @@ import Foundation
 import Testing
 @testable import SyncKit
 
-/// A service's page, on which the person does what `answer` says.
-struct FakePage: SignInPage {
-    var answer: @Sendable (URL) async throws -> URL
-
-    func open(_ url: URL, callbackScheme: String) async throws -> URL {
-        let result = try await answer(url)
-        #expect(result.scheme == callbackScheme)
-        return result
-    }
-
-    /// Signs in to Google or Microsoft. The code is who it is.
-    static func signsIn(as person: String) -> FakePage {
-        FakePage { url in
-            let query = FakeService.query(WebRequest(url: url))
-            return try #require(URL(string: (query["redirect_uri"] ?? "") + "?code=\(person)&state=\(query["state"] ?? "")"))
-        }
-    }
-
-    /// Signs in to Nextcloud, whose page stays open until the app closes it.
-    static func signsIn(as person: String, to cloud: FakeNextcloud) -> FakePage {
-        FakePage { _ in
-            cloud.finishSignIn(as: person)
-            try await Task.sleep(for: .seconds(60))
-            throw CancellationError()
-        }
-    }
-}
-
 @Suite struct SignInTests {
     let google = FakeGoogle(), microsoft = FakeMicrosoft(), cloud = FakeNextcloud()
 

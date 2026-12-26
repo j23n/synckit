@@ -21,8 +21,8 @@ public protocol SyncService: Sendable {
     var cloud: CloudKitObjectStore? { get async }
 
     /// The engine's store, in an app that lets the person sync through a folder
-    /// instead of iCloud. `nil` for one that doesn't, and then the screens never
-    /// speak of folders.
+    /// or a storage service instead of iCloud. `nil` for one that doesn't, and
+    /// then the screens never speak of them.
     var places: SyncPlaceStore? { get async }
 
     /// Whether this build has a store. A build that isn't signed for iCloud has
@@ -234,6 +234,7 @@ extension SyncService {
     public func giveUpOtherSides() async throws { try await engine.giveUpOtherSides() }
 
     public func startAgain() async throws {
+        if let places = await places, places.serviceKind != nil { return try await places.startAgain() }
         guard let cloud = await cloud else { return }
         try await cloud.startAgain()
         // Pushes belong to the data that was deleted, or to the old account.

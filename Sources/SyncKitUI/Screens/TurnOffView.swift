@@ -60,7 +60,7 @@ struct TurnOffView: View {
     private var points: [(symbol: String, text: String)] {
         var points = [(symbol: "checkmark.circle", text: "Your \(app.content) \(app.isPlural ? "stay" : "stays") on this \(device).")]
         if flow.isAlone {
-            points.append((symbol: model.status.folder == nil ? "icloud" : "folder", text: "Changes no longer go to \(model.text.there). The encrypted copy there stays."))
+            points.append((symbol: model.text.placeSymbol, text: "Changes no longer go to \(model.text.there). The encrypted copy there stays."))
             points.append((symbol: "key", text: "To sync again, you need your recovery code. No other device can open that copy."))
         } else {
             points.append((symbol: "arrow.triangle.2.circlepath", text: "Changes here no longer reach your other devices, and theirs don’t arrive here."))

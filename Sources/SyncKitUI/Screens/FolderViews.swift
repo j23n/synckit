@@ -97,24 +97,40 @@ struct PointsCard: View {
 struct PlaceList: View {
     /// What to say below each. Another kind of place gets a row here.
     let cloud: String?
+    var services: [ServiceKind] = []
+    /// Whether to say what each service needs.
+    var explainsServices = false
     let folder: String?
     var hasCloud = true
     let chooseCloud: () -> Void
+    var chooseService: (ServiceKind) -> Void = { _ in }
     let chooseFolder: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
             if hasCloud {
-                row("iCloud", cloud, "icloud", chooseCloud)
+                row("iCloud", cloud, "icloud", action: chooseCloud)
                 Divider().padding(.leading, 16)
             }
-            row("A Folder", folder, "folder", chooseFolder)
+            ForEach(services, id: \.self) { kind in
+                row(kind.name, explainsServices ? Self.detail(kind) : nil, "", kind) { chooseService(kind) }
+                Divider().padding(.leading, 16)
+            }
+            row("A Folder", folder, "folder", action: chooseFolder)
         }
         .cardBackground()
     }
 
-    private func row(_ title: String, _ detail: String?, _ symbol: String, _ action: @escaping () -> Void) -> some View {
-        Row(title: title, detail: detail, symbol: symbol, action: action).padding(.horizontal, 16).padding(.vertical, 12).frame(minHeight: 44)
+    private static func detail(_ kind: ServiceKind) -> String {
+        switch kind {
+        case .googleDrive: "With your Google Account"
+        case .oneDrive: "With your Microsoft account"
+        case .nextcloud: "On your own server or a provider’s"
+        }
+    }
+
+    private func row(_ title: String, _ detail: String?, _ symbol: String, _ service: ServiceKind? = nil, action: @escaping () -> Void) -> some View {
+        Row(title: title, detail: detail, symbol: symbol, service: service, action: action).padding(.horizontal, 16).padding(.vertical, 12).frame(minHeight: 44)
     }
 }
 
@@ -136,12 +152,22 @@ struct TurnOnElsewhereView: View {
 
     var body: some View {
         if flow.step == .code {
-            NewCodeView(model: model, purpose: .turnOn, usesFolder: true, join: join, close: close)
+            NewCodeView(model: model, purpose: .turnOn, usesOther: true, join: join, close: close)
         } else {
             page
-                .sheetTitle(flow.step == .place ? "Turn On Sync" : "Use a Folder")
+                .sheetTitle(title)
                 .toolbar { CloseButton { close(false) } }
+                .interactiveDismissDisabled(flow.isWorking)
                 .errorAlert($flow.error)
+        }
+    }
+
+    private var title: String {
+        switch flow.step {
+        case .place, .code: "Turn On Sync"
+        case .about, .check, .library: "Use a Folder"
+        case .signIn(let kind): kind.name
+        case .account(let account), .libraryIn(let account): account.kind.name
         }
     }
 
@@ -149,7 +175,8 @@ struct TurnOnElsewhereView: View {
         switch flow.step {
         case .place:
             StepPage(title: "Where should your \(app.content) sync?", text: "All your devices sync through the same place.") {
-                PlaceList(cloud: "Recommended. Nothing to choose on your other devices.", folder: "In iCloud Drive or another place", hasCloud: model.status.hasCloud, chooseCloud: useCloud) { flow.chooseFolder() }
+                PlaceList(cloud: "Recommended. Nothing to choose on your other devices.", services: model.status.services, explainsServices: true, folder: "In iCloud Drive or another place",
+                          hasCloud: model.status.hasCloud, chooseCloud: useCloud, chooseService: { flow.choose($0) }) { flow.chooseFolder() }
                 Text("Everything is encrypted before it leaves this \(device). Only your devices can read it.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } buttons: { EmptyView() }
         case .about, .code:
@@ -163,6 +190,15 @@ struct TurnOnElsewhereView: View {
             } buttons: {
                 ChooseFolderButton(title: "Choose a Folder", isWorking: flow.isWorking) { await flow.choose($0) }
                 WideButton(title: "Choose Another Place", isProminent: false) { flow.choosePlace() }
+            }
+        case .signIn(let kind): AboutServicePage(model: model, kind: kind, isWorking: flow.isWorking) { await flow.signIn(server: $0, on: $1) } back: { flow.choosePlace() }
+        case .account(let account): UseAccountPage(model: model, flow: flow, account: account)
+        case .libraryIn(let account):
+            StepPage(title: "This account has a library", text: "Another of your devices syncs \(app.name) through it. Join that library from here.") {
+                AccountCard(kind: account.kind, name: account.name)
+            } buttons: {
+                WideButton(title: "Join Another Device", action: join).disabled(flow.isWorking)
+                AnotherAccountButton(model: model, account: account, isProminent: false, isWorking: flow.isWorking) { await flow.signIn(server: $0, on: $1) }
             }
         case .check(let folder):
             StepPage(title: "Use this folder?", text: "\(app.name) makes a folder of its own in it, called “\(folder.name)”.") {

@@ -58,6 +58,7 @@ enum SyncStep: Sendable, Equatable {
     case remove(String), trust(String), keepQuiet(String)
     case startAgain, openCloudSettings, syncNow
     case chooseFolder, waitForUploads, turnOff
+    case signIn, manageStorage
     case acknowledgeCode, keepApart(String?)
     case keepEntities([EntityID]), deleteEntities([EntityID]), showReturned
 }

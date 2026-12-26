@@ -42,7 +42,7 @@ public final class SyncModel {
         !status.report.heldFor.isEmpty || status.phase == .removed || status.trouble?.hasCard == true
     }
 
-    /// Whether iCloud, or the folder in use, has a library that this device could
+    /// Whether the place in use has a library that this device could
     /// join, on the first launch. `nil` while that isn't known.
     public var foundLibrary: Bool? { status.phase == .off ? status.vaultExists : false }
 
@@ -69,9 +69,10 @@ public final class SyncModel {
     var problem: String?
 
     /// What the shared screens say, also about an error that the app ran into.
-    public var text: SyncText { SyncText(app: app, device: device, folder: status.folder) }
+    public var text: SyncText { SyncText(app: app, device: device, folder: status.folder, service: status.service) }
     let device: String
     let service: (any SyncService)?
+    @ObservationIgnored private var signingIn: Task<Void, Never>?
     @ObservationIgnored let clock: @Sendable () -> Date
     @ObservationIgnored let confirmsOwner: @MainActor (String) async -> Bool
     /// How often the steps look for the other device's answer.
@@ -205,6 +206,7 @@ public final class SyncModel {
                 // Not when sync was turned off meanwhile.
                 if !(error is CancellationError), await service.phase != .off {
                     status.trouble = SyncTrouble(error, text)
+                    noteUnreachable(error)
                     await service.failed(.sync, error)
                 }
             }
@@ -248,6 +250,14 @@ public final class SyncModel {
         }
     }
 
+    /// Remembers since when a service hasn't answered. A sync that worked ends
+    /// it.
+    private func noteUnreachable(_ error: any Error) {
+        guard case ObjectStoreError.unavailable(ServiceObjectStore.unreachable) = error, status.since[SyncCards.unreachable] == nil else { return }
+        status.since[SyncCards.unreachable] = clock()
+        defaults.set(status.since, forKey: Key.since)
+    }
+
     private func note(_ report: SyncReport) {
         status.report = report
         status.since = SyncCards.since(status.since, after: report, now: clock())
@@ -263,6 +273,9 @@ public final class SyncModel {
         let places = await service.places
         (new.mayUseFolder, new.folderName, new.hasCloud) = (places != nil, places?.folderName, places?.hasCloud ?? new.hasStore)
         new.folder = Self.folder(places, last: status.folder)
+        new.services = places?.services?.available ?? []
+        // One that can't be read from the Keychain now still counts.
+        new.service = places?.serviceKind.map { kind in places?.account ?? (status.service?.kind == kind ? status.service : nil) ?? ServiceAccount(kind: kind, id: "", name: "") }
         new.phase = await service.phase
         new.devices = await service.devices().sorted { ($0.isThisDevice ? 0 : 1, $0.addedAt) < ($1.isThisDevice ? 0 : 1, $1.addedAt) }
         new.lastSynced = await service.lastSynced
@@ -314,16 +327,70 @@ public final class SyncModel {
     /// Goes on with a folder that the person picked, until ``endTrial()``.
     func tryFolder(_ folder: URL) async throws -> SyncFolder? {
         guard mayChangePlace, let places = await service?.places else { return nil }
-        guard placeHolds == 0 else { throw ObjectStoreError.unavailable("The last step isn’t through yet. Try again in a moment.") }
+        try checkHolds()
         isTrialOver = false
         let folder = try places.tryFolder(folder)
         await changedPlace()
         return folder
     }
 
+    private func checkHolds() throws {
+        guard placeHolds == 0 else { throw ObjectStoreError.unavailable("The last step isn’t through yet. Try again in a moment.") }
+    }
+
+    /// Has the person sign in to a service, and goes on with that account until
+    /// ``endTrial()``. Throws `CancellationError` when they left the page, or
+    /// the step that opened it.
+    func tryService(_ kind: ServiceKind, server: String, hint: String?, on page: any SignInPage) async throws -> ServiceAccount? {
+        guard mayChangePlace, let places = await service?.places, let services = places.services else { return nil }
+        let signedIn = try await services.signIn(to: kind, server: server, hint: hint, on: page)
+        try Task.checkCancellation()
+        try checkHolds()
+        isTrialOver = false
+        let account = try places.tryService(signedIn)
+        await changedPlace()
+        return account
+    }
+
+    /// Signs in with `work` until ``cancelSignIn()``.
+    func runSignIn(_ work: @escaping @MainActor () async -> Void) {
+        signingIn?.cancel()
+        signingIn = Task { await work() }
+    }
+
+    /// Closes the service's page, when the person closed the step that opened
+    /// it.
+    func cancelSignIn() {
+        signingIn?.cancel()
+        signingIn = nil
+    }
+
+    /// How many bytes the account on trial has left. `nil` when it doesn't say.
+    func roomLeft() async -> Int64? { try? await service?.places?.roomLeft() }
+
+    /// Has the person sign in again to the account in use, or to the same
+    /// library at another address. `false` when they left the page.
+    func signInAgain(server: String, on page: any SignInPage) async -> Bool {
+        guard let service, let places = await service.places, let services = places.services, let kind = places.serviceKind else { return false }
+        let old = status.service
+        do {
+            let signedIn = try await services.signIn(to: kind, server: server, hint: old?.name, on: page)
+            try Task.checkCancellation()
+            guard try await places.replaceService(with: signedIn, if: { try await service.isLibrary(in: $0) }) else {
+                throw SignInError.otherAccount(expected: old ?? signedIn.account, got: signedIn.account)
+            }
+        } catch is CancellationError { return false } catch {
+            problem = text.text(for: error)
+            return false
+        }
+        (status.trouble, status.transferTrouble) = (nil, nil)
+        await sync()
+        return true
+    }
+
     /// Goes on with iCloud, until ``endTrial()``.
     func tryCloud() async {
-        guard mayChangePlace, placeHolds == 0, let places = await service?.places, places.hasCloud, places.isFolder else { return }
+        guard mayChangePlace, placeHolds == 0, let places = await service?.places, places.hasCloud, !places.isCloud else { return }
         isTrialOver = false
         places.tryCloud()
         await changedPlace()
@@ -441,11 +508,13 @@ public final class SyncModel {
         case .remove(let id): await remove(id)
         case .trust(let id): await run { try await $0.trust(id) }
         case .startAgain:
-            guard await confirmsOwner("Sync with this iCloud account") else { return nil }
+            guard await confirmsOwner(status.service.map { "Upload your library to \($0.kind.name) again" } ?? "Sync with this iCloud account") else { return nil }
             await run { try await $0.startAgain() }
         case .openCloudSettings: SystemSettings.openCloud()
         case .syncNow: await sync()
         case .chooseFolder: return .chooseFolder
+        case .signIn: return .signIn
+        case .manageStorage: if let kind = status.service?.kind { SystemSettings.openStorage(kind) }
         case .turnOff: return .turnOff
         case .waitForUploads:
             status.uploadsSince = clock()
@@ -591,7 +660,7 @@ public final class SyncModel {
 
 /// What opens over a screen.
 enum SyncSheet: Hashable, Identifiable, Sendable {
-    case turnOn, turnOnElsewhere, chooseFolder, turnOff, join, recover, addDevice, settle, recoveryCode, returned
+    case turnOn, turnOnElsewhere, chooseFolder, signIn, turnOff, join, recover, addDevice, settle, recoveryCode, returned
     case device(String)
     var id: Self { self }
 }

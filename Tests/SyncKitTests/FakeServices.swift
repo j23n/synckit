@@ -1,5 +1,8 @@
 import Foundation
+import Testing
 @testable import SyncKit
+
+// Tests/SyncKitUITests has a link to this file.
 
 /// A storage service in memory. It answers the requests that SyncKit sends, as
 /// the real one's documentation says.
@@ -38,6 +41,19 @@ class FakeService: WebTransport, @unchecked Sendable {
 
     func answer(_ request: WebRequest) throws -> WebResponse { WebResponse(status: 501) }
 
+    /// The files here are Anna's. Everybody else has their own.
+    private var others: [String: FakeService] = [:]
+    private var isAnothers = false
+    /// Answers from the files of another person. `nil` for Anna.
+    fileprivate func answer(_ request: WebRequest, as person: String, with secret: String, _ make: () -> FakeService) throws -> WebResponse? {
+        guard person != "anna", !isAnothers else { return nil }
+        let other = others[person] ?? make()
+        others[person] = other
+        (other.isAnothers, other.room) = (true, room)
+        other.valid.insert(secret)
+        return try other.answer(request)
+    }
+
     fileprivate func new(_ prefix: String) -> String {
         number += 1
         return "\(prefix)\(number)"
@@ -62,6 +78,8 @@ class FakeService: WebTransport, @unchecked Sendable {
 class FakeOAuthService: FakeService, @unchecked Sendable {
     /// Refresh tokens that count, with whose they are.
     private(set) var refreshTokens: [String: String] = [:]
+    /// Whose access tokens they are.
+    private var owners: [String: String] = [:]
     var rotates = false
     /// What the person lets the app do. `nil` for all that it asks.
     var grants: String?
@@ -75,6 +93,7 @@ class FakeOAuthService: FakeService, @unchecked Sendable {
             let refresh = new("refresh"), access = new("access")
             refreshTokens[refresh] = person
             valid.insert(access)
+            owners[access] = person
             return ServiceCredentials(kind: kind, accountID: person, accountName: person + "@example.org", refreshToken: refresh, accessToken: access, expiresAt: .distantFuture)
         }
     }
@@ -104,8 +123,14 @@ class FakeOAuthService: FakeService, @unchecked Sendable {
         }
         let access = new("access")
         valid.insert(access)
+        owners[access] = person
         answer["access_token"] = access
         return Self.json(answer)
+    }
+
+    fileprivate func answerOthers(_ request: WebRequest, _ make: () -> FakeService) throws -> WebResponse? {
+        let token = String((request.headers["Authorization"] ?? "").dropFirst("Bearer ".count))
+        return try owners[token].flatMap { try answer(request, as: $0, with: token, make) }
     }
 
     fileprivate func isAllowed(_ request: WebRequest) -> Bool { request.headers["Authorization"].map { valid.contains(String($0.dropFirst("Bearer ".count))) } ?? false }
@@ -148,6 +173,7 @@ final class FakeGoogle: FakeOAuthService, @unchecked Sendable {
         let path = Self.path(request), query = Self.query(request)
         if path == "/token" { return tokens(request) }
         guard isAllowed(request) else { return Self.json(["error": ["message": "Invalid Credentials", "errors": [["reason": "authError"]]]], 401) }
+        if let answer = try answerOthers(request, FakeGoogle.init) { return answer }
         let missing = Self.json(["error": ["message": "File not found", "errors": [["reason": "notFound"]]]], 404)
         switch (request.method, path) {
         case ("GET", "/drive/v3/files"):
@@ -390,6 +416,7 @@ final class FakeNextcloud: FakeService, @unchecked Sendable {
             valid.remove(String(password))
             return Self.json([:])
         }
+        if let answer = try answer(request, as: String(person), with: String(password), FakeNextcloud.init) { return answer }
         let home = "/remote.php/dav/files/\(person)"
         guard path.hasPrefix(home) else { return WebResponse(status: 404) }
         let file = path.dropFirst(home.count).split(separator: "/").joined(separator: "/"), parent = file.split(separator: "/").dropLast().joined(separator: "/")
@@ -425,5 +452,51 @@ final class FakeNextcloud: FakeService, @unchecked Sendable {
         tags[file] = number
         touch(file)
         return WebResponse(status: 201)
+    }
+}
+
+extension FakeService {
+    func services(_ folder: URL, _ secrets: any SecretStore, clock: @escaping @Sendable () -> Date = { Date() }) -> SyncServices {
+        var services = SyncServices(googleClientID: "123-abc.apps.googleusercontent.com", microsoftClientID: "id", microsoftRedirect: "msauth.org.example.app://auth", hasNextcloud: true,
+                                    folder: folder, secrets: secrets, deviceName: "Notes (Mac)", transport: self, clock: clock)
+        (services.interval, services.signInInterval) = (0, .milliseconds(10))
+        return services
+    }
+
+    /// The person deletes the app's folder.
+    func removeFolder() {
+        switch self {
+        case let google as FakeGoogle: google.folders.forEach { google.trash($0.id) }
+        case let microsoft as FakeMicrosoft: microsoft.remove("Notes Sync")
+        default: (self as? FakeNextcloud)?.remove("Notes Sync")
+        }
+    }
+}
+
+/// A service's page, on which the person does what `answer` says.
+struct FakePage: SignInPage {
+    var answer: @Sendable (URL) async throws -> URL
+
+    func open(_ url: URL, callbackScheme: String) async throws -> URL {
+        let result = try await answer(url)
+        #expect(result.scheme == callbackScheme)
+        return result
+    }
+
+    /// Signs in to Google or Microsoft. The code is who it is.
+    static func signsIn(as person: String) -> FakePage {
+        FakePage { url in
+            let query = FakeService.query(WebRequest(url: url))
+            return try #require(URL(string: (query["redirect_uri"] ?? "") + "?code=\(person)&state=\(query["state"] ?? "")"))
+        }
+    }
+
+    /// Signs in to Nextcloud, whose page stays open until the app closes it.
+    static func signsIn(as person: String, to cloud: FakeNextcloud) -> FakePage {
+        FakePage { _ in
+            cloud.finishSignIn(as: person)
+            try await Task.sleep(for: .seconds(60))
+            throw CancellationError()
+        }
     }
 }

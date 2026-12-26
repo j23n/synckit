@@ -6,26 +6,43 @@ public struct SyncText: Sendable {
     let app: SyncAppInfo
     /// `iPhone`, `iPad` or `Mac`.
     let device: String
-    /// The folder that the library syncs through. `nil` for iCloud.
+    /// The folder that the library syncs through. `nil` for another place.
     let folder: SyncFolder?
+    /// The account that the library syncs through. `nil` for another place.
+    let service: ServiceAccount?
 
-    /// - Parameter folder: the one that the library syncs through
-    ///   (``SyncPlaceStore/folder``), or `nil` for iCloud. ``SyncModel/text``
-    ///   has it already.
-    @MainActor public init(app: SyncAppInfo, folder: SyncFolder? = nil) { self.init(app: app, device: Self.deviceNoun, folder: folder) }
+    /// Without a folder and an account, the library is in iCloud.
+    /// ``SyncModel/text`` has them already.
+    ///
+    /// - Parameters:
+    ///   - folder: the one that the library syncs through
+    ///     (``SyncPlaceStore/folder``).
+    ///   - service: the same for an account (``SyncPlaceStore/account``).
+    @MainActor public init(app: SyncAppInfo, folder: SyncFolder? = nil, service: ServiceAccount? = nil) {
+        self.init(app: app, device: Self.deviceNoun, folder: folder, service: service)
+    }
 
-    init(app: SyncAppInfo, device: String, folder: SyncFolder? = nil) { (self.app, self.device, self.folder) = (app, device, folder) }
+    init(app: SyncAppInfo, device: String, folder: SyncFolder? = nil, service: ServiceAccount? = nil) {
+        (self.app, self.device, self.folder, self.service) = (app, device, folder, service)
+    }
 
     // MARK: Where the library is
 
-    /// `iCloud` or `the folder`, for the middle of a sentence.
-    var there: String { folder == nil ? "iCloud" : "the folder" }
-    /// `iCloud` or `The folder`, for the beginning of one.
-    var thereFirst: String { folder == nil ? "iCloud" : "The folder" }
-    /// `your iCloud` or `your folder`.
-    var yours: String { folder == nil ? "your iCloud" : "your folder" }
+    private var name: String { service?.kind.name ?? "iCloud" }
+
+    /// `iCloud`, `the folder` or `Google Drive`, for the middle of a sentence.
+    var there: String { folder == nil ? name : "the folder" }
+    /// The same, for the beginning of one.
+    var thereFirst: String { folder == nil ? name : "The folder" }
+    /// `your iCloud`, `your folder` or `your Google Drive`.
+    var yours: String { folder == nil ? "your \(name)" : "your folder" }
     /// The same, for the beginning of a sentence.
-    var yoursFirst: String { folder == nil ? "Your iCloud" : "Your folder" }
+    var yoursFirst: String { folder == nil ? "Your \(name)" : "Your folder" }
+    /// A symbol for it.
+    var placeSymbol: String { folder != nil ? "folder" : service != nil ? "externaldrive" : "icloud" }
+
+    /// The address of a Nextcloud server, from an account's name.
+    static func server(_ account: String) -> String { account.lastIndex(of: "@").map { String(account[account.index(after: $0)...]) } ?? "" }
 
     /// `iPhone`, `iPad` or `Mac`, for a device's kind.
     static func noun(_ kind: String) -> String {
@@ -55,8 +72,13 @@ public struct SyncText: Sendable {
         case ObjectStoreError.unavailable(CloudKitObjectStore.storageFull): "Your iCloud storage is full."
         case ObjectStoreError.unavailable(CloudKitObjectStore.signedOut): "Sign in to iCloud on this \(device) first."
         case ObjectStoreError.unavailable(SyncPlaceStore.folderGone): "\(app.name) can’t open its folder."
+        case ObjectStoreError.unavailable(ServiceObjectStore.storageFull): "\(yoursFirst) is full."
+        case ObjectStoreError.unavailable(ServiceObjectStore.signedOut): "Sign in to \(there) again."
+        case ObjectStoreError.unavailable(ServiceObjectStore.unreachable) where service?.kind == .nextcloud && !(service?.name.isEmpty ?? true): "\(Self.server(service?.name ?? "")) can’t be reached."
+        case let error as SignInError: text(for: error)
         case ObjectStoreError.unavailable(let reason): Self.sentence(reason)
         case is ObjectStoreError: "Another device changed something at the same moment. Try again."
+        case is CloudDataCleared where service != nil: "\(app.name)’s folder is gone from \(yours). Sync asks whether to go on."
         case is CloudDataCleared: "\(app.name)’s data was deleted from your iCloud. Sync asks whether to go on."
         case is CloudAccountChanged: "Another iCloud account is signed in. Sync asks whether to use it."
         case _ where isKeychainFailure(error): "The keys for your library can’t be read right now. Unlock this \(device) and try again."
@@ -70,6 +92,18 @@ public struct SyncText: Sendable {
         #else
         false
         #endif
+    }
+
+    private func text(for error: SignInError) -> String {
+        switch error {
+        case .refused(let kind): "\(app.name) can’t sync through \(kind.name) without your permission."
+        case .noFiles(let kind): "\(app.name) may not keep files in your \(kind.name). Sign in again, and allow that too."
+        case .failed(let kind): "Signing in to \(kind.name) didn’t work. Try again."
+        case .tooLate: "Nobody signed in in time. Try again."
+        case .noServer: "There’s no Nextcloud at this address, or it can’t be reached. Check the address."
+        case .badAddress: "That isn’t a server’s address. It looks like cloud.example.org, and needs https."
+        case .otherAccount(let expected, let got): "\(got.name) doesn’t have your library. Sign in as \(expected.name). To move to another account, turn off sync and set it up again."
+        }
     }
 
     private func text(for error: SyncError) -> String {

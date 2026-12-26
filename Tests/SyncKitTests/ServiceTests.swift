@@ -31,26 +31,10 @@ extension FakeService {
         }
     }
 
-    func services(_ folder: URL, _ secrets: any SecretStore, clock: @escaping @Sendable () -> Date = { Date() }) -> SyncServices {
-        var services = SyncServices(googleClientID: "123-abc.apps.googleusercontent.com", microsoftClientID: "id", microsoftRedirect: "msauth.org.example.app://auth", hasNextcloud: true,
-                                    folder: folder, secrets: secrets, deviceName: "Notes (Mac)", transport: self, clock: clock)
-        (services.interval, services.signInInterval) = (0, .milliseconds(10))
-        return services
-    }
-
     func store(_ folder: URL? = nil, _ secrets: MemorySecrets = MemorySecrets(), clock: @escaping @Sendable () -> Date = { Date() }) throws -> ServiceObjectStore {
         let credentials = credentials()
         try secrets.write("service", Wire.encode(credentials))
         return services(try folder ?? temporaryFolder(), secrets, clock: clock).store(credentials.kind, key: "service", account: credentials.accountID, folderName: "Notes Sync")
-    }
-
-    /// The person deletes the app's folder.
-    func removeFolder() {
-        switch self {
-        case let google as FakeGoogle: google.folders.forEach { google.trash($0.id) }
-        case let microsoft as FakeMicrosoft: microsoft.remove("Notes Sync")
-        default: (self as? FakeNextcloud)?.remove("Notes Sync")
-        }
     }
 }
 

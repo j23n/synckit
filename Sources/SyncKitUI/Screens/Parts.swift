@@ -339,6 +339,7 @@ extension View {
     func syncSheets(_ model: SyncModel, _ sheet: Binding<SyncSheet?>, closed: @escaping @MainActor (SyncSheet) -> Void = { _ in }) -> some View {
         self.sheet(item: sheet) { shown in
             SheetContent(model: model, sheet: shown) { finished in
+                model.cancelSignIn()
                 sheet.wrappedValue = nil
                 if finished { closed(shown) }
             }
@@ -382,6 +383,7 @@ private struct SheetContent: View {
             switch sheet {
             case .turnOn: NewCodeView(model: model, purpose: .turnOn, join: { sheet = .join }, close: close)
             case .turnOnElsewhere: TurnOnElsewhereView(model: model, useCloud: { sheet = .turnOn }, join: { sheet = .join }, close: close)
+            case .signIn: SignInAgainView(model: model, close: close)
             case .chooseFolder: ReplaceFolderView(model: model, close: close)
             case .turnOff: TurnOffView(model: model, close: close)
             case .join: JoinView(model: model, recover: { sheet = .recover }, close: close)
@@ -393,7 +395,7 @@ private struct SheetContent: View {
             case .device(let id): DeviceView(model: model, id: id, close: close)
             }
         }
-        // A folder that was only tried is let go of.
+        // A folder or an account that was only tried is let go of.
         .onDisappear { Task { await model.endTrial() } }
     }
 }

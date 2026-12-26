@@ -18,6 +18,11 @@ final class JoinFlow {
         case folder(PairingCode.Folder?)
         /// The folder that they picked has no library.
         case noLibrary(SyncFolder, PairingCode.Folder?)
+        /// The library is in an account, which the person has to sign in to here,
+        /// too. The scanned code says which one.
+        case signIn(ServiceKind, String?)
+        /// The account that they signed in to has no library.
+        case noLibraryIn(ServiceAccount, String?)
         /// What to do with what's here.
         case question(SyncJoinQuestion)
         /// Looking for the other device.
@@ -79,6 +84,7 @@ final class JoinFlow {
         case .here: await ask(service)
         case .unknown: step = .place
         case .folder: step = .folder(code.folder)
+        case .service(let kind): step = .signIn(kind, code.service?.account)
         case .elsewhere(let reason): error = reason
         }
         return true
@@ -91,28 +97,36 @@ final class JoinFlow {
 
     // MARK: Where the library is
 
-    private enum Place { case here, unknown, folder, elsewhere(String) }
+    private enum Place { case here, unknown, folder, service(ServiceKind), elsewhere(String) }
 
     /// Goes to iCloud if the library is there, and finds out whether the person
-    /// has to pick a folder.
+    /// has to pick a folder or sign in.
     private func place(of code: PairingCode, _ service: any SyncService) async -> Place {
         await model.refresh()
-        let status = model.status, isHere = status.folder != nil
+        let status = model.status, app = model.app.name
+        let there = code.folder != nil ? "a folder" : code.service?.kind.name ?? "iCloud"
+        let here = status.folder != nil ? "a folder" : status.service?.kind.name ?? "iCloud"
         guard status.mayUseFolder else {
-            return code.folder == nil ? .here : .elsewhere("That library syncs through a folder. This version of \(model.app.name) can’t do that.")
+            return code.folder == nil && code.service == nil ? .here : .elsewhere("That library syncs through \(there). This version of \(app) can’t do that.")
         }
-        let isThere = code.folder != nil
+        guard code.service.map({ status.services.contains($0.kind) }) ?? true else { return .elsewhere("That library syncs through \(there). This version of \(app) can’t do that.") }
+        let isSameAccount = code.service?.account == status.service?.name
         guard model.mayChangePlace else {
-            return !code.isScanned || isThere == isHere ? .here : .elsewhere("That library syncs through \(isThere ? "a folder" : "iCloud"), and this \(model.text.device) through \(isHere ? "a folder" : "iCloud"). Turn off sync here first, then join.")
+            if !code.isScanned || there == here && (code.service == nil || isSameAccount) { return .here }
+            return .elsewhere("That library syncs through \(there == here ? "another \(there) account" : there), and this \(model.text.device) through \(here). Turn off sync here first, then join.")
         }
-        guard code.isScanned else { return status.hasCloud ? .unknown : .folder }
-        guard isThere || status.hasCloud else { return .elsewhere("That library syncs through iCloud. This copy of \(model.app.name) can’t use it.") }
-        guard isThere else {
-            await model.tryCloud()
+        guard code.isScanned else { return status.hasCloud || !status.services.isEmpty ? .unknown : .folder }
+        if let there = code.service {
+            // Such as the one that this device turned sync off in.
+            if isSameAccount, status.service?.kind == there.kind, (try? await service.vaultExists()) == true { return .here }
+            return .service(there.kind)
+        }
+        if let there = code.folder {
+            guard status.folder != nil, there.name == status.folder?.picked, (try? await service.vaultExists()) == true else { return .folder }
             return .here
         }
-        // Such as one that this device turned sync off in.
-        guard isHere, code.folder.map({ $0.name == status.folder?.picked }) ?? true, (try? await service.vaultExists()) == true else { return .folder }
+        guard status.hasCloud else { return .elsewhere("That library syncs through iCloud. This copy of \(app) can’t use it.") }
+        await model.tryCloud()
         return .here
     }
 
@@ -123,24 +137,54 @@ final class JoinFlow {
     }
 
     func chooseFolder() { if step == .place { step = .folder(nil) } }
+    func choose(_ kind: ServiceKind) { if step == .place { step = .signIn(kind, nil) } }
+
+    /// Back to the list of places.
+    func choosePlace() { if case .signIn(_, nil) = step, !isWorking { step = .place } }
+
+    /// - Parameter server: the address that the person typed, for Nextcloud.
+    func signIn(server: String = "", on page: any SignInPage) async {
+        let kind: ServiceKind, expected: String?, hint: String?
+        switch step {
+        case .signIn(let chosen, let account): (kind, expected, hint) = (chosen, account, account)
+        case .noLibraryIn(let wrong, let account): (kind, expected, hint) = (wrong.kind, account, nil)
+        default: return
+        }
+        guard !isWorking else { return }
+        isWorking = true
+        do {
+            let account = try await model.tryService(kind, server: server, hint: hint, on: page)
+            isWorking = false
+            if let account { await look(or: .noLibraryIn(account, expected)) }
+        } catch {
+            isWorking = false
+            if !(error is CancellationError) { self.error = model.text.text(for: error) }
+        }
+    }
 
     func choose(_ folder: URL) async {
         guard !isWorking else { return }
         do {
             guard let folder = try await model.tryFolder(folder) else { return }
-            await look(in: folder)
+            await look(or: .noLibrary(folder, code?.folder))
         } catch { self.error = model.text.text(for: error) }
     }
 
     /// The library may only have been on its way.
-    func lookAgain() async { if case .noLibrary(let folder, _) = step { await look(in: folder) } }
+    func lookAgain() async {
+        switch step {
+        case .noLibrary, .noLibraryIn: await look(or: step)
+        default: break
+        }
+    }
 
-    private func look(in folder: SyncFolder) async {
+    /// Goes on if the place on trial has a library.
+    private func look(or missing: Step) async {
         guard let service = model.service, !isWorking else { return }
         isWorking = true
         defer { isWorking = false }
         do {
-            if try await service.vaultExists() { await ask(service) } else { step = .noLibrary(folder, code?.folder) }
+            if try await service.vaultExists() { await ask(service) } else { step = missing }
         } catch { self.error = model.text.text(for: error) }
     }
 
@@ -188,7 +232,7 @@ final class JoinFlow {
                     return false
                 case .joined: return true
                 }
-            } catch ObjectStoreError.unavailable(let reason) where ![CloudKitObjectStore.signedOut, CloudKitObjectStore.storageFull, SyncPlaceStore.folderGone].contains(reason) {
+            } catch ObjectStoreError.unavailable(let reason) where ![CloudKitObjectStore.signedOut, CloudKitObjectStore.storageFull, SyncPlaceStore.folderGone, ServiceObjectStore.signedOut, ServiceObjectStore.storageFull].contains(reason) {
                 // Offline for a moment.
             } catch {
                 guard !Task.isCancelled else { return false }
@@ -232,6 +276,9 @@ final class JoinFlow {
 
     /// How the person finds the folder again on the new device.
     static func folder(_ folder: SyncFolder?) -> PairingCode.Folder? { folder.map { .init(name: $0.picked, place: $0.place ?? "") } }
+
+    /// How the person signs in to the same account on the new device.
+    static func service(_ account: ServiceAccount?) -> PairingCode.Service? { account.map { .init(kind: $0.kind, account: $0.name) } }
 
     func cancel() async {
         guard step != .joined else { return }
@@ -279,7 +326,7 @@ final class AddDeviceFlow {
     func begin() async {
         guard let service = model.service else { return }
         await withdraw()
-        let new = PairingCode(app: await service.appID, folder: JoinFlow.folder(model.status.folder)), now = model.clock()
+        let new = PairingCode(app: await service.appID, folder: JoinFlow.folder(model.status.folder), service: JoinFlow.service(model.status.service)), now = model.clock()
         (code, request, offeredAt, step) = (new, nil, now, .code(new))
         task = Task { [weak self] in await self?.wait(service, for: new, now) }
     }

@@ -25,7 +25,7 @@ struct FolderTests {
         guard case .check(let checked) = flow.step else { throw Unexpected() }
         #expect(checked.name == "Notes Sync")
         flow.useFolder()
-        let code = NewCodeFlow(mac.model, .turnOn, usesFolder: true)
+        let code = NewCodeFlow(mac.model, .turnOn, usesOther: true)
         code.isSaved = true
         await code.use()
         #expect(code.isDone && code.error == nil)
@@ -110,7 +110,7 @@ struct FolderTests {
         let mac = try place.device("Mac", mayUseFolder: true), steps = FolderFlow(mac.model)
         await mac.model.start()
         await steps.choose(try folder("Music"))
-        let flow = NewCodeFlow(mac.model, .turnOn, usesFolder: true)
+        let flow = NewCodeFlow(mac.model, .turnOn, usesOther: true)
         flow.isSaved = true
         let work = Task { await flow.use() }
         try await until { flow.isWorking || flow.isDone }
@@ -140,7 +140,7 @@ struct FolderTests {
         let mac = try place.device("Mac", mayUseFolder: true)
         try await mac.service.add("From Mac")
         _ = try await mac.model.tryFolder(music)
-        let on = NewCodeFlow(mac.model, .turnOn, usesFolder: true, code: code)
+        let on = NewCodeFlow(mac.model, .turnOn, usesOther: true, code: code)
         on.isSaved = true
         await on.use()
 
@@ -185,7 +185,7 @@ struct FolderTests {
         await FolderFlow(mac.model).choose(try folder("Music"))
         // It has a store now, and still no iCloud.
         #expect(mac.model.status.hasStore && !mac.model.status.hasCloud)
-        let on = NewCodeFlow(mac.model, .turnOn, usesFolder: true)
+        let on = NewCodeFlow(mac.model, .turnOn, usesOther: true)
         on.isSaved = true
         await on.use()
         #expect(on.isDone && mac.model.isOn)

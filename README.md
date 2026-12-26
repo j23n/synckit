@@ -79,6 +79,27 @@ try await engine.uploadBlobs()
 
 **A folder that the person picks.** `SyncPlaceStore(cloud:folderName:reach:defaults:)` is a store that is in iCloud until the person picks a folder, such as one in iCloud Drive. The app's objects get a folder of their own in it, called `folderName`. With `PickedFolderReach()` it keeps a bookmark, finds a folder that was moved, and reads and writes with file coordination. A folder that it can't open throws `ObjectStoreError.unavailable(SyncPlaceStore.folderGone)`, and so does one whose own folder is missing, because it would look like a store that lost everything. A place changes only while the device is in no vault. A new one is on trial until `keep()`. Whether a folder's files say when they're up is in `SyncFolder.tellsUploads`: in one that can't tell, every file stays on the device. `settle()` says what hasn't gone up from the folder, and drops the folder's copies of files that have, because the engine has its own. Nothing tells an app that something in a folder has changed, so it looks every minute while it's in front.
 
+**Google Drive, OneDrive and Nextcloud.** With `services:`, a `SyncPlaceStore` can also be in an account that the person signs in to. SyncKit talks to the three services itself, so an app needs no SDK. `SyncServices` says which ones the app offers:
+
+```swift
+let services = SyncServices(
+    googleClientID: "123-abc.apps.googleusercontent.com",
+    microsoftClientID: "00000000-…", microsoftRedirect: "msauth.com.example.music://auth",
+    folder: applicationSupport.appending(path: "Service"),   // the list of files, encrypted
+    secrets: secrets, deviceName: "LocalMusic (Ada's Mac)")
+let places = SyncPlaceStore(cloud: cloud, folderName: "LocalMusic Sync", reach: PickedFolderReach(), services: services, defaults: .standard)
+```
+
+A service without a client ID isn't offered. The IDs aren't secret and can be in git. Nextcloud needs none, and `hasNextcloud: false` leaves it out. The sign-in is kept in the `SecretStore`, and is gone once the place is another one. An account that ends the access throws `ObjectStoreError.unavailable(ServiceObjectStore.signedOut)`, and one without room `ServiceObjectStore.storageFull`. If the app's folder is gone, every sync throws `CloudDataCleared`, as CloudKit does. No service tells an app that something changed, so it looks every minute while it's in front.
+
+- **Google.** Make a project per app in the Google Cloud console and turn on the Google Drive API. Fill in the consent screen with the app's website and privacy policy, and add the scope `drive.file`, which needs no security review. Add an OAuth client of the type iOS with the app's bundle ID. The Mac app uses the same one. Then publish the app: while it's in testing, only listed people can sign in, and each sign-in ends after 7 days.
+- **Microsoft.** Register an application in Microsoft Entra, for personal accounts and those of any organization. Add the platform for mobile and desktop applications with the redirect `msauth.<bundle ID>://auth`, and add the delegated permission `Files.ReadWrite.AppFolder`.
+- **Nextcloud.** Nothing to register. The person types their server's address, which needs HTTPS. The app gets a password of its own that opens all of their files, and deletes it on the server when sync moves elsewhere.
+
+An app that offers a service names it in its privacy policy. On a Mac, a sandboxed app needs the entitlement for outgoing connections.
+
+The store and the sign-in for Nextcloud were tried with a server of version 35, up to its page to sign in. Google Drive and OneDrive have only been tried with services made up for the tests.
+
 A picked folder hasn't been tried on a device yet: neither iCloud Drive's answers about uploads there, nor whether it can be read in the background.
 
 ## What an app shows
@@ -119,9 +140,10 @@ SyncKit decides what it can. The rest is in each `SyncReport` and in the errors 
 | `SyncError.notReady` | Syncs, then tries again. If it stays, says that this device is still reading what the others have. |
 | `SyncError.inUse` | Says that the library is open elsewhere on this device, such as in a second copy of the app. |
 | `KeychainSecretStore.Failure` | Tries again later: the Keychain may be locked. Never deletes the folder for it. |
-| `CloudDataCleared` | Asks whether to go on with sync, then calls `startAgain()`. |
+| `CloudDataCleared` | Asks whether to go on with sync, then calls `startAgain()` of the store that threw it: `CloudKitObjectStore`, or `SyncPlaceStore` for a storage service. |
 | `CloudAccountChanged` | Asks whether the library should move to the account that is signed in, then calls `startAgain()`. |
-| `ObjectStoreError.unavailable` | Says that the other devices can't be reached. Tries again by itself. With `CloudKitObjectStore.storageFull` or `.signedOut` as the reason, only the person can end it: asks them to. With `SyncPlaceStore.folderGone` too: asks them to pick the folder again (`replaceFolder(with:if:)`), or to turn sync off. |
+| `ObjectStoreError.unavailable` | Says that the other devices can't be reached. Tries again by itself. With `CloudKitObjectStore.storageFull` or `.signedOut` as the reason, only the person can end it: asks them to. With `SyncPlaceStore.folderGone` too: asks them to pick the folder again (`replaceFolder(with:if:)`), or to turn sync off. With `ServiceObjectStore.signedOut`: asks them to sign in to the account again (`replaceService(with:if:)`), or to turn sync off. With `ServiceObjectStore.storageFull`: asks them to make room there. With `ServiceObjectStore.unreachable` for a day, from a Nextcloud server: asks whether it has another address. |
+| `SignInError` | Says why the sign-in didn't work, where the person signs in. |
 
 An app that syncs through a folder also shows what `SyncPlaceStore.settle()` returns, and says when it hasn't become less for 2 days.
 
@@ -161,7 +183,7 @@ await model.syncWithFiles()   // when a push arrives in the background, before t
 
 `badge` counts what needs the person, for a dot on the way to `SyncView`. `headline` is that page's first line, such as “Up to date”, “126 files left to upload” or why the last sync didn't work, and `transfers` has the numbers, for a sidebar. `.syncTurnOnSheet(_:isPresented:)` opens the steps that turn on sync from a button of the app's own. The accent color is the app's `tint`. White text on a light one reads poorly, so the environment's `syncTextOnTint` gives the prominent buttons another color.
 
-**The rules.** The app holds the library, and never asks where to keep it. Sync is off until the person turns it on, and goes through iCloud unless they choose a folder. Importing copies files in, as often as the person wants, and has nothing to do with sync.
+**The rules.** The app holds the library, and never asks where to keep it. Sync is off until the person turns it on, and goes through iCloud unless they choose another place. Importing copies files in, as often as the person wants, and has nothing to do with sync.
 
 **What an app adds.** `appCards` are its own cards at the top, each with up to two buttons. `SyncView` takes two groups of sections: `questions` above the devices, counted in `appQuestions`, and `options` below them, which `showsOptionsWhenOff` keeps on the page while sync is off. `ownStorage()` says what the app keeps outside SyncKit's folder ("Storage"). `libraryPlace` says where the library is when it isn't only on this device, such as in iCloud Drive. `SyncAppInfo.takesEditsEarly` is for an app that keeps edits until a joined library has arrived. The environment's `syncCardColor` gives the cards another color than the system's, for a page that has its own. On a Mac, `SyncView` keeps the system's cards, which let the page's color through. `syncPageColor` is the color behind the steps in the sheets, and gives the cards there `syncCardColor` too. `transfers()` says how many files are on their way, in the app's own unit. `failed(_:_:)` tells about each sync or transfer that didn't work, for the app's log. Every method of `SyncService` can be replaced, such as `start(savedCode:besidesOthers:)` in an app that first moves an older library.
 
@@ -169,18 +191,18 @@ await model.syncWithFiles()   // when a push arrives in the background, before t
 
 **Joining.** `joinQuestion()` is asked each time. By default, a device that isn't in a library asks whether to add what it has or to remove it. One that was in it before keeps what it hasn't sent. An app whose library takes the place of what's there answers `.replace` and says what becomes of the old one.
 
-**Turning sync off.** The button is at the bottom of `SyncView`. The steps fetch the files that are only in iCloud first (`fetchEverything()`), then call `SyncService.turnOff()`. An app replaces that one only if it keeps something of its own about sync. The library stays, and there is nothing to read again.
+**Turning sync off.** The button is at the bottom of `SyncView`. The steps fetch the files that are only in the store first (`fetchEverything()`), then call `SyncService.turnOff()`. An app replaces that one only if it keeps something of its own about sync. The library stays, and there is nothing to read again.
 
-**Another place than iCloud.** An app that lets the person sync through a folder gives the engine a `SyncPlaceStore` and returns it from `SyncService.places`:
+**Another place than iCloud.** An app that lets the person sync through a folder or a storage service gives the engine a `SyncPlaceStore` and returns it from `SyncService.places`:
 
 ```swift
 let places = SyncPlaceStore(cloud: cloud, folderName: "LocalMusic Sync", reach: PickedFolderReach(), defaults: .standard)
 let engine = try SyncEngine(app: app, folder: folder, store: places, …)
 ```
 
-`SyncView` then offers another place below Turn On Sync, and the steps let the person pick the folder. Joining does too: a scanned code says which folder it is, and for a typed one the person says where the library is. The cards and texts speak of the folder instead of iCloud. `SyncModel.text` has the right words for the app's own messages. Without `places`, the screens never mention a folder. On a Mac, a sandboxed app needs the entitlements for files that the person selects and for app-scoped bookmarks.
+`SyncView` then offers another place below Turn On Sync, and the steps let the person pick the folder. Joining does too: a scanned code says which folder it is, and for a typed one the person says where the library is. The services of the `SyncPlaceStore` are in the same list, and the person signs in to them on their own pages, in the system's sheet (`ASWebAuthenticationSession`). The cards and texts speak of the place in use instead of iCloud. `SyncModel.text` has the right words for the app's own messages. Without `places`, the screens never mention another place. On a Mac, a sandboxed app needs the entitlements for files that the person selects and for app-scoped bookmarks.
 
-**Without iCloud.** A build that isn't signed for iCloud must not make a `CloudKitObjectStore`. It gives the engine a store that always throws `ObjectStoreError.unavailable`, and answers `false` for `hasStore`. A test build can use a `FolderObjectStore` instead. Then `cloud` is `nil` and `hasStore` stays `true`. With a `SyncPlaceStore`, pass `cloud: nil`: `hasStore` is `false` until the person picks a folder. The screens then offer sync through a folder alone, and never iCloud.
+**Without iCloud.** A build that isn't signed for iCloud must not make a `CloudKitObjectStore`. It gives the engine a store that always throws `ObjectStoreError.unavailable`, and answers `false` for `hasStore`. A test build can use a `FolderObjectStore` instead. Then `cloud` is `nil` and `hasStore` stays `true`. With a `SyncPlaceStore`, pass `cloud: nil`: `hasStore` is `false` until the person picks a folder. The screens then offer the other places alone, and never iCloud.
 
 **Info.plist.** `NSCameraUsageDescription`, to scan a code on an iPhone or iPad: without it, the person types the code. `NSFaceIDUsageDescription`: changes to the devices and to the recovery code ask for Face ID, Touch ID or the passcode.
 
@@ -203,5 +225,7 @@ All entities are on every device, so a library's metadata has to fit. Only one e
 ## Build and test
 
 On a Mac, run `swift test`. On Linux, install `zlib1g-dev`, `libsqlcipher-dev` and Rust, run `tools/automerge-linux/setup.sh` once, then `swift test`.
+
+`SYNCKIT_NEXTCLOUD=http://<user>:<password>@<host> swift test --filter RealService` syncs two devices through a real Nextcloud server. It adds and deletes folders in that account, so use one that's only for tests.
 
 `SYNCKIT_CHAOS=100 swift test --filter Chaos` runs 100 random histories, with devices that go offline, go back to a backup and stop at any moment, over a store that shows things late. `--filter KeyringChaos` changes only who is in the vault, once with a stolen device that writes any version it can. `--filter Disagreement` has devices that all remove each other, and `--filter Stress` calls everything at once.

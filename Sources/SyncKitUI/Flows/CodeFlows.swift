@@ -14,8 +14,9 @@ final class NewCodeFlow {
     }
 
     let purpose: Purpose
-    /// Whether sync is turned on in the folder on trial, and not in iCloud.
-    let usesFolder: Bool
+    /// Whether sync is turned on in the place on trial, which is a folder or an
+    /// account, and not in iCloud.
+    let usesOther: Bool
     let code: RecoveryCode
     var isSaved = false
     var error: String?
@@ -29,8 +30,8 @@ final class NewCodeFlow {
 
     @ObservationIgnored private let model: SyncModel
 
-    init(_ model: SyncModel, _ purpose: Purpose, usesFolder: Bool = false, code: RecoveryCode = RecoveryCode()) {
-        (self.model, self.purpose, self.usesFolder, self.code) = (model, purpose, usesFolder, code)
+    init(_ model: SyncModel, _ purpose: Purpose, usesOther: Bool = false, code: RecoveryCode = RecoveryCode()) {
+        (self.model, self.purpose, self.usesOther, self.code) = (model, purpose, usesOther, code)
     }
 
     var canUse: Bool { isSaved && !isWorking && !isDone }
@@ -39,7 +40,7 @@ final class NewCodeFlow {
         guard canUse, let service = model.service else { return }
         isWorking = true
         defer { isWorking = false }
-        if purpose == .turnOn, !usesFolder { await model.tryCloud() }
+        if purpose == .turnOn, !usesOther { await model.tryCloud() }
         await model.holdingPlace { await use(service, besidesOthers) }
     }
 
@@ -73,7 +74,7 @@ final class NewCodeFlow {
     }
 
     private func turnOn(_ service: any SyncService, _ besidesOthers: Bool) async throws {
-        if usesFolder, let places = await service.places {
+        if usesOther, let places = await service.places {
             // Another device may have begun there meanwhile.
             if !besidesOthers, try await service.vaultExists() { throw SyncError.alreadySetUp }
             try places.makeFolder()
@@ -100,10 +101,14 @@ final class NewCodeFlow {
 @MainActor
 final class RecoverFlow {
     enum Step: Equatable {
-        /// Whether the library is in iCloud or in a folder.
+        /// Where the library is.
         case place
         /// The folder that the person picked has no library.
         case noLibrary(SyncFolder)
+        /// The person has to sign in to the service that has it.
+        case signIn(ServiceKind)
+        /// The account that they signed in to has no library.
+        case noLibraryIn(ServiceAccount)
         case code
         /// Devices removed each other. The person picks the list that has
         /// their devices.
@@ -139,8 +144,9 @@ final class RecoverFlow {
     init(_ model: SyncModel) {
         self.model = model
         let status = model.status
-        // A device that turned sync off in a folder is already there.
-        step = status.mayUseFolder && status.phase == .off && !(status.folder != nil && status.vaultExists == true) ? .place : .code
+        // A device that turned sync off in another place is already there.
+        let isThere = (status.folder != nil || status.service != nil) && status.vaultExists == true
+        step = status.mayUseFolder && status.phase == .off && !isThere ? .place : .code
     }
 
     /// For previews and pictures.
@@ -160,18 +166,49 @@ final class RecoverFlow {
         guard !isLooking else { return }
         do {
             guard let folder = try await model.tryFolder(folder) else { return }
-            await look(in: folder)
+            await look(or: .noLibrary(folder))
         } catch { self.error = model.text.text(for: error) }
     }
 
-    /// The library may only have been on its way.
-    func lookAgain() async { if case .noLibrary(let folder) = step { await look(in: folder) } }
+    func choose(_ kind: ServiceKind) { if step == .place { step = .signIn(kind) } }
 
-    private func look(in folder: SyncFolder) async {
+    /// Back to the list of places.
+    func choosePlace() { if case .signIn = step, !isLooking { step = .place } }
+
+    /// - Parameter server: the address that the person typed, for Nextcloud.
+    func signIn(server: String = "", on page: any SignInPage) async {
+        let kind: ServiceKind
+        switch step {
+        case .signIn(let chosen): kind = chosen
+        case .noLibraryIn(let account): kind = account.kind
+        default: return
+        }
+        guard !isLooking else { return }
+        isLooking = true
+        do {
+            let account = try await model.tryService(kind, server: server, hint: nil, on: page)
+            isLooking = false
+            if let account { await look(or: .noLibraryIn(account)) }
+        } catch {
+            isLooking = false
+            if !(error is CancellationError) { self.error = model.text.text(for: error) }
+        }
+    }
+
+    /// The library may only have been on its way.
+    func lookAgain() async {
+        switch step {
+        case .noLibrary, .noLibraryIn: await look(or: step)
+        default: break
+        }
+    }
+
+    /// Goes on to the code if the place on trial has a library.
+    private func look(or missing: Step) async {
         guard let service = model.service else { return }
         isLooking = true
         defer { isLooking = false }
-        do { step = try await service.vaultExists() ? .code : .noLibrary(folder) } catch { self.error = model.text.text(for: error) }
+        do { step = try await service.vaultExists() ? .code : missing } catch { self.error = model.text.text(for: error) }
     }
 
     // MARK: The code

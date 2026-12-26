@@ -1,5 +1,5 @@
 import Foundation
-import SyncKit
+@testable import SyncKit
 import Testing
 @testable import SyncKitUI
 
@@ -19,6 +19,27 @@ struct ModelTests {
         await mac.model.perform(.syncNow)
         try await until { mac.model.status.transfers.uploadsLeft == 0 }
         #expect(mac.cards.isEmpty)
+    }
+
+    @Test(arguments: ["Offline", CloudKitObjectStore.storageFull])
+    func aTroubleEndsWhileFilesStillGoUp(_ reason: String) async throws {
+        let mac = try await place.first()
+        try await mac.service.engine.attach(Data(repeating: 7, count: 400), to: try await mac.service.add("Photo"), as: "file")
+        let video = try await mac.service.engine.attach(Data(repeating: 8, count: 4000), to: try await mac.service.add("Video"), as: "file")
+        mac.store.held = "blob/"
+        await mac.model.sync()
+        mac.store.fail(ObjectStoreError.unavailable(reason))
+        mac.store.held = nil
+        try await until { mac.model.status.transferTrouble != nil }
+        // Then the photo goes up, and the video takes long.
+        mac.store.held = video.id
+        mac.store.fail(nil)
+        await mac.model.sync()
+        try await until { mac.model.status.transferTrouble == nil && mac.model.transfers.uploadsLeft == 1 }
+        #expect(mac.cards.isEmpty)
+        #expect(mac.model.headline?.kind == .busy && mac.model.headline?.title == "1 file left to upload")
+        mac.store.held = nil
+        try await until { mac.model.headline?.title == "Up to date" }
     }
 
     @Test func offlineIsNoCard() async throws {

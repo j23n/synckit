@@ -205,6 +205,9 @@ public final class SyncModel {
             do {
                 note(try await service.sync())
                 status.trouble = nil
+                // The files reach the store again, too. They may take hours, and
+                // only what they run into next is news.
+                if status.transferTrouble?.endsWithSync == true { status.transferTrouble = nil }
             } catch SyncError.removed { status.trouble = nil } catch {
                 // Not when sync was turned off meanwhile.
                 if !(error is CancellationError), await service.phase != .off {
@@ -283,7 +286,8 @@ public final class SyncModel {
         let named = new.report.heldFor.union(new.report.waitingFor).union(new.report.behind).union(new.returned.values.flatMap { [$0.deletedOn, $0.editedOn] })
         for id in named { new.deviceNames[id] = await service.deviceName(id) }
 
-        (new.uploads, new.uploadsSince) = (status.uploads, status.uploadsSince)
+        // The files go on beside this.
+        (new.uploads, new.uploadsSince, new.transferTrouble) = (status.uploads, status.uploadsSince, status.transferTrouble)
         // What the person did meanwhile counts.
         (new.staysApart, new.apartFrom, new.quietKept, new.turnedOff) = (status.staysApart, status.apartFrom, status.quietKept, status.turnedOff)
         if phaseHolds > 0 { new.phase = status.phase }
@@ -411,10 +415,17 @@ public final class SyncModel {
     }
 
     private func transfer(with service: any SyncService) async {
+        let before = status.transfers
         let counting = Task { [weak self] in
+            var last = before
             while !Task.isCancelled {
                 let transfers = await service.transfers()
-                if !Task.isCancelled { self?.status.transfers = transfers }
+                if !Task.isCancelled {
+                    self?.status.transfers = transfers
+                    // Some went up, so what stopped them last time is over.
+                    if transfers.uploadsLeft < last.uploadsLeft { self?.status.transferTrouble = nil }
+                }
+                last = transfers
                 try? await Task.sleep(for: .seconds(2))
             }
         }

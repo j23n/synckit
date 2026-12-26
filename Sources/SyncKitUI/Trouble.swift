@@ -38,6 +38,15 @@ enum SyncTrouble: Sendable, Equatable {
         case .storageFull, .folderGone, .dataCleared, .accountChanged, .stalemate, .needsNewerApp: true
         }
     }
+
+    /// Whether files that ran into it go on once a sync works. A sync says
+    /// nothing about the room for files, or about what is wrong with one.
+    var endsWithSync: Bool {
+        switch self {
+        case .storageFull, .other: false
+        case .waits, .signedOut, .folderGone, .dataCleared, .accountChanged, .stalemate, .needsNewerApp: true
+        }
+    }
 }
 
 /// Which library this device left when the person turned sync off.

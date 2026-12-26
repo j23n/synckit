@@ -48,6 +48,11 @@ public struct CoordinatedFolderAccess: FolderAccess {
                 }
                 return []
             }
+            let files = try Self.files(in: folder, path: "")
+            guard files.isEmpty else { return files }
+            // The first look into a folder from a bookmark may show nothing,
+            // although there are files.
+            Thread.sleep(forTimeInterval: 0.2)
             return try Self.files(in: folder, path: "")
         }
     }
@@ -183,14 +188,40 @@ public struct CoordinatedFolderAccess: FolderAccess {
         }
     }
 
-    /// Outside iCloud Drive, a file counts as safe once it's written: there's
-    /// no way to ask.
-    public func isUploaded(at url: URL) async throws -> Bool {
+    /// What the system says about whether a file is up. `nil` when it can't
+    /// tell, such as in a folder of an app that doesn't say.
+    private func uploadStatus(of url: URL) throws -> Bool? {
         var url = url
         url.removeAllCachedResourceValues()
+        // One that isn't here came from there.
         guard FileManager.default.fileExists(atPath: url.path) else { return Self.exists(url) }
         let values = try url.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemIsUploadedKey])
-        return values.isUbiquitousItem != true || values.ubiquitousItemIsUploaded == true
+        if values.isUbiquitousItem == true { return values.ubiquitousItemIsUploaded }
+        // Just moved into a cloud folder, which hasn't noticed it yet.
+        return try Self.tellsUploads(anchor) ? false : nil
+    }
+
+    /// Whether the folder is one whose files say when they are up: in iCloud
+    /// Drive, or of another app that says so.
+    static func tellsUploads(_ folder: URL) throws -> Bool {
+        var folder = folder
+        folder.removeAllCachedResourceValues()
+        return try folder.resourceValues(forKeys: [.isUbiquitousItemKey]).isUbiquitousItem == true
+    }
+
+    /// Where the system can't tell, a file counts as safe once it's written.
+    /// Otherwise older logs would stay forever, and a recovery wouldn't end.
+    public func isUploaded(at url: URL) async throws -> Bool { try uploadStatus(of: url) ?? true }
+
+    public func isConfirmed(at url: URL) async throws -> Bool { try uploadStatus(of: url) ?? false }
+
+    /// Fails for a file that is in use, or that the person keeps downloaded.
+    public func dropCopy(of url: URL) async throws {
+        try await run {
+            guard FileManager.default.fileExists(atPath: url.path), Self.isHere(url),
+                  try url.resourceValues(forKeys: [.isUbiquitousItemKey]).isUbiquitousItem == true else { return }
+            try FileManager.default.evictUbiquitousItem(at: url)
+        }
     }
 
     /// `NSFileCoordinator.cancel()` may be called from any thread.

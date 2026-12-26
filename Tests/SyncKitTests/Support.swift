@@ -192,9 +192,12 @@ final class TestDevice: @unchecked Sendable {
 
     /// A copy of everything in the device's folder, as a backup has it.
     func backup() async throws -> URL {
-        try await restart()
+        // Closed first: an engine that just opened may be removing leftover
+        // files, and a copy fails when one goes while it's made.
+        await engine.close()
         let copy = try temporaryFolder().appendingPathComponent("backup")
         try FileManager.default.copyItem(at: folder, to: copy)
+        engine = try Self.make(name, folder, store, secrets, clock)
         return copy
     }
 

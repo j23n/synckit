@@ -209,6 +209,8 @@ import Testing
                 let new = try vault.device("New\(devices.count)")
                 try await devices[0].sync()
                 await limit()
+                // Before it reads anything, as every device has the same limit.
+                await new.engine.limitHistories(edited: 300)
                 try await vault.pair(new, via: devices[0])
                 devices.append(new)
             }

@@ -9,6 +9,8 @@ actor FarStore: ObjectStore {
     private var now = 0, taken = 0
     private(set) var most = 0
     private(set) var blobs: [String] = []
+    /// The same in the order in which they set out.
+    private(set) var begun: [String] = []
     var failsAt: Int?
     /// Holds the first objects until this many are on their way at once. A busy
     /// computer may not start the second before the first has gone through.
@@ -21,6 +23,7 @@ actor FarStore: ObjectStore {
 
     func create(_ name: String, _ data: Data) async throws {
         guard name.hasPrefix("blob/") else { return try await base.create(name, data) }
+        begun.append(name)
         now += 1
         most = max(most, now)
         defer { now -= 1 }
@@ -56,7 +59,10 @@ actor FarStore: ObjectStore {
         #expect(await store.most == 3)
         // The vault's ID comes after `blob/` in the store.
         func isSmall(_ name: String) -> Bool { [1, 3, 4, 5].contains { name.hasSuffix(references[$0].objectName(1).dropFirst("blob".count)) } }
-        #expect(await store.blobs.map(isSmall) == [true, true, true, true, false, false])
+        // Nothing goes on before three are on their way, so those are the first
+        // three. The order of the rest depends on which of them is through first.
+        #expect(await store.begun.prefix(3).allSatisfy(isSmall))
+        #expect(await store.blobs.count == 6)
         #expect(try await mac.engine.blobsToUpload().isEmpty)
     }
 

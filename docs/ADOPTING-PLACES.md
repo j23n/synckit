@@ -1,0 +1,49 @@
+# Letting people choose where an app syncs
+
+What an app on SyncKit changes so that its library can sync through iCloud or through a folder that the person picks. The app needs [the shared screens](../README.md#the-screens) for it.
+
+## In every app
+
+1. **Move the pin** to the commit that has `SyncPlaceStore`, the same one in every app. Places change nothing in what goes into the store, and a library that syncs through iCloud stays there. An app that comes from an older commit checks what else changed since.
+2. **Give the engine a `SyncPlaceStore`** in place of the `CloudKitObjectStore`:
+
+   ```swift
+   let cloud = isSignedForCloud ? CloudKitObjectStore(container: container, folder: folder, secrets: secrets) : nil
+   let places = SyncPlaceStore(cloud: cloud, folderName: "LocalMusic Sync", reach: PickedFolderReach(), defaults: .standard)
+   let engine = try SyncEngine(app: app, folder: folder, store: places, secrets: secrets, …)
+   ```
+
+   `folderName` is the app's name with "Sync" after it. Never change it: every device looks for that name.
+3. **Return it from the app's `SyncService`,** as `places`. Return the same `cloud` as `cloud`, which is `nil` without iCloud. Remove an own `hasStore`: the default asks `places`.
+4. **Subscribe and register for pushes only when `cloud` isn't `nil`.** No push arrives for a folder. While the app is in front, call `SyncModel.setActive(true)`, and it looks for changes by itself.
+5. **On a Mac, add two entitlements** to a sandboxed app: `com.apple.security.files.user-selected.read-write` and `com.apple.security.files.bookmarks.app-scope`. An iPhone or iPad needs none.
+6. **Check the app's own texts.** A sentence that says iCloud uses `SyncModel.text`, or says "sync". The privacy page and the README say that a library can go through a folder, too.
+7. **Remove a folder choice of the app's own,** with its screens. If people may already sync through it, take their folder over once, before `SyncModel.start()`: call `tryFolder(_:)` with the folder from the old bookmark, then `keep()`. The `folderName` must be the one that the app used.
+
+## A build without iCloud and pushes
+
+A free Apple ID can't sign an app for iCloud or for pushes. Such a build leaves them out, and its library syncs through a folder.
+
+- **Two files of entitlements,** one with iCloud and pushes and one without, and a build setting that picks one:
+
+  ```
+  // Tracked. The real app has iCloud.
+  APP_CLOUD = YES
+  CODE_SIGN_ENTITLEMENTS = App/Config/App-cloud-$(APP_CLOUD).entitlements
+  #include? "Local.xcconfig"
+  ```
+
+  `APP_CLOUD = NO` goes into the file that git ignores. The defaults in git stay the real app's.
+- **What the file without iCloud leaves out:** `com.apple.developer.icloud-services`, `com.apple.developer.icloud-container-identifiers`, `aps-environment` and, on a Mac, `com.apple.developer.aps-environment`. The sandbox, the two entitlements for folders, App Groups and Keychain groups stay.
+- **The app asks how it was signed** before it makes a `CloudKitObjectStore`. CloudKit stops an app that isn't signed for it. An app can put the setting into its Info.plist (`<string>$(APP_CLOUD)</string>`) and read it at the start. A build that isn't signed at all counts as `NO`, too.
+- **The bundle ID may have to differ.** An ID that belongs to one team can't be registered by another. Let the ignored file override it, and the App Group with it. Such a build is another app to the system, with a library of its own, and joins a library as a new device.
+- **The Keychain on a Mac** needs a provisioning profile, which a build signed by a team has when it uses a Keychain group. For a build without one, pass `fallsBackToLoginKeychain: true` to `KeychainSecretStore`, in every build of the app.
+
+## Checking it
+
+- With `APP_CLOUD = NO`, the Sync page says that sync goes through a folder, and never offers iCloud.
+- With iCloud, Turn On Sync goes to iCloud, and Use Another Place is below it.
+- Turn on sync in a folder on one device, and join from another with a scanned code. The second one asks for the same folder.
+- Move the folder. The app finds it, or asks for it with a card.
+
+A picked folder in iCloud Drive hasn't been tried on an iPhone or iPad yet.

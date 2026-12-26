@@ -82,16 +82,18 @@ public struct SyncStatusRow: View {
 
     public var body: some View {
         let summary = model.summary
-        HStack(spacing: 10) {
-            Image(systemName: summary.symbol).font(.title3).frame(width: 24)
-                .foregroundStyle(summary.kind == .needsPerson ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary)).accessibilityHidden(true)
+        // A label lines up with the rows around it, in a sidebar too.
+        Label {
             VStack(alignment: .leading, spacing: 1) {
-                Text(summary.title).fontWeight(.medium)
+                Text(summary.title)
                 if let detail = summary.detail { Text(detail).font(.caption).foregroundStyle(.secondary).monospacedDigit() }
             }
             .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
+        } icon: {
+            Image(systemName: summary.symbol)
+                .foregroundStyle(summary.kind == .needsPerson ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary)).accessibilityHidden(true)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(.rect)
         .accessibilityElement(children: .combine)
     }

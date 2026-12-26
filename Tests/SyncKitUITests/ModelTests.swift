@@ -345,4 +345,13 @@ struct CardTests {
         for error in errors { #expect(text.text(for: error).hasSuffix(".")) }
         #expect(SyncText.sentence("") == "Something went wrong. Try again.")
     }
+
+    @Test func anAppWithItsOwnLibrarySaysItsSafe() {
+        func said(_ content: String, isPlural: Bool) -> String {
+            SyncText(app: SyncAppInfo(name: "People", tagline: "", content: content, isPlural: isPlural, keepsOwnLibrary: true), device: "Mac").openingFailure(SyncError.unreadableCopy)
+        }
+        let end = "can’t be opened, because its key is missing. That happens when it was moved from another device."
+        #expect(said("people and notes", isPlural: true) == "Your people and notes are safe on this Mac, but don’t sync. Sync’s copy of them \(end)")
+        #expect(said("library", isPlural: false) == "Your library is safe on this Mac, but doesn’t sync. Sync’s copy of it \(end)")
+    }
 }

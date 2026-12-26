@@ -193,40 +193,33 @@ extension SyncEngine {
 
     /// Puts what hasn't gone out in this device's next logs, in parts of
     /// about 1 MB that others take (``LogBody/check(within:)``).
+    /// Edits go on meanwhile. What they change goes into a log of the next sync.
     func writeLogs() async throws {
         var remaining = try main.unsentIDs()[...]
+        guard !remaining.isEmpty else { return }
+        let packer = try Packer(main, limit: main.merged)
+        defer {
+            packer.close()
+            main.savedMeanwhile = nil
+        }
         while !remaining.isEmpty {
+            main.savedMeanwhile = []
+            let packed = try await packer.log(of: remaining)
+            remaining = packed.rest
+            guard !packed.operations.isEmpty else { return }
             try main.change { state in
                 let number = (state.applied[state.device] ?? 0) + 1
-                var operations: [Operation] = [], size = 0, room = main.merged
-                while let id = remaining.first {
-                    guard var entity = try main.entity(id) else { remaining.removeFirst(); continue }
-                    let heads = entity.heads
-                    let changes = heads == entity.publishedHeads ? nil : try entity.document.encodeChangesSince(heads: entity.publishedHeads)
-                    let fits = changes.map { (try? room.take($0)) != nil } ?? true
-                    if size > 0, !fits || size + (changes?.count ?? 0) > Self.logBytes { break }
-                    // The others refuse this log. A document takes less.
-                    if !fits { state.mustWriteSnapshot = true }
-                    let tombstones = entity.marks.filter { !$0.isSent }.map(\.tombstone)
-                    operations.append(Operation(entity: id.description, changes: changes, heads: changes == nil ? nil : heads.raw(), tombstones: tombstones.isEmpty ? nil : tombstones))
-                    size += (changes?.count ?? 0) + tombstones.reduce(200) { $0 + $1.heads.count }
-                    entity.published = heads.raw()
-                    entity.sentIn = number
-                    for index in entity.marks.indices { entity.marks[index].isSent = true }
-                    try main.save(entity)
-                    remaining.removeFirst()
-                }
-                guard !operations.isEmpty else { return }
+                // The others refuse this log. A document takes less.
+                if packed.isTooMuch { state.mustWriteSnapshot = true }
+                try main.noteSent(packed.sent, in: number)
                 let after = state.applied.filter { $0.key != state.device }
                 // The random part is chosen now and kept in the outbox, so
                 // sending it again uses the same name.
                 let random = UUID().uuidString.lowercased()
-                let log = LogBody(after: after, previous: state.tag(of: state.device, number - 1), operations: operations)
+                let log = LogBody(after: after, previous: state.tag(of: state.device, number - 1), operations: packed.operations)
                 try main.enqueue("log/\(state.device)/\(number)/\(random)", body(log))
                 state.apply(state.device, number, LogTag.of(random))
             }
-            // Edits and reads needn't wait for all of them.
-            await Task.yield()
         }
     }
 
@@ -394,7 +387,6 @@ extension SyncEngine {
     func writeSnapshot() async throws -> Bool {
         let info = try await makeSnapshot(of: main, by: device) { name, body in
             try main.change { _ in try main.enqueue(name, body) }
-            await Task.yield()
         }
         guard let info else {
             try main.change { _ in try main.takeBack(prefix: "snap/") }
@@ -412,25 +404,16 @@ extension SyncEngine {
     func makeSnapshot(of replica: Replica, by device: String, put: (String, Data) async throws -> Void) async throws -> SyncState.SnapshotInfo? {
         var info = SyncState.SnapshotInfo(device: device, random: UUID().uuidString.lowercased(), read: replica.state.applied,
                                           tags: replica.state.lastTags, covers: replica.state.applied, parts: 0, at: now)
-        var entities: [SnapshotEntity] = [], size = 0, room = main.merged
-        for id in try replica.allIDs() {
-            guard let entity = try replica.entity(id) else { continue }
-            if replica === main, entity.isUnsent { return nil }
-            let document = entity.document.save()
-            let fits = (try? room.take(document)) != nil
-            if size > 0, !fits || size + document.count > Self.partBytes {
-                info.parts += 1
-                try await put(info.part(info.parts), body(SnapshotPart(entities: entities)))
-                (entities, size, room) = ([], 0, main.merged)
-                try? room.take(document)
-            }
-            let tombstones = entity.marks.map(\.tombstone)
-            entities.append(SnapshotEntity(entity: id.description, document: document, tombstones: tombstones.isEmpty ? nil : tombstones))
-            size += document.count + tombstones.reduce(200) { $0 + $1.heads.count }
-        }
-        if !entities.isEmpty {
+        let packer = try Packer(replica, limit: main.merged)
+        defer { packer.close() }
+        var remaining = try replica.allIDs()[...]
+        while !remaining.isEmpty {
+            let part = try await packer.part(of: remaining, refusingUnsent: replica === main)
+            if part.isUnsent { return nil }
+            remaining = part.rest
+            guard let body = part.body else { break }
             info.parts += 1
-            try await put(info.part(info.parts), body(SnapshotPart(entities: entities)))
+            try await put(info.part(info.parts), body)
         }
         let dropped = try replica.droppedBlobs().map(\.blob)
         let erased = try replica.erasedNames().reduce(into: Data()) { $0 += $1 }

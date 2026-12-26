@@ -32,7 +32,7 @@ try await engine.attach(photoFile, to: id, as: "avatar")   // a file or Data
 
 // The first device. Show the code first, and go on once the person saved it.
 let code = RecoveryCode()
-try await engine.start(savedCode: code)
+try await engine.start(savedCode: code, syncs: false)
 
 // From then on: after an edit, when the store changes, and now and then.
 let report = try await engine.sync()
@@ -40,6 +40,8 @@ for id in report.changed { /* work your own tables out again */ }
 try await engine.handled(report)   // until then, every report has them again
 try await engine.uploadBlobs()
 ```
+
+**The first sync** sends the whole library, which can take minutes for a large one. With `syncs: false`, `start` returns before it. The app can read and edit everything meanwhile, and what is edited goes out with the next sync.
 
 **CloudKit.** `CloudKitObjectStore(container:folder:secrets:)` keeps the objects in the person's private iCloud database. Call `subscribe()` once the app has started, and `sync()` when a push arrives. If the person deletes the app's data in iCloud's settings, every sync throws `CloudDataCleared`: ask whether they want to go on, then call `startAgain()`. Do the same when a sync throws `CloudAccountChanged`, because someone else signed in to iCloud on the device.
 
@@ -181,7 +183,7 @@ await model.syncWithFiles()   // when a push arrives in the background, before t
 | `SyncView` | A page of the settings or of a sidebar. `wayToSync` tells the person how to find it. |
 | `SyncOpeningFailureView` | When `SyncEngine.init` throws. In an app that keeps the library in files of its own, too, set `SyncAppInfo.keepsOwnLibrary`: it then says that only sync doesn't work. |
 
-`badge` counts what needs the person, for a dot on the way to `SyncView`. `headline` is that page's first line, such as “Up to date”, “126 files left to upload” or why the last sync didn't work, and `transfers` has the numbers. `SyncStatusRow` shows how sync is outside that page, in a sidebar or in the settings, and `summary` has its words. `.syncTurnOnSheet(_:isPresented:)` opens the steps that turn on sync from a button of the app's own. The accent color is the app's `tint`. White text on a light one reads poorly, so the environment's `syncTextOnTint` gives the prominent buttons another color.
+`badge` counts what needs the person, for a dot on the way to `SyncView`. `headline` is that page's first line, such as “Up to date”, “126 files left to upload” or why the last sync didn't work, and `transfers` has the numbers. `SyncStatusRow` shows how sync is outside that page, in a sidebar or in the settings, and `summary` has its words. Turning on sync takes a moment: the sheet closes as soon as the library is set up, and the first sync goes on without it. `isFirstSync` says so meanwhile. `.syncTurnOnSheet(_:isPresented:)` opens the steps that turn on sync from a button of the app's own. The accent color is the app's `tint`. White text on a light one reads poorly, so the environment's `syncTextOnTint` gives the prominent buttons another color.
 
 **The rules.** The app holds the library, and never asks where to keep it. Sync is off until the person turns it on, and goes through iCloud unless they choose another place. Importing copies files in, as often as the person wants, and has nothing to do with sync.
 

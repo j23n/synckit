@@ -41,6 +41,15 @@ enum SyncTrouble: Sendable, Equatable {
         case .needsSignIn, .storageFull, .folderGone, .dataCleared, .accountChanged, .stalemate, .needsNewerApp: true
         }
     }
+
+    /// Whether files that ran into it go on once a sync works. A sync says
+    /// nothing about the room for files, or about what is wrong with one.
+    var endsWithSync: Bool {
+        switch self {
+        case .storageFull, .other: false
+        case .waits, .signedOut, .needsSignIn, .folderGone, .dataCleared, .accountChanged, .stalemate, .needsNewerApp: true
+        }
+    }
 }
 
 /// Which library this device left when the person turned sync off.
@@ -425,6 +434,8 @@ public struct SyncHeadline: Sendable, Equatable {
     /// Such as `Synced just now`, or why something waits.
     public let detail: String?
 
+    private static let goOn = "You can go on using the app."
+
     init(_ status: SyncStatus, isSyncing: Bool, isPaused: Bool, now: Date, text: SyncText) {
         let device = text.device, app = text.app, arrivalNote = app.arrivalNote
         let synced = status.lastSynced.map { "Synced \(SyncText.moment($0, now: now))" }
@@ -445,11 +456,13 @@ public struct SyncHeadline: Sendable, Equatable {
             (kind, title, detail) = (.busy, "Getting your library", arrivalNote)
         } else if left > 0 {
             let reason: String? = if case .waits(let reason)? = status.transferTrouble { reason } else if case .other(let reason)? = status.transferTrouble { reason } else { nil }
-            let uploading = status.folder?.place.map { "\($0) uploads them, also when \(app.name) is closed." } ?? "You can go on using the app."
+            let uploading = status.folder?.place.map { "\($0) uploads them, also when \(app.name) is closed." } ?? Self.goOn
             (kind, title, detail) = (status.transferTrouble == nil ? .busy : .waits, "\(SyncText.files(left)) left to upload", reason ?? uploading)
         } else if let download {
             (kind, title, detail) = (.busy, "Getting your files", "\(download.done.formatted()) of \(download.total.formatted()) \(download.unit)")
-        } else if isSyncing || status.lastSynced == nil {
+        } else if status.lastSynced == nil {
+            (kind, title, detail) = (.busy, "Syncing for the first time", Self.goOn)
+        } else if isSyncing {
             (kind, title, detail) = (.busy, "Syncing", synced)
         } else {
             (kind, title, detail) = (.good, "Up to date", synced.map { $0 + (status.folder != nil ? ", through a folder" : status.service.map { ", through \($0.kind.name)" } ?? "") })

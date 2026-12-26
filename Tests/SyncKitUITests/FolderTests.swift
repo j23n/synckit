@@ -175,6 +175,37 @@ struct FolderTests {
         #expect(try await !cloudIsEmpty(mac))
     }
 
+    /// A build that isn't signed for iCloud syncs through folders alone.
+    @Test func withoutICloudAFolderIsOffered() async throws {
+        let mac = try place.device("Mac", kind: "mac", mayUseFolder: true, hasCloud: false)
+        try await mac.service.add("From Mac")
+        await mac.model.start()
+        #expect(mac.model.offersSync && mac.model.turnOnSheet == .turnOnElsewhere)
+        #expect(!mac.model.status.hasStore && mac.cards.isEmpty)
+        await FolderFlow(mac.model).choose(try folder("Music"))
+        // It has a store now, and still no iCloud.
+        #expect(mac.model.status.hasStore && !mac.model.status.hasCloud)
+        let on = NewCodeFlow(mac.model, .turnOn, usesFolder: true)
+        on.isSaved = true
+        await on.use()
+        #expect(on.isDone && mac.model.isOn)
+
+        let offer = AddDeviceFlow(mac.model)
+        await offer.begin()
+        guard case .code(let code)? = offer.step else { throw Unexpected() }
+        let phone = try place.device("iPhone", mayUseFolder: true, hasCloud: false), typed = JoinFlow(phone.model)
+        await phone.model.start()
+        #expect(await typed.use(code.text))
+        guard case .folder = typed.step else { throw Unexpected() }
+    }
+
+    @Test func aLibraryInICloudIsOutOfReachWithoutIt() async throws {
+        let phone = try place.device("iPhone", mayUseFolder: true, hasCloud: false), join = JoinFlow(phone.model)
+        await phone.model.start()
+        #expect(await join.use(PairingCode(app: "test.notes").qrContent))
+        #expect(join.step == .code && join.error?.contains("iCloud") == true)
+    }
+
     /// Only a count that goes down is progress.
     @Test func filesThatDontGoUpAreACardAfterTwoDays() {
         var status = SyncStatus()

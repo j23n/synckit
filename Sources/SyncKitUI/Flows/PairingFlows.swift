@@ -105,7 +105,8 @@ final class JoinFlow {
         guard model.mayChangePlace else {
             return !code.isScanned || isThere == isHere ? .here : .elsewhere("That library syncs through \(isThere ? "a folder" : "iCloud"), and this \(model.text.device) through \(isHere ? "a folder" : "iCloud"). Turn off sync here first, then join.")
         }
-        guard code.isScanned else { return status.hasStore ? .unknown : .folder }
+        guard code.isScanned else { return status.hasCloud ? .unknown : .folder }
+        guard isThere || status.hasCloud else { return .elsewhere("That library syncs through iCloud. This copy of \(model.app.name) can’t use it.") }
         guard isThere else {
             await model.tryCloud()
             return .here

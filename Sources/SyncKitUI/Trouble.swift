@@ -51,6 +51,8 @@ enum TurnedOff: String, Sendable {
 /// Everything that the screens show about sync, as it was last read.
 struct SyncStatus: Sendable, Equatable {
     var hasStore = true
+    /// Whether this build can use iCloud. One that can't may still have a folder.
+    var hasCloud = true
     /// Whether the app lets the person sync through a folder.
     var mayUseFolder = false
     /// What the app calls its own folder there.
@@ -91,6 +93,10 @@ struct SyncStatus: Sendable, Equatable {
     var apartFrom: Set<String> = []
     /// When the person last said that a quiet device is still theirs.
     var quietKept: [String: Date] = [:]
+
+    /// Whether the person can turn on sync, even if they have to choose a place
+    /// first.
+    var canSync: Bool { hasStore || mayUseFolder }
 
     /// Whether iCloud has a library, for a list of places. It's only known while
     /// this device looks there.

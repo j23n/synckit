@@ -55,7 +55,7 @@ struct ModelTests {
     @Test func withoutAStoreNothingIsOffered() async throws {
         let phone = try place.device("iPhone")
         try await phone.service.add("Milk")
-        phone.service.hasStore = false
+        phone.service.lacksStore = true
         await phone.model.start()
         #expect(!phone.model.offersSync && phone.cards.isEmpty)
         #expect(phone.model.foundLibrary == nil)

@@ -93,6 +93,9 @@ public final class SyncPlaceStore: ObjectStore, @unchecked Sendable {
 
     // MARK: Which place
 
+    /// Whether this build can use iCloud.
+    public var hasCloud: Bool { cloud != nil }
+
     /// Whether this build has a place now.
     public var hasStore: Bool { lock.withLock { cloud != nil || saved.place.kind != Place.cloud.kind } }
 

@@ -46,7 +46,7 @@ public struct SyncWelcomeView: View {
                     }
                 } else {
                     WideButton(title: "Get Started", action: done)
-                    if model.status.hasStore || model.status.mayUseFolder { WideButton(title: "Join Another Device", isProminent: false) { sheet = .join } }
+                    if model.status.canSync { WideButton(title: "Join Another Device", isProminent: false) { sheet = .join } }
                 }
                 FootNote(text: note).padding(.top, 8)
             }
@@ -60,7 +60,7 @@ public struct SyncWelcomeView: View {
     private var note: String {
         if isFound { return "A new library doesn’t sync with the other one." }
         let backup = app.isInBackups ? "." : ", and isn’t in its backups."
-        return model.status.hasStore ? "What you add stays on this \(device) until you turn on sync\(backup)" : "What you add stays on this \(device)\(backup)"
+        return model.status.canSync ? "What you add stays on this \(device) until you turn on sync\(backup)" : "What you add stays on this \(device)\(backup)"
     }
 }
 
@@ -104,7 +104,7 @@ public struct SyncOfferView: View {
     }
 
     private var text: String {
-        let offer = "Sync puts your \(app.content) on your other devices, and an encrypted copy in your iCloud."
+        let offer = "Sync puts your \(app.content) on your other devices, and an encrypted copy in \(model.status.hasCloud ? "your iCloud" : "a folder that you choose")."
         if let place = model.libraryPlace { return "\(place) \(offer)" }
         return app.isInBackups ? offer : offer + " Until then, there’s no backup."
     }
@@ -112,7 +112,7 @@ public struct SyncOfferView: View {
     private var card: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .top, spacing: 12) {
-                Image(systemName: "icloud").font(.title2).foregroundStyle(.tint).accessibilityHidden(true)
+                Image(systemName: model.status.hasCloud ? "icloud" : "folder").font(.title2).foregroundStyle(.tint).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(model.libraryPlace == nil ? "Only on this \(model.text.device)" : "Sync your \(app.content)").font(.headline)
                     Text(text)
@@ -121,7 +121,7 @@ public struct SyncOfferView: View {
                 .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 10) {
-                Button { sheet = .turnOn } label: { Text("Turn On Sync").frame(maxWidth: .infinity).onTint() }.buttonStyle(.borderedProminent)
+                Button { sheet = model.turnOnSheet } label: { Text("Turn On Sync").frame(maxWidth: .infinity).onTint() }.buttonStyle(.borderedProminent)
                 Button { withAnimation { model.hideOffer() } } label: { Text("Not Now").frame(maxWidth: .infinity) }.buttonStyle(.bordered)
             }
             .fontWeight(.semibold)

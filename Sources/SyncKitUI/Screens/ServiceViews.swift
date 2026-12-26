@@ -134,10 +134,14 @@ struct AboutServicePage: View {
                 ("lock", "Encrypted first", "\(kind.name) holds files that only your devices can read."),
                 ("folder", "A folder of its own", folder),
                 ("person", "Same account everywhere", "You sign in once on each device."),
-                ("clock", "Mostly while the app is open", "iCloud can tell \(app) about changes at any time. \(kind.name) can’t."),
+                ("clock", "Mostly while the app is open", clock),
                 ("exclamationmark.triangle", "Leave its files alone", "If you change or delete them, your other devices may miss something."),
             ])
         }
+    }
+
+    private var clock: String {
+        model.status.hasCloud ? "iCloud can tell \(app) about changes at any time. \(kind.name) can’t." : "\(kind.name) can’t tell \(app) that something changed."
     }
 
     private var folder: String {
@@ -162,11 +166,11 @@ struct UseAccountPage: View {
                 AccountRow(kind: account.kind, name: account.name)
                 if let bytes = model.status.contents?.bytes {
                     Divider()
-                    LabeledContent("Room needed", value: SyncText.size(bytes))
+                    RoomRow(title: "Room needed", bytes: bytes)
                 }
                 if let left = flow.roomLeft {
                     Divider()
-                    LabeledContent("Room left", value: SyncText.size(left))
+                    RoomRow(title: "Room left", bytes: left)
                 }
             }
             .padding(16)

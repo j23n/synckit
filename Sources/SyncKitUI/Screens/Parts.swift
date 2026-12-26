@@ -381,6 +381,8 @@ private struct SheetContent: View {
         NavigationStack {
             switch sheet {
             case .turnOn: NewCodeView(model: model, purpose: .turnOn, join: { sheet = .join }, close: close)
+            case .turnOnElsewhere: TurnOnElsewhereView(model: model, useCloud: { sheet = .turnOn }, join: { sheet = .join }, close: close)
+            case .chooseFolder: ReplaceFolderView(model: model, close: close)
             case .turnOff: TurnOffView(model: model, close: close)
             case .join: JoinView(model: model, recover: { sheet = .recover }, close: close)
             case .recover: RecoverView(model: model, close: close)
@@ -391,6 +393,8 @@ private struct SheetContent: View {
             case .device(let id): DeviceView(model: model, id: id, close: close)
             }
         }
+        // A folder that was only tried is let go of.
+        .onDisappear { Task { await model.endTrial() } }
     }
 }
 

@@ -7,6 +7,8 @@ enum SyncTrouble: Sendable, Equatable {
     case waits(String)
     case signedOut
     case storageFull
+    /// The folder that the library syncs through can't be opened.
+    case folderGone
     case dataCleared
     case accountChanged
     /// Devices disagree, and this one can't go on without the recovery code.
@@ -19,6 +21,7 @@ enum SyncTrouble: Sendable, Equatable {
         switch error {
         case ObjectStoreError.unavailable(CloudKitObjectStore.signedOut): self = .signedOut
         case ObjectStoreError.unavailable(CloudKitObjectStore.storageFull): self = .storageFull
+        case ObjectStoreError.unavailable(SyncPlaceStore.folderGone): self = .folderGone
         case is ObjectStoreError: self = .waits(text.text(for: error))
         case is CloudDataCleared: self = .dataCleared
         case is CloudAccountChanged: self = .accountChanged
@@ -32,7 +35,7 @@ enum SyncTrouble: Sendable, Equatable {
     var hasCard: Bool {
         switch self {
         case .waits, .signedOut, .other: false
-        case .storageFull, .dataCleared, .accountChanged, .stalemate, .needsNewerApp: true
+        case .storageFull, .folderGone, .dataCleared, .accountChanged, .stalemate, .needsNewerApp: true
         }
     }
 }
@@ -48,19 +51,29 @@ enum TurnedOff: String, Sendable {
 /// Everything that the screens show about sync, as it was last read.
 struct SyncStatus: Sendable, Equatable {
     var hasStore = true
+    /// Whether the app lets the person sync through a folder.
+    var mayUseFolder = false
+    /// What the app calls its own folder there.
+    var folderName: String?
+    /// The folder that the library syncs through. `nil` for iCloud.
+    var folder: SyncFolder?
     var phase = SyncEngine.Phase.off
     var devices: [SyncDevice] = []
     var lastSynced: Date?
     var recoveryCodeSavedAt: Date?
     var contents: SyncContents?
-    /// Whether iCloud has a library that this device isn't in. `nil` while that
-    /// isn't known.
+    /// Whether the store has a library that this device isn't in. `nil` while
+    /// that isn't known.
     var vaultExists: Bool?
     var report = SyncReport()
     var trouble: SyncTrouble?
     /// Only what sending and fetching files ran into.
     var transferTrouble: SyncTrouble?
     var transfers = SyncTransfers()
+    /// What the folder hasn't sent on yet.
+    var uploads = SyncUploads()
+    /// Since when that hasn't become less.
+    var uploadsSince: Date?
     /// Files that would be lost with the old iCloud account.
     var filesElsewhere = 0
     /// What came back after it was deleted, with who did what.
@@ -78,6 +91,13 @@ struct SyncStatus: Sendable, Equatable {
     var apartFrom: Set<String> = []
     /// When the person last said that a quiet device is still theirs.
     var quietKept: [String: Date] = [:]
+
+    /// Whether iCloud has a library, for a list of places. It's only known while
+    /// this device looks there.
+    func foundInCloud(_ app: SyncAppInfo) -> String? {
+        guard folder == nil, let vaultExists else { return nil }
+        return vaultExists ? "It has a \(app.name) library" : "No \(app.name) library found"
+    }
 }
 
 /// Turns the status into cards, the most pressing first.
@@ -89,6 +109,9 @@ struct SyncCards {
     static let hour: TimeInterval = 3600, day: TimeInterval = 86400
     /// After so long, a device that hasn't synced is worth a question.
     static let quietTime = 90 * day
+    /// After so long without progress, the person hears that a folder's files
+    /// don't go up.
+    static let stuckTime = 2 * day
 
     private var app: SyncAppInfo { text.app }
     private var device: String { text.device }
@@ -113,7 +136,7 @@ struct SyncCards {
 
     var all: [SyncCard] {
         guard status.hasStore else { return [] }
-        return account + membership + notes + returned
+        return account + place + membership + notes + returned
     }
 
     // MARK: iCloud
@@ -145,6 +168,26 @@ struct SyncCards {
         return cards
     }
 
+    // MARK: The folder
+
+    private var place: [SyncCard] {
+        guard let folder = status.folder, status.phase == .on || status.phase == .catchingUp else { return [] }
+        if status.trouble == .folderGone || status.transferTrouble == .folderGone {
+            return [SyncCard(
+                id: "gone", title: "\(app.name) can’t open its folder",
+                text: "It was moved or deleted, or \(app.name) may no longer open it. Your \(app.content) \(app.isOrAre) safe on this \(device).",
+                actions: [.init("Choose Folder", .chooseFolder), .init("Turn Off Sync", .turnOff)])]
+        }
+        guard status.uploads.objects > 0, let since = status.uploadsSince, now.timeIntervalSince(since) >= Self.stuckTime else { return [] }
+        let days = Int(now.timeIntervalSince(since) / Self.day), count = status.uploads.files
+        let what = count > 0 ? "\(SyncText.files(count)) \(count == 1 ? "has" : "have")" : "Changes from this \(device) have"
+        let why = folder.isInCloudDrive ? "Your iCloud storage may be full, or iCloud Drive is off." : "Open the app that the folder belongs to, and check that it syncs."
+        return [SyncCard(
+            id: "stuck", title: "\(folder.place ?? "Your folder") isn’t uploading",
+            text: "\(what) waited for \(days) days. \(why)",
+            actions: (folder.isInCloudDrive ? [.init("Open Settings", .openCloudSettings)] : []) + [.init("Not Now", .waitForUploads)])]
+    }
+
     /// What can't come along, because only the old place has it.
     private var lost: String {
         guard status.filesElsewhere > 0 else { return "" }
@@ -165,7 +208,7 @@ struct SyncCards {
         if status.phase == .off, status.vaultExists == true, status.contents != nil, !status.staysApart, status.turnedOff == nil {
             cards.append(SyncCard(
                 id: "found", title: "This \(device) doesn’t sync",
-                text: "Your iCloud has a \(app.name) library that this \(device) isn’t in. That’s so after it was restored from a backup, too.",
+                text: "\(text.yoursFirst) has a \(app.name) library that this \(device) isn’t in. That’s so after it was restored from a backup, too.",
                 actions: [.init("Join Another Device", .join), .init("Keep Them Apart", .keepApart(nil))]))
         }
         for id in report.heldFor.sorted() {
@@ -235,17 +278,17 @@ struct SyncCards {
         }
         if lasted("rejected", Self.day) {
             cards.append(SyncCard(
-                id: "damaged", title: "Something in iCloud is damaged",
+                id: "damaged", title: "Something in \(text.there) is damaged",
                 text: "Some changes from your other devices can’t be read. Open \(app.name) on each of them, so that they can send them again."))
         } else if lasted("unavailable", Self.day) {
             cards.append(SyncCard(
-                id: "unavailable", title: "iCloud doesn’t show everything",
+                id: "unavailable", title: "\(text.thereFirst) doesn’t show everything",
                 text: "Some of what your other devices wrote hasn’t arrived in more than a day. It’s tried again by itself."))
         }
         for quiet in status.devices where report.quietDevices.contains(quiet.id) && isLongQuiet(quiet) {
             cards.append(SyncCard(
                 id: "quiet/" + quiet.id, title: "Do you still use “\(quiet.name)”?",
-                text: "It last synced \(SyncText.moment(quiet.lastSynced ?? quiet.addedAt, now: now)). Until it does or you remove it, what you delete stays in iCloud.",
+                text: "It last synced \(SyncText.moment(quiet.lastSynced ?? quiet.addedAt, now: now)). Until it does or you remove it, what you delete stays in \(text.there).",
                 actions: [remove(quiet.id, "Remove It"), .init("Keep It", .keepQuiet(quiet.id))]))
         }
         return cards
@@ -320,9 +363,11 @@ public struct SyncHeadline: Sendable, Equatable {
     /// Such as `Synced just now`, or why something waits.
     public let detail: String?
 
-    init(_ status: SyncStatus, isSyncing: Bool, isPaused: Bool, now: Date, device: String, arrivalNote: String) {
+    init(_ status: SyncStatus, isSyncing: Bool, isPaused: Bool, now: Date, text: SyncText) {
+        let device = text.device, app = text.app, arrivalNote = app.arrivalNote
         let synced = status.lastSynced.map { "Synced \(SyncText.moment($0, now: now))" }
-        let left = status.transfers.uploadsLeft, download = status.transfers.download.flatMap { $0.done < $0.total ? $0 : nil }
+        // Into the folder first, and from there on.
+        let left = max(status.transfers.uploadsLeft, status.uploads.files), download = status.transfers.download.flatMap { $0.done < $0.total ? $0 : nil }
         if isPaused {
             (kind, title, detail) = (.waits, "Changes wait on this \(device)", synced)
         } else if status.trouble == .signedOut {
@@ -335,13 +380,14 @@ public struct SyncHeadline: Sendable, Equatable {
             (kind, title, detail) = (.busy, "Getting your library", arrivalNote)
         } else if left > 0 {
             let reason: String? = if case .waits(let reason)? = status.transferTrouble { reason } else if case .other(let reason)? = status.transferTrouble { reason } else { nil }
-            (kind, title, detail) = (status.transferTrouble == nil ? .busy : .waits, "\(SyncText.files(left)) left to upload", reason ?? "You can go on using the app.")
+            let uploading = status.folder?.place.map { "\($0) uploads them, also when \(app.name) is closed." } ?? "You can go on using the app."
+            (kind, title, detail) = (status.transferTrouble == nil ? .busy : .waits, "\(SyncText.files(left)) left to upload", reason ?? uploading)
         } else if let download {
             (kind, title, detail) = (.busy, "Getting your files", "\(download.done.formatted()) of \(download.total.formatted()) \(download.unit)")
         } else if isSyncing || status.lastSynced == nil {
             (kind, title, detail) = (.busy, "Syncing", synced)
         } else {
-            (kind, title, detail) = (.good, "Up to date", synced)
+            (kind, title, detail) = (.good, "Up to date", synced.map { status.folder == nil ? $0 : $0 + ", through a folder" })
         }
     }
 }

@@ -42,8 +42,8 @@ public final class SyncModel {
         !status.report.heldFor.isEmpty || status.phase == .removed || status.trouble?.hasCard == true
     }
 
-    /// Whether iCloud has a library that this device could join, on the first
-    /// launch. `nil` while that isn't known.
+    /// Whether iCloud, or the folder in use, has a library that this device could
+    /// join, on the first launch. `nil` while that isn't known.
     public var foundLibrary: Bool? { status.phase == .off ? status.vaultExists : false }
 
     public private(set) var isSyncing = false
@@ -52,7 +52,7 @@ public final class SyncModel {
     /// sync didn't work. `nil` while sync is off or this device was removed.
     public var headline: SyncHeadline? {
         guard isOn else { return nil }
-        return SyncHeadline(status, isSyncing: isSyncing, isPaused: isPaused, now: clock(), device: text.device, arrivalNote: app.arrivalNote)
+        return SyncHeadline(status, isSyncing: isSyncing, isPaused: isPaused, now: clock(), text: text)
     }
 
     /// The files that are still on their way, as the service last said.
@@ -68,7 +68,9 @@ public final class SyncModel {
     /// What the last tap ran into, for an alert.
     var problem: String?
 
-    let text: SyncText
+    /// What the shared screens say, also about an error that the app ran into.
+    public var text: SyncText { SyncText(app: app, device: device, folder: status.folder) }
+    let device: String
     let service: (any SyncService)?
     @ObservationIgnored let clock: @Sendable () -> Date
     @ObservationIgnored let confirmsOwner: @MainActor (String) async -> Bool
@@ -82,6 +84,10 @@ public final class SyncModel {
     @ObservationIgnored private var transferTask: Task<Void, Never>?
     /// How many steps that join or recover a library are running.
     @ObservationIgnored private var phaseHolds = 0
+    /// How many steps are running that use a place on trial.
+    @ObservationIgnored private var placeHolds = 0
+    /// Whether the person left the trial while one of them ran.
+    @ObservationIgnored private var isTrialOver = false
 
     /// How long to wait after an edit, for the next one.
     private static let pause: Duration = .seconds(2)
@@ -93,6 +99,7 @@ public final class SyncModel {
     private enum Key {
         static let since = "SyncKitUI.since", apart = "SyncKitUI.staysApart", apartFrom = "SyncKitUI.apartFrom"
         static let quiet = "SyncKitUI.quietKept", notNow = "SyncKitUI.notNow", turnedOff = "SyncKitUI.turnedOff"
+        static let uploads = "SyncKitUI.uploads", uploadsSince = "SyncKitUI.uploadsSince"
     }
 
     /// - Parameters:
@@ -112,7 +119,9 @@ public final class SyncModel {
         self.clock = clock
         self.pairingInterval = pairingInterval
         self.confirmsOwner = confirmsOwner
-        text = SyncText(app: app, device: device)
+        self.device = device
+        status.uploads.objects = defaults.integer(forKey: Key.uploads)
+        status.uploadsSince = defaults.object(forKey: Key.uploadsSince) as? Date
         status.since = defaults.dictionary(forKey: Key.since) as? [String: Date] ?? [:]
         status.staysApart = defaults.bool(forKey: Key.apart)
         status.apartFrom = Set(defaults.stringArray(forKey: Key.apartFrom) ?? [])
@@ -130,7 +139,7 @@ public final class SyncModel {
         clock = { now }
         pairingInterval = .seconds(2)
         confirmsOwner = { _ in false }
-        text = SyncText(app: app, device: device)
+        self.device = device
         hasStarted = true
     }
 
@@ -143,6 +152,8 @@ public final class SyncModel {
     /// Reads what's here, and looks for a library to join. Call it once the
     /// library is open.
     public func start() async {
+        // The app may have been stopped in the middle of a step.
+        await endTrial()
         await refresh()
         hasStarted = true
         await sync()
@@ -171,7 +182,7 @@ public final class SyncModel {
         }
     }
 
-    /// Syncs now. Before sync is on, it looks whether iCloud has a library.
+    /// Syncs now. Before sync is on, it looks whether there is a library to join.
     public func sync() async {
         guard let service, await service.hasStore else {
             await refresh()
@@ -198,6 +209,7 @@ public final class SyncModel {
                 }
             }
         }
+        await settle()
         await refresh()
         isSyncing = false
         transfer()
@@ -215,7 +227,7 @@ public final class SyncModel {
         await transferTask?.value
     }
 
-    /// Looks whether iCloud has a library, on a device that isn't in one.
+    /// Looks whether the store has a library, on a device that isn't in one.
     private func look(_ service: any SyncService) async {
         do {
             do { status.vaultExists = try await service.vaultExists() } catch is CloudAccountChanged {
@@ -248,6 +260,9 @@ public final class SyncModel {
         guard let service else { return }
         var new = status
         new.hasStore = await service.hasStore
+        let places = await service.places
+        (new.mayUseFolder, new.folderName) = (places != nil, places?.folderName)
+        new.folder = Self.folder(places, last: status.folder)
         new.phase = await service.phase
         new.devices = await service.devices().sorted { ($0.isThisDevice ? 0 : 1, $0.addedAt) < ($1.isThisDevice ? 0 : 1, $1.addedAt) }
         new.lastSynced = await service.lastSynced
@@ -264,6 +279,7 @@ public final class SyncModel {
         let named = new.report.heldFor.union(new.report.waitingFor).union(new.report.behind).union(new.returned.values.flatMap { [$0.deletedOn, $0.editedOn] })
         for id in named { new.deviceNames[id] = await service.deviceName(id) }
 
+        (new.uploads, new.uploadsSince) = (status.uploads, status.uploadsSince)
         // What the person did meanwhile counts.
         (new.staysApart, new.apartFrom, new.quietKept, new.turnedOff) = (status.staysApart, status.apartFrom, status.quietKept, status.turnedOff)
         if phaseHolds > 0 { new.phase = status.phase }
@@ -281,6 +297,103 @@ public final class SyncModel {
         guard let service else { return }
         let new = SyncStorage(await service.localSize(), own: await service.ownStorage(), app: app)
         if storage != new { storage = new }
+    }
+
+    // MARK: The place
+
+    /// The folder in use. One that can't be opened still counts, with what was
+    /// known of it.
+    private static func folder(_ places: SyncPlaceStore?, last: SyncFolder?) -> SyncFolder? {
+        guard let places, places.isFolder else { return nil }
+        return places.folder ?? last ?? SyncFolder(url: URL(fileURLWithPath: "/" + places.folderName), picked: "", place: nil, tellsUploads: false)
+    }
+
+    /// Whether the place can change: this device is in no library.
+    var mayChangePlace: Bool { status.phase == .off || status.phase == .removed }
+
+    /// Goes on with a folder that the person picked, until ``endTrial()``.
+    func tryFolder(_ folder: URL) async throws -> SyncFolder? {
+        guard mayChangePlace, let places = await service?.places else { return nil }
+        guard placeHolds == 0 else { throw ObjectStoreError.unavailable("The last step isn’t through yet. Try again in a moment.") }
+        isTrialOver = false
+        let folder = try places.tryFolder(folder)
+        await changedPlace()
+        return folder
+    }
+
+    /// Goes on with iCloud, until ``endTrial()``.
+    func tryCloud() async {
+        guard mayChangePlace, placeHolds == 0, let places = await service?.places, places.isFolder else { return }
+        isTrialOver = false
+        places.tryCloud()
+        await changedPlace()
+    }
+
+    private func changedPlace() async {
+        status.vaultExists = nil
+        (status.trouble, status.transferTrouble) = (nil, nil)
+        await refresh()
+    }
+
+    /// Runs a step that puts this device in a library in the place on trial. The
+    /// person may close its sheet meanwhile, and the place must not change then
+    /// before it's clear whether the device is in.
+    func holdingPlace<Result: Sendable>(_ work: () async throws -> Result) async rethrows -> Result {
+        placeHolds += 1
+        defer {
+            placeHolds -= 1
+            if placeHolds == 0, isTrialOver { Task { await endTrial() } }
+        }
+        return try await work()
+    }
+
+    /// Keeps the place on trial if this device is in a library there, and goes
+    /// back to the one before if not. Call it when a sheet closes.
+    func endTrial() async {
+        guard let service, let places = await service.places, places.isOnTrial else { return }
+        guard placeHolds == 0 else {
+            isTrialOver = true
+            return
+        }
+        isTrialOver = false
+        if [.on, .catchingUp].contains(await service.phase) { return places.keep() }
+        places.undo()
+        await changedPlace()
+        if hasStarted { await sync() }
+    }
+
+    /// Goes on with the folder that the person picked again, after the app
+    /// couldn't open it. `false` when it isn't the right one.
+    func replaceFolder(with folder: URL) async -> Bool {
+        guard let service, let places = await service.places else { return false }
+        do {
+            guard try await places.replaceFolder(with: folder, if: { try await service.isLibrary(in: $0) }) else {
+                problem = "That folder doesn’t have your library. Choose the one that has “\(places.folderName)” in it."
+                return false
+            }
+        } catch {
+            problem = text.text(for: error)
+            return false
+        }
+        (status.trouble, status.transferTrouble) = (nil, nil)
+        await sync()
+        return true
+    }
+
+    /// Asks the folder what it hasn't sent on yet.
+    private func settle() async {
+        guard let service, let places = await service.places, places.isFolder, [.on, .catchingUp].contains(await service.phase) else { return note(SyncUploads()) }
+        // It's asked again after the next sync.
+        if let uploads = try? await places.settle() { note(uploads) }
+    }
+
+    private func note(_ uploads: SyncUploads) {
+        let old = status.uploads.objects
+        guard status.uploads != uploads || status.uploadsSince == nil && uploads.objects > 0 else { return }
+        if uploads.objects == 0 { status.uploadsSince = nil } else if status.uploadsSince == nil || uploads.objects < old { status.uploadsSince = clock() }
+        status.uploads = uploads
+        defaults.set(uploads.objects, forKey: Key.uploads)
+        defaults.set(status.uploadsSince, forKey: Key.uploadsSince)
     }
 
     // MARK: Files
@@ -311,6 +424,7 @@ public final class SyncModel {
             }
         }
         counting.cancel()
+        await settle()
         status.transfers = await service.transfers()
     }
 
@@ -331,6 +445,11 @@ public final class SyncModel {
             await run { try await $0.startAgain() }
         case .openCloudSettings: SystemSettings.openCloud()
         case .syncNow: await sync()
+        case .chooseFolder: return .chooseFolder
+        case .turnOff: return .turnOff
+        case .waitForUploads:
+            status.uploadsSince = clock()
+            defaults.set(status.uploadsSince, forKey: Key.uploadsSince)
         case .acknowledgeCode:
             await run { try await $0.acknowledgeCodeChange() }
         case .keepApart(let vault): keepApart(from: vault)
@@ -411,6 +530,7 @@ public final class SyncModel {
 
     /// Call after this device set up, joined or recovered a library.
     func changedVault(joined: Bool) async {
+        if let places = await service?.places { places.keep() }
         if joined { endApart() }
         status.report = SyncReport()
         (status.trouble, status.transferTrouble) = (nil, nil)
@@ -468,7 +588,7 @@ public final class SyncModel {
 
 /// What opens over a screen.
 enum SyncSheet: Hashable, Identifiable, Sendable {
-    case turnOn, turnOff, join, recover, addDevice, settle, recoveryCode, returned
+    case turnOn, turnOnElsewhere, chooseFolder, turnOff, join, recover, addDevice, settle, recoveryCode, returned
     case device(String)
     var id: Self { self }
 }

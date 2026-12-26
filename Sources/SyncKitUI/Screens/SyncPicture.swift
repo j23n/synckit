@@ -14,6 +14,9 @@ public enum SyncPicture: String, CaseIterable, Sendable {
     case join, joinKeep = "join-keep", joinLooking = "join-looking", joinNumber = "join-number", joinDifferent = "join-different", joinRefused = "join-refused"
     case recover, recoverDevices = "recover-devices", recoverRemoving = "recover-removing", recoverColor = "recover-color", recoverSides = "recover-sides", settle
     case returnedList = "returned-list", redacted, arrival, broken, brokenSync = "broken-sync"
+    case folderOff = "folder-off", folderPlaces = "folder-places", folderAbout = "folder-about", folderCheck = "folder-check", folderOther = "folder-other", folderLibrary = "folder-library", folderOn = "folder-on"
+    case folderUploading = "folder-uploading", folderGone = "folder-gone", folderStuck = "folder-stuck", folderAgain = "folder-again", folderAdd = "folder-add"
+    case folderJoinPlace = "folder-join-place", folderJoin = "folder-join", folderJoinWrong = "folder-join-wrong", folderRecover = "folder-recover"
 
     /// - Parameters:
     ///   - icon: the app's icon.
@@ -42,6 +45,11 @@ private struct PictureView: View {
             : SyncStorage(LocalSize(blobs: 3_800_000_000, database: 24_000_000), own: [], app: app)
     }
 
+    private var folder: SyncFolder {
+        let isOther = picture == .folderOther
+        return SyncFolder(url: URL(fileURLWithPath: "/Music/\(app.name) Sync"), picked: isOther ? "Backup" : "Music", place: isOther ? "Dropbox" : SyncFolder.cloudDrive, tellsUploads: !isOther)
+    }
+
     private var devices: [SyncDevice] {
         let day: TimeInterval = 86400
         return [
@@ -55,7 +63,9 @@ private struct PictureView: View {
         var status = SyncStatus()
         status.contents = SyncContents("212 songs and 9 playlists", bytes: 3_800_000_000)
         status.vaultExists = false
+        if picture.rawValue.hasPrefix("folder-") { (status.mayUseFolder, status.folderName) = (true, folder.name) }
         switch picture {
+        case .folderOff, .folderPlaces, .folderAbout, .folderCheck, .folderOther, .folderLibrary, .folderJoinPlace, .folderJoin, .folderJoinWrong, .folderRecover: break
         case .welcome, .welcomeTint: status.contents = nil
         case .welcomeFound: (status.contents, status.vaultExists) = (nil, true)
         case .offFound: (status.contents, status.vaultExists) = (nil, true)
@@ -70,6 +80,15 @@ private struct PictureView: View {
             status.recoveryCodeSavedAt = now - 80 * 86400
         }
         switch picture {
+        case .folderOn, .folderAdd: status.folder = folder
+        case .folderUploading, .folderStuck:
+            status.folder = folder
+            status.uploads = SyncUploads(files: 126, objects: 940)
+            status.uploadsSince = picture == .folderStuck ? now - 2.5 * 86400 : now
+        case .folderGone, .folderAgain:
+            status.folder = folder
+            status.trouble = .folderGone
+            status.lastSynced = now - 86400
         case .uploading: status.transfers = SyncTransfers(uploadsLeft: 126)
         case .full:
             status.transfers = SyncTransfers(uploadsLeft: 126)
@@ -100,7 +119,7 @@ private struct PictureView: View {
         case .welcomeTint:
             SyncWelcomeView(model: model, icon: icon) {}.background(Color.page).environment(\.syncTextOnTint, .black).tint(Color(red: 0.45, green: 0.85, blue: 0.8)).environment(\.colorScheme, .dark)
         case .offer: ScrollView { SyncOfferView(model: model).padding(16) }.background(Color.page)
-        case .off, .offFound, .noCloud, .on, .onOwnLibrary, .uploading, .questions, .returned, .full, .removed, .turnedOff, .turnedOffAlone: NavigationStack { SyncView(model: model) }
+        case .off, .offFound, .noCloud, .on, .onOwnLibrary, .uploading, .questions, .returned, .full, .removed, .turnedOff, .turnedOffAlone, .folderOff, .folderOn, .folderUploading, .folderGone, .folderStuck: NavigationStack { SyncView(model: model) }
         case .offOptions:
             // The app's text color around the page doesn't reach the buttons.
             NavigationStack {
@@ -132,6 +151,16 @@ private struct PictureView: View {
         case .addNumber: AddDeviceView(model: model, flow: AddDeviceFlow(model, step: .number(.init(name: "iPad", kind: "ipad", number: "418207")))) { _ in }
         case .added: AddDeviceView(model: model, flow: AddDeviceFlow(model, step: .added("iPad"))) { _ in }
         case .join: join(model, .code)
+        case .folderJoinPlace: join(model, .place)
+        case .folderPlaces: turnOnElsewhere(model, .place)
+        case .folderAbout: turnOnElsewhere(model, .about)
+        case .folderCheck, .folderOther: turnOnElsewhere(model, .check(folder))
+        case .folderLibrary: turnOnElsewhere(model, .library(folder))
+        case .folderAgain: ReplaceFolderView(model: model) { _ in }
+        case .folderAdd: AddDeviceView(model: model, flow: AddDeviceFlow(model, step: .code(PairingCode(app: "made.up", folder: JoinFlow.folder(folder))))) { _ in }
+        case .folderJoin: join(model, .folder(JoinFlow.folder(folder)))
+        case .folderJoinWrong: join(model, .noLibrary(SyncFolder(url: folder.url, picked: "Scans", place: SyncFolder.cloudDrive, tellsUploads: true), JoinFlow.folder(folder)))
+        case .folderRecover: RecoverView(model: model, flow: RecoverFlow(model, step: .place)) { _ in }
         case .joinKeep: join(model, .question(.addOrRemove(SyncContents("212 songs and 9 playlists"))))
         case .joinLooking: join(model, .stillLooking(PairingCode(app: "org.example.sample").groups))
         case .joinNumber: join(model, .number("418207"))
@@ -150,6 +179,10 @@ private struct PictureView: View {
     }
 
     private func join(_ model: SyncModel, _ step: JoinFlow.Step) -> some View { JoinView(model: model, flow: JoinFlow(model, step: step), recover: {}) { _ in } }
+
+    private func turnOnElsewhere(_ model: SyncModel, _ step: FolderFlow.Step) -> some View {
+        TurnOnElsewhereView(model: model, flow: FolderFlow(model, step: step), useCloud: {}, join: {}) { _ in }
+    }
 
     private func recover(_ model: SyncModel, _ sides: [KeyringSide], _ step: RecoverFlow.Step, asks: Bool = false) -> some View {
         let flow = RecoverFlow(model, sides: sides, step: step)

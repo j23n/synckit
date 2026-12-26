@@ -30,7 +30,7 @@ public struct SyncWelcomeView: View {
                     icon.resizable().scaledToFit().frame(width: 112, height: 112).clipShape(.rect(cornerRadius: 26)).padding(.bottom, 6).accessibilityHidden(true)
                     Text(isFound ? "Your \(app.content) \(app.isOrAre) on another device" : app.name)
                         .font(.title.bold()).accessibilityAddTraits(.isHeader)
-                    Text(isFound ? "Your iCloud already has a \(app.name) library. Join it from this \(device)." : app.tagline).foregroundStyle(.secondary)
+                    Text(isFound ? "\(model.text.yoursFirst) already has a \(app.name) library. Join it from this \(device)." : app.tagline).foregroundStyle(.secondary)
                 }
                 .multilineTextAlignment(.center)
                 .padding(24)
@@ -46,7 +46,7 @@ public struct SyncWelcomeView: View {
                     }
                 } else {
                     WideButton(title: "Get Started", action: done)
-                    if model.status.hasStore { WideButton(title: "Join Another Device", isProminent: false) { sheet = .join } }
+                    if model.status.hasStore || model.status.mayUseFolder { WideButton(title: "Join Another Device", isProminent: false) { sheet = .join } }
                 }
                 FootNote(text: note).padding(.top, 8)
             }

@@ -101,9 +101,10 @@ public struct SyncView<Questions: View, Options: View>: View {
                     Button { SystemSettings.openCloud() } label: { Text("Open Settings").onTint() }.buttonStyle(.borderedProminent)
                 }
             }
+            anotherPlace()
         } else if let left = model.status.turnedOff, model.foundLibrary != false {
             Section {
-                Hero(symbol: "icloud", title: "Sync is off", text: turnedOffText(left)) {
+                Hero(symbol: model.status.folder == nil ? "icloud" : "folder", title: "Sync is off", text: turnedOffText(left)) {
                     Button { sheet = left == .alone ? .recover : .join } label: { Text(left == .alone ? "Use Recovery Code" : "Join Another Device").onTint() }
                         .buttonStyle(.borderedProminent)
                 }
@@ -112,17 +113,23 @@ public struct SyncView<Questions: View, Options: View>: View {
                 if left == .alone { joinRow } else { recoveryRow }
                 Row(title: "Start a New Library", detail: "If you have neither another device nor the code", symbol: "plus") { sheet = .turnOn }
             }
+            anotherPlace("For a new library, such as in a folder")
         } else {
             Section {
                 Hero(symbol: "icloud", title: "Sync is off", text: offText) {
                     Button { sheet = .turnOn } label: { Text("Turn On Sync").onTint() }.buttonStyle(.borderedProminent)
                 }
             }
+            anotherPlace()
             Section("Already syncing?") {
                 joinRow
                 recoveryRow
             }
         }
+    }
+
+    @ViewBuilder private func anotherPlace(_ detail: String = "Such as a folder in iCloud Drive") -> some View {
+        if model.status.mayUseFolder { Section { Row(title: "Use Another Place", detail: detail, symbol: "folder") { sheet = .turnOnElsewhere } } }
     }
 
     private var joinRow: some View {
@@ -131,22 +138,29 @@ public struct SyncView<Questions: View, Options: View>: View {
 
     private func turnedOffText(_ left: TurnedOff) -> String {
         let here = "You turned it off on this \(device). Your \(app.content) \(app.isPlural ? "stay" : "stays") here, but changes don’t reach "
-        return here + (left == .alone ? "iCloud. To sync again, use your recovery code." : "your other devices. To sync again, join one of them.")
+        return here + (left == .alone ? "\(model.text.there). To sync again, use your recovery code." : "your other devices. To sync again, join one of them.")
     }
 
     private var offText: String {
         let size = model.status.contents?.bytes.map { " It needs about \(SyncText.size($0)) of your iCloud storage." } ?? ""
         if model.foundLibrary == true, !model.status.staysApart {
-            return "Your iCloud already has a \(app.name) library, and this \(device) isn’t in it. Join it from here. If you turn on sync instead, you have two libraries that don’t mix."
+            return "\(model.text.yoursFirst) already has a \(app.name) library, and this \(device) isn’t in it. Join it from here. If you turn on sync instead, you have two libraries that don’t mix."
         }
         let place = model.libraryPlace ?? "Your \(app.content) \(app.isOrAre) only on this \(device)."
         return "\(place) Sync brings \(app.itOrThem) to all your devices through your iCloud. It’s end-to-end encrypted, so only your devices can read it.\(size)"
     }
 
-    private var noStore: some View {
+    @ViewBuilder private var noStore: some View {
         Section {
             Hero(symbol: "icloud.slash", title: "iCloud isn’t available",
                  text: "This copy of \(app.name) can’t use iCloud, so your \(app.content) \(app.isPlural ? "stay" : "stays") on this \(device). Everything else works.") { EmptyView() }
+        }
+        if model.status.mayUseFolder {
+            anotherPlace()
+            Section("Already syncing?") {
+                joinRow
+                recoveryRow
+            }
         }
     }
 
@@ -178,6 +192,7 @@ public struct SyncView<Questions: View, Options: View>: View {
             }
             Button("Add a Device…") { sheet = .addDevice }
         } header: { Text("Devices") } footer: { Text("Only these devices can read your \(app.content).") }
+        if let folder = model.status.folder { FolderSection(model: model, folder: folder) }
         options
         storage
         Section {
@@ -210,7 +225,7 @@ public struct SyncStorageRows: View {
 }
 
 /// A row that opens something.
-private struct Row: View {
+struct Row: View {
     let title: String
     let detail: String?
     let symbol: String

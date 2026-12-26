@@ -49,11 +49,19 @@ struct JoinView: View {
             #else
             code
             #endif
+        case .place:
+            StepPage(title: "Where does your library sync?", text: "The device that showed the code says so, on its Sync page.") {
+                PlaceList(cloud: model.status.foundInCloud(model.app), folder: nil) { Task { await flow.chooseCloud() } } chooseFolder: { flow.chooseFolder() }
+                Text("A code that you scan already says it. A typed one is too short for that.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            } buttons: { EmptyView() }
+        case .folder(let folder): SameFolderPage(model: model, folder: folder, isWorking: flow.isWorking) { await flow.choose($0) }
+        case .noLibrary(let folder, let expected):
+            NoLibraryPage(model: model, folder: folder, expected: expected, isWorking: flow.isWorking) { await flow.choose($0) } lookAgain: { await flow.lookAgain() }
         case .question(let question): KeepQuestion(model: model, question: question) { flow.begin(keepingEdits: $0) }
         case .looking, .joined:
             StepPage(title: "Looking for your other device", text: "Keep the code open there.") {} buttons: { WaitingLine(text: "Waiting for the other device") }
         case .stillLooking(let groups):
-            StepPage(title: "Still looking for your other device", text: "Check that it shows this code, and that both devices are online with the same iCloud account.") {
+            StepPage(title: "Still looking for your other device", text: "Check that it shows this code, and that both devices are online \(model.status.folder == nil ? "with the same iCloud account" : "and use the same folder").") {
                 CodeGroups(groups: groups, columns: 5, font: .callout)
             } buttons: {
                 WaitingLine(text: "Waiting for the other device")
@@ -165,6 +173,7 @@ struct AddDeviceView: View {
                 .frame(maxWidth: .infinity)
                 .padding(14)
                 .cardBackground()
+                if let folder = model.status.folder { FolderCard(label: "It also needs this folder", name: folder.name, location: folder.location) }
             } buttons: {
                 WaitingLine(text: "Waiting for the new device")
                 FootNote(text: "The code works once, for 10 minutes.")

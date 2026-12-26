@@ -51,6 +51,7 @@ final class NotesService: SyncService, @unchecked Sendable {
     let engine: SyncEngine
     let store: TestStore
     var cloud: CloudKitObjectStore? { nil }
+    let places: SyncPlaceStore?
     var hasStore = true
     var reloads = 0
     var startedAgain = 0
@@ -60,7 +61,7 @@ final class NotesService: SyncService, @unchecked Sendable {
     var shownPhase: SyncEngine.Phase?
     var phase: SyncEngine.Phase { get async { if let shownPhase { shownPhase } else { await engine.phase } } }
 
-    init(_ engine: SyncEngine, _ store: TestStore) { (self.engine, self.store) = (engine, store) }
+    init(_ engine: SyncEngine, _ store: TestStore, _ places: SyncPlaceStore? = nil) { (self.engine, self.store, self.places) = (engine, store, places) }
 
     func contents() async -> SyncContents? {
         let count = ((try? await engine.entities()) ?? []).count
@@ -103,13 +104,14 @@ struct TestPlace {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("SyncKitUITests-\(UUID().uuidString)")
     let clock = TestClock()
 
-    func device(_ name: String, kind: String = "iphone", confirms: Bool = true) throws -> TestDevice {
+    func device(_ name: String, kind: String = "iphone", confirms: Bool = true, mayUseFolder: Bool = false) throws -> TestDevice {
         let store = TestStore(folder.appendingPathComponent("store")), clock = clock
         try FileManager.default.createDirectory(at: folder.appendingPathComponent("store"), withIntermediateDirectories: true)
-        let engine = try SyncEngine(app: SyncApp(id: "test.notes"), folder: folder.appendingPathComponent(name), store: store, secrets: MemorySecrets(),
-                                    deviceName: name, deviceKind: kind, usesEnclave: false) { clock.now }
-        let service = NotesService(engine, store)
         let defaults = try #require(UserDefaults(suiteName: "SyncKitUITests-\(UUID().uuidString)"))
+        let places = mayUseFolder ? SyncPlaceStore(cloud: store, folderName: "Notes Sync", reach: LocalFolderReach(), defaults: defaults) : nil
+        let engine = try SyncEngine(app: SyncApp(id: "test.notes"), folder: folder.appendingPathComponent(name), store: places ?? store, secrets: MemorySecrets(),
+                                    deviceName: name, deviceKind: kind, usesEnclave: false) { clock.now }
+        let service = NotesService(engine, store, places)
         let model = SyncModel(app: notes, service: service, defaults: defaults, device: SyncText.noun(kind), pairingInterval: .milliseconds(20),
                               clock: { clock.now }) { _ in confirms }
         return TestDevice(model: model, service: service, store: store)

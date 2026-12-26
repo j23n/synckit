@@ -11,13 +11,16 @@ struct NewCodeView: View {
     let close: @MainActor (Bool) -> Void
     @State private var flow: NewCodeFlow
 
-    init(model: SyncModel, purpose: NewCodeFlow.Purpose, code: RecoveryCode = RecoveryCode(), join: @escaping () -> Void = {}, typeAgain: @escaping () -> Void = {},
+    init(model: SyncModel, purpose: NewCodeFlow.Purpose, usesFolder: Bool = false, code: RecoveryCode = RecoveryCode(), join: @escaping () -> Void = {}, typeAgain: @escaping () -> Void = {},
          close: @escaping @MainActor (Bool) -> Void) {
         (self.model, self.join, self.typeAgain, self.close) = (model, join, typeAgain, close)
-        _flow = State(initialValue: NewCodeFlow(model, purpose, code: code))
+        _flow = State(initialValue: NewCodeFlow(model, purpose, usesFolder: usesFolder, code: code))
     }
 
     private var app: SyncAppInfo { model.app }
+
+    /// Until sync is on, the folder that was used last may still be there.
+    private var paper: SyncText { flow.purpose == .turnOn && !flow.usesFolder ? SyncText(app: app, device: model.device) : model.text }
 
     private var title: String {
         switch flow.purpose {
@@ -50,8 +53,8 @@ struct NewCodeView: View {
                 CodeGroups(groups: flow.code.groups, columns: 2)
                 HStack(spacing: 10) {
                     Button { RecoveryPaper.copy(flow.code) } label: { Text("Copy").frame(maxWidth: .infinity) }
-                    Button { RecoveryPaper.print(flow.code, app: app) } label: { Text("Print").frame(maxWidth: .infinity) }
-                    ShareLink(item: RecoveryPaper.text(flow.code, app: app)) { Text("Share…").frame(maxWidth: .infinity) }
+                    Button { RecoveryPaper.print(flow.code, paper) } label: { Text("Print").frame(maxWidth: .infinity) }
+                    ShareLink(item: RecoveryPaper.text(flow.code, paper)) { Text("Share…").frame(maxWidth: .infinity) }
                 }
                 .buttonStyle(.bordered).fontWeight(.semibold)
             }
@@ -70,7 +73,7 @@ struct NewCodeView: View {
         .sheetTitle(title)
         .toolbar { CloseButton { close(false) } }
         .interactiveDismissDisabled(flow.isWorking || flow.isSaved)
-        .alert("Your iCloud already has a library", isPresented: $flow.foundLibrary) {
+        .alert("\(paper.yoursFirst) already has a library", isPresented: $flow.foundLibrary) {
             Button("Join Another Device", action: join)
             Button("Keep Them Apart") { Task { await flow.use(besidesOthers: true) } }
             Button("Cancel", role: .cancel) {}
@@ -148,7 +151,7 @@ struct RecoverView: View {
             .toolbar { CloseButton { flow.cancel(); close(false) } }
             .interactiveDismissDisabled(flow.step == .working)
             .errorAlert($flow.error)
-            .confirmationDialog("iCloud doesn’t show everything yet", isPresented: $flow.isIncomplete, titleVisibility: .visible) {
+            .confirmationDialog("\(model.text.thereFirst) doesn’t show everything yet", isPresented: $flow.isIncomplete, titleVisibility: .visible) {
                 Button("Go On Without It", role: .destructive) { flow.recover(acceptingLosses: true) }
                 Button("Try Again Later", role: .cancel) {}
             } message: { Text("Some of what your devices wrote is missing. It may arrive in a few minutes. If you go on now, it’s lost.") }
@@ -158,6 +161,8 @@ struct RecoverView: View {
 
     @ViewBuilder private var page: some View {
         switch flow.step {
+        case .place: PlacePage(model: model, flow: flow)
+        case .noLibrary(let folder): NoLibraryPage(model: model, folder: folder, isWorking: flow.isLooking) { await flow.choose($0) } lookAgain: { await flow.lookAgain() }
         case .code:
             StepPage(title: "Enter your recovery code", text: "You saved it when you turned on sync. It has 8 groups of 4 characters.") {
                 CodeField(label: "Recovery code", example: "XXXX XXXX XXXX XXXX …", text: $flow.typed)
@@ -220,6 +225,24 @@ struct RecoverView: View {
     private func added(_ device: SyncDevice) -> String { DeviceView.synced(device, now: model.clock()) }
 }
 
+/// Whether the library is in iCloud or in a folder.
+private struct PlacePage: View {
+    let model: SyncModel
+    let flow: RecoverFlow
+    @State private var isPicking = false
+
+    var body: some View {
+        StepPage(title: "Where is your library?", text: "It’s where your lost devices synced.") {
+            PlaceList(cloud: model.status.foundInCloud(model.app), folder: model.status.folderName.map { "With one called “\($0)” in it" }, hasCloud: model.status.hasStore) {
+                Task { await flow.chooseCloud() }
+            } chooseFolder: { isPicking = true }
+                .disabled(flow.isLooking)
+            Text("Choose the folder first. Then you enter the recovery code.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        } buttons: { if flow.isLooking { WaitingLine(text: "Looking in the folder") } }
+            .folderPicker(isPresented: $isPicking) { await flow.choose($0) }
+    }
+}
+
 /// Settles it when devices removed each other, or when the recovery code was
 /// changed on two of them at once.
 struct SettleView: View {
@@ -280,9 +303,14 @@ struct SettleView: View {
 /// The recovery code outside the app.
 @MainActor
 enum RecoveryPaper {
-    static func text(_ code: RecoveryCode, app: SyncAppInfo) -> String {
+    static func text(_ code: RecoveryCode, _ words: SyncText) -> String {
+        let app = words.app
         let rows = [code.groups.prefix(4), code.groups.suffix(4)].map { $0.joined(separator: "   ") }.joined(separator: "\n\n")
-        return "\(app.name) recovery code\n\n\(rows)\n\nIf you lose all your devices, install \(app.name) on a new one that is signed in to your iCloud, choose Join Another Device, then I Don’t Have Another Device."
+        return "\(app.name) recovery code\n\n\(rows)\n\nIf you lose all your devices, install \(app.name) on a new one that \(place(words.folder)), choose Join Another Device, then I Don’t Have Another Device."
+    }
+
+    private static func place(_ folder: SyncFolder?) -> String {
+        folder.map { "can open the folder “\($0.name)” (\($0.location))" } ?? "is signed in to your iCloud"
     }
 
     /// Keeps the code off other devices' clipboards, and out of clipboard
@@ -298,10 +326,10 @@ enum RecoveryPaper {
         #endif
     }
 
-    static func print(_ code: RecoveryCode, app: SyncAppInfo) {
+    static func print(_ code: RecoveryCode, _ words: SyncText) {
         #if os(macOS)
         let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 460, height: 600))
-        view.string = text(code, app: app)
+        view.string = text(code, words)
         view.font = .monospacedSystemFont(ofSize: 14, weight: .regular)
         view.textColor = .black
         let operation = NSPrintOperation(view: view)
@@ -309,7 +337,7 @@ enum RecoveryPaper {
         operation.run()
         #else
         let controller = UIPrintInteractionController.shared
-        let formatter = UISimpleTextPrintFormatter(text: text(code, app: app))
+        let formatter = UISimpleTextPrintFormatter(text: text(code, words))
         formatter.font = .monospacedSystemFont(ofSize: 14, weight: .regular)
         formatter.perPageContentInsets = UIEdgeInsets(top: 72, left: 72, bottom: 72, right: 72)
         controller.printFormatter = formatter

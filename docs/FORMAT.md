@@ -122,7 +122,7 @@ A document refers to a blob in a root field `blob.<name>`, such as `blob.origina
 - `writer` is the device ID it was added under, `random` a lowercase UUID, and `size` the content's length in bytes, in decimal.
 - The content is cut into chunks of 4 MiB − 4 bytes, the last one shorter. An empty blob has one empty chunk. `hash` is the SHA-256 of the chunks' SHA-256 hashes, joined, in hex.
 
-Chunk `k`, from 1, is the object `blob/<writer>/<id>/<k>`. `id` is the first 16 bytes of the SHA-256 of the reference's text, in hex. So a made-up reference with the `random` of someone's blob, but another size or hash, names other objects, and whatever becomes of it leaves theirs alone. A blob of more than one chunk also has `/0`, the chunks' hashes joined, which goes up first, so a reader can check each chunk as it arrives.
+Chunk `k`, from 1, is the object `blob/<writer>/<id>/<k>`. `id` is the first 16 bytes of the SHA-256 of the reference's text, in hex. So a made-up reference with the `random` of someone's blob, but another size or hash, names other objects, and whatever becomes of it leaves theirs alone. A blob of more than one chunk also has `/0`, the chunks' hashes joined, which goes up before the chunks or together with the first ones, so a reader can check each chunk as it arrives.
 
 - Blob objects are sealed like all others but not signed. The reference is in a signed document, and its hash vouches for the content.
 - A blob never changes. Changing a file adds a new one.
@@ -547,7 +547,7 @@ Deleted objects may stay with the store for a while; iCloud Drive keeps some for
 - **A `lastLog` that a stolen device made up** for its old ID can be a log that nobody has. Every device then reports that ID as one it can't read to the end, for good, and recovering needs the person to accept the loss.
 - **A photo of an entity with a natural key** goes with it. Deleting such an entity deletes its `blob.*` fields too, so an edit made at the same time brings it back without them.
 - **Undo** can't bring back a blob that was collected on every device that had its file.
-- **Size.** Every device has every entity, and every snapshot holds all of them. An edit that makes a document 100 MB or bigger is refused. So is one that brings it over about a million operations, where each character typed into a text is one, and the history counts too. What several devices added at once may come to twice that together. Beyond it, each device leaves something out and says so ("Histories"). Such an entity takes up its space for good, also deleted, and one with a natural key can't be used again. Blobs go up one chunk at a time.
+- **Size.** Every device has every entity, and every snapshot holds all of them. An edit that makes a document 100 MB or bigger is refused. So is one that brings it over about a million operations, where each character typed into a text is one, and the history counts too. What several devices added at once may come to twice that together. Beyond it, each device leaves something out and says so ("Histories"). Such an entity takes up its space for good, also deleted, and one with a natural key can't be used again. Blobs go up a few chunks at a time.
 
 ## Differences from the first design
 

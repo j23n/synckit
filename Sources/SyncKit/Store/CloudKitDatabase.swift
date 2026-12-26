@@ -16,8 +16,6 @@ extension CloudKitObjectStore {
 /// place of `/`. Object names have no `.`.
 actor CloudKitDatabase: CloudDatabase {
     private static let type = "SealedObject"
-    /// A record holds up to 1 MB. Anything larger goes in an asset.
-    private static let inlineLimit = 200_000
     /// CloudKit takes a request without a configuration for one that can wait,
     /// and sends it when it suits the system.
     private static let soon: CKOperation.Configuration = {
@@ -55,24 +53,38 @@ actor CloudKitDatabase: CloudDatabase {
         }
     }
 
-    func save(_ name: String, _ data: Data) async throws {
-        let id = id(name)
-        var file: URL?
-        defer { if let file { try? FileManager.default.removeItem(at: file) } }
-        if data.count > Self.inlineLimit {
-            // Sealed already.
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            file = url
-            try data.write(to: url)
-        }
-        let asset = file
-        try await attempt { database in
-            let record = CKRecord(recordType: Self.type, recordID: id)
-            if let asset { record["file"] = CKAsset(fileURL: asset) } else { record["data"] = data }
-            // Fails when the record exists, because a new one has no change tag.
-            let (saved, _) = try await database.modifyRecords(saving: [record], deleting: [], savePolicy: .ifServerRecordUnchanged, atomically: true)
-            for result in saved.values { _ = try result.get() }
-        }
+    func save(_ objects: [NewObject]) async throws -> [(any Error)?] {
+        let ids = objects.map { id($0.name) }, folder = FileManager.default.temporaryDirectory
+        let assets = objects.map { $0.data.count > CloudKitObjectStore.inlineLimit ? folder.appendingPathComponent(UUID().uuidString) : nil }
+        defer { for case let file? in assets { try? FileManager.default.removeItem(at: file) } }
+        // Sealed already.
+        for case (let object, let file?) in zip(objects, assets) { try object.data.write(to: file) }
+        do {
+            return try await database.configuredWith(configuration: Self.soon) { database in
+                let records = objects.indices.map { index in
+                    let record = CKRecord(recordType: Self.type, recordID: ids[index])
+                    if let file = assets[index] { record["file"] = CKAsset(fileURL: file) } else { record["data"] = objects[index].data }
+                    return record
+                }
+                // Fails when a record exists, because a new one has no change
+                // tag. The others are saved all the same.
+                let (saved, _) = try await database.modifyRecords(saving: records, deleting: [], savePolicy: .ifServerRecordUnchanged, atomically: false)
+                return ids.map { id in
+                    switch saved[id] {
+                    case .success?: nil
+                    case .failure(let error)?: Self.translateSaving(error)
+                    case nil: CloudError.unavailable("iCloud didn't answer")
+                    }
+                }
+            }
+        } catch { throw Self.translateSaving(error) }
+    }
+
+    /// Says how long to wait, which only the store does for what it saves.
+    private static func translateSaving(_ error: any Error) -> any Error {
+        guard let error = error as? CKError else { return error }
+        if error.code == .limitExceeded { return CloudError.tooLarge }
+        return error.retryAfterSeconds.map { CloudError.busy($0) } ?? translate(error)
     }
 
     func fetch(_ name: String) async throws -> Data {

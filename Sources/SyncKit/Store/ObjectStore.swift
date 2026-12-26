@@ -17,6 +17,14 @@ public protocol ObjectStore: Sendable {
     /// that can't tell (iCloud Drive) may let two writers race; the format
     /// allows for it.
     func create(_ name: String, _ data: Data) async throws
+    /// Creates several objects at once, and returns for each, in the same
+    /// order, what ``create(_:_:)`` would have. One that fails holds up no
+    /// other. Without its own answer, one after another until the store can't
+    /// be reached.
+    func create(_ objects: [NewObject]) async -> [Result<Void, any Error>]
+    /// How much fits into one call of ``create(_:)-([NewObject])``. Without its
+    /// own answer, one object. A store that wraps another one passes both on.
+    func batchLimit() async throws -> BatchLimit
     /// Does nothing when the object is already gone.
     func delete(_ name: String) async throws
     /// Whether an object is safe with the store, so that it outlives this
@@ -35,7 +43,48 @@ public protocol ObjectStore: Sendable {
     func isConfirmed(_ name: String) async throws -> Bool
 }
 
+/// An object that is to go into a store.
+public struct NewObject: Sendable, Equatable {
+    public var name: String
+    public var data: Data
+
+    public init(_ name: String, _ data: Data) { (self.name, self.data) = (name, data) }
+}
+
+/// How many objects a store takes at once, and how many bytes in all. One
+/// object alone may be larger. A store far away takes about as long for one
+/// small object as for many together.
+public struct BatchLimit: Sendable, Equatable {
+    public var count: Int
+    public var bytes: Int
+
+    public init(count: Int, bytes: Int) { (self.count, self.bytes) = (count, bytes) }
+
+    public static let one = BatchLimit(count: 1, bytes: 0)
+}
+
 extension ObjectStore {
+    public func batchLimit() async throws -> BatchLimit { .one }
+
+    public func create(_ objects: [NewObject]) async -> [Result<Void, any Error>] {
+        var results: [Result<Void, any Error>] = [], stop: (any Error)?
+        for object in objects {
+            if let stop {
+                results.append(.failure(stop))
+                continue
+            }
+            do {
+                try await create(object.name, object.data)
+                results.append(.success(()))
+            } catch {
+                results.append(.failure(error))
+                if case ObjectStoreError.alreadyExists = error { continue }
+                stop = error
+            }
+        }
+        return results
+    }
+
     public func isStored(_ name: String) async throws -> Bool { true }
     public func isConfirmed(_ name: String) async throws -> Bool { try await isStored(name) }
 
@@ -242,6 +291,8 @@ struct VaultStore: ObjectStore {
 
     func get(_ name: String) async throws -> Data { try await base.get(stored(name)) }
     func create(_ name: String, _ data: Data) async throws { try await base.create(stored(name), data) }
+    func create(_ objects: [NewObject]) async -> [Result<Void, any Error>] { await base.create(objects.map { NewObject(stored($0.name), $0.data) }) }
+    func batchLimit() async throws -> BatchLimit { try await base.batchLimit() }
     func delete(_ name: String) async throws { try await base.delete(stored(name)) }
     func isStored(_ name: String) async throws -> Bool { try await base.isStored(stored(name)) }
     func isConfirmed(_ name: String) async throws -> Bool { try await base.isConfirmed(stored(name)) }

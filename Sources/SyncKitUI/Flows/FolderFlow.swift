@@ -26,7 +26,8 @@ final class FolderFlow {
 
     @ObservationIgnored private let model: SyncModel
 
-    init(_ model: SyncModel, step: Step = .place) { (self.model, self.step) = (model, step) }
+    /// Without a `step`, it begins with the list of places, if there are several.
+    init(_ model: SyncModel, step: Step? = nil) { (self.model, self.step) = (model, step ?? (model.status.hasSeveralPlaces ? .place : .about)) }
 
     func chooseFolder() { step = .about }
     func choosePlace() { step = .place }

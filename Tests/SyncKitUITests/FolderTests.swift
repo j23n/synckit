@@ -182,7 +182,10 @@ struct FolderTests {
         await mac.model.start()
         #expect(mac.model.offersSync && mac.model.turnOnSheet == .turnOnElsewhere)
         #expect(!mac.model.status.hasStore && mac.cards.isEmpty)
-        await FolderFlow(mac.model).choose(try folder("Music"))
+        // There's no list with a folder alone in it.
+        let elsewhere = FolderFlow(mac.model)
+        #expect(elsewhere.step == .about)
+        await elsewhere.choose(try folder("Music"))
         // It has a store now, and still no iCloud.
         #expect(mac.model.status.hasStore && !mac.model.status.hasCloud)
         let on = NewCodeFlow(mac.model, .turnOn, usesFolder: true)

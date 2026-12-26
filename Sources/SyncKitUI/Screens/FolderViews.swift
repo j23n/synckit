@@ -163,7 +163,7 @@ struct TurnOnElsewhereView: View {
                 ])
             } buttons: {
                 ChooseFolderButton(title: "Choose a Folder", isWorking: flow.isWorking) { await flow.choose($0) }
-                WideButton(title: "Choose Another Place", isProminent: false) { flow.choosePlace() }
+                if model.status.hasSeveralPlaces { WideButton(title: "Choose Another Place", isProminent: false) { flow.choosePlace() } }
             }
         case .check(let folder):
             StepPage(title: "Use this folder?", text: "\(app.name) makes a folder of its own in it, called “\(folder.name)”.") {

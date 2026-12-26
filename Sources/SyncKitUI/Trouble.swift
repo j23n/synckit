@@ -53,6 +53,8 @@ struct SyncStatus: Sendable, Equatable {
     var hasStore = true
     /// Whether this build can use iCloud. One that can't may still have a folder.
     var hasCloud = true
+    /// Whether there is more than a folder to choose.
+    var hasSeveralPlaces: Bool { hasCloud }
     /// Whether the app lets the person sync through a folder.
     var mayUseFolder = false
     /// What the app calls its own folder there.

@@ -512,6 +512,8 @@ private func names(_ device: TestDevice) async -> Set<String> { Set(await device
         #expect(mac.engine.isOnDevice(reference))
         try await mac.engine.edit(album) { try $0.delete(obj: .ROOT, key: "blob.p") }
         try await mac.restart()
+        // That happens beside everything else.
+        for _ in 0..<500 where mac.engine.isOnDevice(reference) { try await Task.sleep(for: .milliseconds(20)) }
         #expect(!mac.engine.isOnDevice(reference))
     }
 

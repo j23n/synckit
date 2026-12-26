@@ -157,7 +157,8 @@ struct TurnOnElsewhereView: View {
                 PointsCard(points: [
                     ("lock", "Encrypted first", "The folder holds files that only your devices can read."),
                     ("folder", "Same folder everywhere", "You choose it once on each device."),
-                    ("clock", "Mostly while the app is open", "iCloud can tell \(app.name) about changes at any time. A folder can’t."),
+                    ("clock", "Mostly while the app is open",
+                     model.status.hasCloud ? "iCloud can tell \(app.name) about changes at any time. A folder can’t." : "A folder can’t tell \(app.name) that something changed."),
                     ("exclamationmark.triangle", "Leave its files alone", "If you change or delete them, your other devices may miss something."),
                 ])
             } buttons: {
@@ -170,7 +171,13 @@ struct TurnOnElsewhereView: View {
                     FolderRow(name: folder.picked.isEmpty ? folder.place ?? "" : folder.picked, location: folder.picked.isEmpty ? "" : folder.place ?? "")
                     if let bytes = model.status.contents?.bytes {
                         Divider()
-                        LabeledContent("Room needed", value: SyncText.size(bytes))
+                        // A labeled content on a Mac keeps the two side by side.
+                        HStack {
+                            Text("Room needed")
+                            Spacer()
+                            Text(SyncText.size(bytes)).foregroundStyle(.secondary)
+                        }
+                        .accessibilityElement(children: .combine)
                     }
                 }
                 .padding(16)

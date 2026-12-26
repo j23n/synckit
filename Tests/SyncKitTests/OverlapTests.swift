@@ -393,9 +393,12 @@ import Testing
     @Test func deletingWithoutAVaultFreesTheFiles() async throws {
         let mac = try TestVault().device("Mac"), photo = try #require(EntityID.random(kind: "photo"))
         let reference = try await mac.engine.attach(mac.file(1000), to: photo, as: "original")
+        let kept = try await mac.engine.attach(mac.file(1000), to: entityID("person:ada"), as: "avatar")
         try await mac.engine.delete(photo)
         try await mac.restart()
-        #expect(!mac.engine.isOnDevice(reference))
+        // That happens beside everything else.
+        for _ in 0..<500 where mac.engine.isOnDevice(reference) { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(!mac.engine.isOnDevice(reference) && mac.engine.isOnDevice(kept))
     }
 
     @Test func aFolderOpensOnce() async throws {

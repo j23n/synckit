@@ -14,6 +14,39 @@ extension SyncEngine {
         return try body(entity.document)
     }
 
+    /// Reads many entities, several at the same time, such as when an app works
+    /// out everything it shows. Pass them in the order of ``entities(kind:)``,
+    /// which is the fastest.
+    ///
+    /// The results are in the order of `ids`: `nil` when there is none, or it
+    /// was deleted. Edits go on meanwhile. An entity that is edited may be read
+    /// before or after that, so read it again.
+    public nonisolated func readAll<T: Sendable>(_ ids: [EntityID], _ body: @escaping @Sendable (EntityID, Document) throws -> T) async throws -> [T?] {
+        guard !ids.isEmpty else { return [] }
+        let parts = Parts(count: ids.count), main = main
+        let readers = min(ProcessInfo.processInfo.activeProcessorCount, (ids.count + Parts.size - 1) / Parts.size)
+        return try await withThrowingTaskGroup(of: [(start: Int, values: [T?])].self) { group in
+            for _ in 0..<max(1, readers) {
+                group.addTask {
+                    let reader = try main.reader()
+                    defer { reader.close() }
+                    var result: [(start: Int, values: [T?])] = []
+                    while let part = parts.next() {
+                        try Task.checkCancellation()
+                        result.append((part.lowerBound, try ids[part].map { id in
+                            guard let entity = try reader.entity(id), !entity.isDead else { return nil }
+                            return try body(id, entity.document)
+                        }))
+                    }
+                    return result
+                }
+            }
+            var all: [(start: Int, values: [T?])] = []
+            for try await some in group { all += some }
+            return all.sorted { $0.start < $1.start }.flatMap(\.values)
+        }
+    }
+
     /// Changes an entity, and creates it when there is none. All of `change`
     /// is saved, or nothing when it throws. A new entity that `change` leaves
     /// empty isn't created.
@@ -253,5 +286,23 @@ extension SyncEngine {
         try replica.save(entity)
         let isDead = entity.isDead
         if isChanged, !(isDead && (wasDead || known == nil)) { try replica.noteChange(id, isRevived: wasDead && !isDead) }
+    }
+}
+
+/// Hands out the parts of a list to whoever is free.
+private final class Parts: @unchecked Sendable {
+    static let size = 64
+    private let lock = NSLock()
+    private let count: Int
+    private var start = 0
+
+    init(count: Int) { self.count = count }
+
+    func next() -> Range<Int>? {
+        lock.withLock {
+            guard start < count else { return nil }
+            defer { start += Self.size }
+            return start..<min(start + Self.size, count)
+        }
     }
 }

@@ -221,7 +221,7 @@ public actor SyncEngine {
             }
         }
         try Self.freeWhatIsGone(main, in: folder)
-        Self.sweepBlobs(folder: folder, main, besides: [])
+        Task(priority: .utility) { [weak self] in await self?.sweepBlobsAside() }
     }
 
     /// Lets go of the folder, so that another engine can open it. Don't use

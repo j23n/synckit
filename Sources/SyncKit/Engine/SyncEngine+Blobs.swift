@@ -20,14 +20,30 @@ extension SyncEngine {
     /// `attaching` are those that nothing refers to yet.
     /// What it can't delete now goes another time.
     static func sweepBlobs(folder: URL, _ replica: Replica, besides attaching: Set<String>) {
-        guard let blobs = try? replica.referencedBlobs() + replica.droppedBlobs().map(\.blob),
-              let names = try? FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("blobs").path) else { return }
-        let known = Set(blobs.compactMap { BlobReference($0)?.fileName }).union(attaching)
-        for name in names
-            where !known.contains(name.hasSuffix(".part") ? String(name.dropLast(5)) : name) {
-            try? FileManager.default.removeItem(at: blobFile(folder, name))
-        }
+        guard let blobs = try? replica.knownBlobs() else { return }
+        for name in leftovers(among: files(in: folder), blobs, besides: attaching) { try? FileManager.default.removeItem(at: blobFile(folder, name)) }
     }
+
+    private static func files(in folder: URL) -> [String] {
+        (try? FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("blobs").path)) ?? []
+    }
+
+    private static func leftovers(among files: [String], _ blobs: [String], besides attaching: Set<String> = []) -> [String] {
+        let known = Set(blobs.compactMap { BlobReference($0)?.fileName }).union(attaching)
+        return files.filter { !known.contains($0.hasSuffix(".part") ? String($0.dropLast(5)) : $0) }
+    }
+
+    /// The same after the start, beside everything else, because it takes a
+    /// second or more with many blobs. There are seldom any leftovers. If there
+    /// may be, it looks again while nothing can be attached.
+    nonisolated func sweepBlobsAside() async {
+        let files = Self.files(in: folder)
+        guard !files.isEmpty, let blobs = try? await knownBlobs(), !Self.leftovers(among: files, blobs).isEmpty else { return }
+        await sweepBlobs()
+    }
+
+    private func knownBlobs() throws -> [String] { try main.knownBlobs() }
+    private func sweepBlobs() { Self.sweepBlobs(folder: folder, main, besides: attaching) }
 
     // MARK: Adding and finding
 
@@ -106,7 +122,7 @@ extension SyncEngine {
 
     /// Whether the blob's content is on this device.
     public nonisolated func isOnDevice(_ reference: BlobReference) -> Bool {
-        FileManager.default.fileExists(atPath: file(reference).url.path)
+        FileManager.default.fileExists(atPath: Self.blobFile(folder, reference.fileName).path)
     }
 
     /// The blob's content on this device, or the part of it in `range`, such

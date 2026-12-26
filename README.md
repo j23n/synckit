@@ -45,6 +45,8 @@ try await engine.uploadBlobs()
 
 **Sending files.** `uploadBlobs()` sends the small ones first and several at once, and can run for hours. Call it apart from `sync()`, so that edits go out and come in meanwhile.
 
+**Reading everything.** An app that works out what it shows from all its entities when it starts reads them with `readAll(_:_:)`, several at the same time. With thousands of them, one `read(_:_:)` after the other takes many times as long.
+
 **Reading a file.** `download(_:)` fetches a blob that isn't on the device. `read(_:in:)` returns its content or a part of it, such as for a video player. `export(_:to:)` writes a copy that other apps can read, which the app deletes afterwards.
 
 **The Keychain.** `KeychainSecretStore(service:)` keeps the keys as `AfterFirstUnlockThisDeviceOnly`, not synchronized, and throws while they can't be read. A `SecretStore` of your own does the same: `read` returns `nil` only when there is no such secret, because the engine takes that as a device that lost its keys. Without the keys, the folder can't be opened, and what hadn't gone out is lost. A Mac build without a provisioning profile may not use that Keychain: a build that isn't signed, and a signed one with no entitlement that needs a profile. The store throws there. When the app has such a build that must work, pass `fallsBackToLoginKeychain: true`, and then in every build of the app: such a build keeps its secrets in the login keychain, which a backup and a new Mac get a copy of. A build with a profile moves what it finds in the login keychain into the device's Keychain, and with the fallback it leaves a note there, so that a build without a profile throws for a secret it can't see and never takes it as missing.

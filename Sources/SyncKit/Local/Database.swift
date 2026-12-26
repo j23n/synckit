@@ -27,7 +27,7 @@ enum SQLValue: Sendable, Equatable {
     init(_ data: Data?) { self = data.map(SQLValue.blob) ?? .null }
 }
 
-/// An SQLite file, encrypted by SQLCipher. Used by one actor at a time.
+/// An SQLite file, encrypted by SQLCipher. Used by one actor or task at a time.
 final class Database: @unchecked Sendable {
     private var handle: OpaquePointer?
     private var statements: [String: OpaquePointer] = [:]
@@ -50,10 +50,7 @@ final class Database: @unchecked Sendable {
         }
         let size = try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int
         let key = try key(size ?? 0 == 0)
-        let flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX
-        let status = sqlite3_open_v2(url.path, &handle, flags, nil)
-        guard status == SQLITE_OK else { throw failure(status) }
-        try unlock(with: key)
+        try connect(to: url, key, creating: true)
         try run("PRAGMA journal_mode = WAL")
         // A committed transaction must survive a power cut: a log number may
         // never be used twice.
@@ -65,7 +62,23 @@ final class Database: @unchecked Sendable {
         try run("PRAGMA secure_delete = ON")
     }
 
+    /// Only reads a file that another one has open. It sees every transaction
+    /// that was committed before a statement, and neither waits for the other.
+    init(reading url: URL, key: Data) throws {
+        try connect(to: url, key, creating: false)
+        try run("PRAGMA query_only = ON")
+    }
+
     deinit { close() }
+
+    private func connect(to url: URL, _ key: Data, creating: Bool) throws {
+        let flags = SQLITE_OPEN_READWRITE | (creating ? SQLITE_OPEN_CREATE : 0) | SQLITE_OPEN_FULLMUTEX
+        let status = sqlite3_open_v2(url.path, &handle, flags, nil)
+        guard status == SQLITE_OK else { throw failure(status) }
+        // The last connection to close holds the file for a moment.
+        sqlite3_busy_timeout(handle, 5000)
+        try unlock(with: key)
+    }
 
     private func unlock(with key: Data) throws {
         // Not through `run`, which keeps the statements it prepares.

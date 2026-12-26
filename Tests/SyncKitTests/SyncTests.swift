@@ -33,6 +33,31 @@ import Testing
         #expect(await mac.engine.phase == .off)
     }
 
+    /// More than one reader takes at a time, with deleted and unknown ones.
+    @Test func readsManyAtTheSameTime() async throws {
+        let mac = try TestVault().device("Mac"), all = (1000..<1500).map { entityID("photo:n\($0)") }
+        try await mac.engine.edit(all.map { id in (id, { try $0.put(obj: .ROOT, key: "name", value: .String(id.name)) }) }, deleting: [all[70]])
+        let ids = all + [entityID("photo:none")]
+        @Sendable func name(_ id: EntityID, _ document: Document) throws -> String? {
+            guard case .Scalar(.String(let name))? = try document.get(obj: .ROOT, key: "name") else { return nil }
+            return id.name == name ? name : nil
+        }
+        for _ in 0..<2 {
+            let names = try await mac.engine.readAll(ids, name)
+            #expect(names.count == ids.count)
+            for (index, id) in ids.enumerated() { #expect(names[index] == (index == 70 || index == 500 ? nil : .some(id.name))) }
+            // What was committed counts at once, also while they're read.
+            async let edits: Void = { for id in all.prefix(50) { try await mac.engine.edit(id) { try $0.put(obj: .ROOT, key: "seen", value: .Boolean(true)) } } }()
+            let seen = try await mac.engine.readAll(ids, name)
+            try await edits
+            #expect(seen == names)
+            #expect(try await mac.engine.readAll(Array(all.prefix(50))) { try $1.get(obj: .ROOT, key: "seen") == .Scalar(.Boolean(true)) } == Array(repeating: true, count: 50))
+            try await mac.restart()
+        }
+        #expect(try await mac.engine.readAll([], name).isEmpty)
+        await #expect(throws: Stopped.self) { try await mac.engine.readAll(ids) { _, _ in throw Stopped() } }
+    }
+
     @Test func theTestAppsGenesisHasItsFixedHash() throws {
         #expect(try testApp.genesis(entityID("note:x"))?.hash() == Fixed.genesis)
     }

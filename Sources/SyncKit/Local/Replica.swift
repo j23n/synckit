@@ -239,12 +239,23 @@ final class Replica: @unchecked Sendable {
 
     // MARK: Entities
 
-    func entity(_ id: EntityID) throws -> StoredEntity? {
+    func entity(_ id: EntityID) throws -> StoredEntity? { try Self.entity(id, in: database) }
+
+    private static func entity(_ id: EntityID, in database: Database) throws -> StoredEntity? {
         guard let row = try database.run("SELECT document, published, sent, marks FROM entities WHERE id = ?", .text(id.description)).first,
               let bytes = row[0].data else { return nil }
         return StoredEntity(id: id, document: try Document(bytes), published: row[1].data, sentIn: row[2].int ?? 0,
                             marks: try row[3].data.map { try Wire.decode([StoredEntity.Mark].self, from: $0) } ?? [])
     }
+
+    /// Reads entities beside whoever else uses the replica.
+    struct Reader {
+        fileprivate let database: Database
+        func entity(_ id: EntityID) throws -> StoredEntity? { try Replica.entity(id, in: database) }
+        func close() { database.close() }
+    }
+
+    func reader() throws -> Reader { Reader(database: try Database(reading: url, key: key.database)) }
 
     /// Call inside ``change(_:)``.
     ///
@@ -452,6 +463,9 @@ final class Replica: @unchecked Sendable {
 
     func isReferenced(_ blob: String) throws -> Bool { try !database.run("SELECT 1 FROM refs WHERE blob = ? LIMIT 1", .text(blob)).isEmpty }
     func referencedBlobs() throws -> [String] { try database.run("SELECT DISTINCT blob FROM refs ORDER BY blob").compactMap { $0[0].string } }
+
+    /// With those that nothing refers to any more.
+    func knownBlobs() throws -> [String] { try referencedBlobs() + droppedBlobs().map(\.blob) }
 
     /// Puts a blob in line to go up from its first object.
     func addUpload(_ blob: String, hashes: Data? = nil) throws {

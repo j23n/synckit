@@ -139,6 +139,10 @@ final class Replica: @unchecked Sendable {
     /// What a document may hold after an edit made here, and after merging.
     var edited = HistoryLimit.edited, merged = HistoryLimit.merged
 
+    /// The entities that were saved while a log is put together, or `nil`
+    /// while none is.
+    var savedMeanwhile: Set<EntityID>?
+
     /// - Parameter key: gives the key once nobody else can open the file. Its
     ///   parameter says whether the file is new.
     init(url: URL, key: (_ isNew: Bool) throws -> LocalKey) throws {
@@ -263,6 +267,7 @@ final class Replica: @unchecked Sendable {
     ///   devices added may be bigger together, and must not stop their logs.
     func save(_ entity: StoredEntity, isEdit: Bool = false) throws {
         precondition(database.inTransaction)
+        savedMeanwhile?.insert(entity.id)
         let id = SQLValue.text(entity.id.description), document = entity.document.save()
         guard document.count < (isEdit ? largestDocument : largestMerged) else { throw SyncError.tooLarge(entity.id) }
         try database.run(
@@ -270,6 +275,26 @@ final class Replica: @unchecked Sendable {
             SQLValue(entity.published), .integer(entity.sentIn), entity.marks.isEmpty ? .null : .blob(try Wire.encode(entity.marks)),
             .integer(entity.isDead ? 1 : 0), .integer(entity.isUnsent ? 1 : 0))
         try setReferences(entity.id, Set(entity.references.map(\.description)))
+    }
+
+    /// Notes that these went into a log of this device, as they were read. One
+    /// that was saved since then still has something to send.
+    func noteSent(_ sent: [Packer.Sent], in log: Int) throws {
+        precondition(database.inTransaction)
+        for item in sent {
+            guard savedMeanwhile?.contains(item.id) == false else {
+                guard var entity = try entity(item.id) else { continue }
+                entity.published = item.heads
+                entity.sentIn = log
+                for index in entity.marks.indices where item.tombstones.contains(entity.marks[index].tombstone) { entity.marks[index].isSent = true }
+                try save(entity)
+                continue
+            }
+            // To save the document again would take many times as long.
+            let marks = item.tombstones.map { StoredEntity.Mark(tombstone: $0, isSent: true) }
+            try database.run("UPDATE entities SET published = ?, sent = ?, marks = ?, unsent = 0, noted = NULL WHERE id = ?",
+                             .blob(item.heads), .integer(log), marks.isEmpty ? .null : .blob(try Wire.encode(marks)), .text(item.id.description))
+        }
     }
 
     /// Erases an entity with a random name, for good.
@@ -411,8 +436,14 @@ final class Replica: @unchecked Sendable {
     /// Puts every entity in the next log whole.
     func sendEverythingAgain() throws {
         precondition(database.inTransaction)
+        // Without marks, there's nothing in the document that says so. A library
+        // that was never in a vault has it all like this already.
+        try database.run("""
+            UPDATE entities SET published = NULL, unsent = 1, noted = NULL
+            WHERE marks IS NULL AND (published IS NOT NULL OR unsent = 0 OR noted IS NOT NULL)
+            """)
         // The marks' own flags are inside a blob, so go through each.
-        for id in try allIDs() {
+        for id in try ids(where: "marks IS NOT NULL") {
             guard var entity = try entity(id) else { continue }
             entity.published = nil
             for index in entity.marks.indices { entity.marks[index].isSent = false }
@@ -475,6 +506,8 @@ final class Replica: @unchecked Sendable {
     func setUpload(_ blob: String, next: Int, hashes: Data) throws {
         try database.run("UPDATE uploads SET next = ?, hashes = ? WHERE blob = ?", .integer(next), .blob(hashes), .text(blob))
     }
+    /// The blobs in line of which nothing has gone up.
+    func untouchedUploads() throws -> Set<String> { Set(try database.run("SELECT blob FROM uploads WHERE next = -1").compactMap { $0[0].string }) }
     func finishUpload(_ blob: String) throws { try database.run("DELETE FROM uploads WHERE blob = ?", .text(blob)) }
     /// The blobs still to go up, in the order they were added.
     func blobUploads() throws -> [String] { try database.run("SELECT blob FROM uploads ORDER BY rowid").compactMap { $0[0].string } }

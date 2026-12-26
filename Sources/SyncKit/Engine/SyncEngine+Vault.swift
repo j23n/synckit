@@ -113,8 +113,11 @@ extension SyncEngine {
     /// Puts the blobs whose content is here in line to go up. Call inside a
     /// change.
     func upload(where isWanted: (BlobReference) -> Bool) throws {
-        for reference in try main.referencedBlobs().compactMap({ BlobReference($0) }) where isWanted(reference) && isOnDevice(reference) {
-            try main.addUpload(reference.description)
+        // A library that was never in a vault has all of them in line.
+        let waiting = try main.untouchedUploads()
+        for blob in try main.referencedBlobs() where !waiting.contains(blob) {
+            guard let reference = BlobReference(blob), isWanted(reference), isOnDevice(reference) else { continue }
+            try main.addUpload(blob)
         }
     }
 

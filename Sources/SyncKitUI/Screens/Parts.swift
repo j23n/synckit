@@ -381,7 +381,7 @@ private struct SheetContent: View {
     var body: some View {
         NavigationStack {
             switch sheet {
-            case .turnOn: NewCodeView(model: model, purpose: .turnOn, join: { sheet = .join }, close: close)
+            case .turnOn: TurnOnView(model: model, join: { sheet = .join }, close: close)
             case .turnOnElsewhere: TurnOnElsewhereView(model: model, useCloud: { sheet = .turnOn }, join: { sheet = .join }, close: close)
             case .signIn: SignInAgainView(model: model, close: close)
             case .chooseFolder: ReplaceFolderView(model: model, close: close)

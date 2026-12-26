@@ -46,4 +46,70 @@ struct StorageTests {
         #expect(storage.details == [SyncStoragePart("Notes", bytes: 100), SyncStoragePart("Sync’s copy", bytes: 42)])
         #expect(storage.total == 142)
     }
+
+    @Test func theRoomNeededIsWhatTheAppSaysOrWhatTheLibraryTakes() async throws {
+        let mac = try place.device("Mac", kind: "mac")
+        await mac.model.refresh()
+        await mac.model.measureStorage()
+        #expect(mac.model.roomNeeded == nil)
+        try await mac.service.add("Photo")
+        mac.service.storage = [SyncStoragePart("Photos", bytes: 2_000_000_000)]
+        await mac.model.refresh()
+        await mac.model.measureStorage()
+        #expect(mac.model.roomNeeded == mac.model.storage?.total && mac.model.asksAboutRoom)
+        mac.service.bytes = 999_999_999
+        await mac.model.refresh()
+        #expect(mac.model.roomNeeded == 999_999_999 && !mac.model.asksAboutRoom)
+        mac.service.bytes = 1_000_000_000
+        await mac.model.refresh()
+        #expect(mac.model.asksAboutRoom)
+    }
+
+    @Test func aFullStorageIsSaidAboveTheLibraryToo() async throws {
+        let mac = try await place.first()
+        #expect(mac.model.fullCard == nil)
+        try await mac.service.engine.attach(Data(repeating: 7, count: 400), to: try await mac.service.add("Photo"), as: "file")
+        mac.store.fail(ObjectStoreError.unavailable(CloudKitObjectStore.storageFull))
+        await mac.model.sync()
+        #expect(mac.model.fullCard?.title == "Your iCloud storage is full")
+        #expect(mac.model.headline == SyncHeadline(mac.model.status, isSyncing: false, isPaused: true, now: place.clock.now, text: mac.model.text))
+        #expect(mac.model.headline?.title == "1 file left to upload" && mac.model.headline?.detail == "Uploads go on once there’s room.")
+        #expect(mac.model.summary.title == "Your iCloud storage is full" && mac.model.summary.detail == "1 file left to upload")
+        mac.model.hideFullCard()
+        #expect(mac.model.fullCard == nil && mac.cards == ["full"])
+        place.clock.advance(days: 8)
+        #expect(mac.model.fullCard != nil)
+        mac.store.fail(nil)
+        await mac.model.sync()
+        try await until { mac.model.status.transfers.uploadsLeft == 0 }
+        #expect(mac.model.fullCard == nil && mac.model.headline?.kind == .good)
+    }
+
+    /// Only the files are refused: small changes may still fit.
+    @Test func filesThatDontFitAreSaidInTheFirstLine() {
+        var status = SyncStatus()
+        (status.phase, status.lastSynced, status.transferTrouble, status.transfers) = (.on, place.clock.now, .storageFull, SyncTransfers(uploadsLeft: 126))
+        let headline = SyncHeadline(status, isSyncing: false, isPaused: false, now: place.clock.now, text: SyncText(app: notes, device: "Mac"))
+        #expect(headline.kind == .waits && headline.title == "126 files left to upload" && headline.detail == "Uploads go on once there’s room.")
+    }
+
+    @Test func theSummarySaysTheSameAsThePage() async throws {
+        let mac = try place.device("Mac", kind: "mac")
+        await mac.model.refresh()
+        #expect(mac.model.summary.kind == .off && mac.model.summary.title == "Sync is off" && mac.model.summary.detail == nil)
+        try await mac.service.add("Photo")
+        await mac.model.refresh()
+        #expect(mac.model.summary.detail == "Only on this Mac")
+        mac.model.libraryPlace = "Your library is in iCloud Drive."
+        #expect(mac.model.summary.detail == nil)
+
+        let other = try await TestPlace().first()
+        #expect(other.model.summary.kind == .good && other.model.summary.title == "Up to date" && other.model.summary.detail == other.model.headline?.detail)
+        other.model.appQuestions = 2
+        #expect(other.model.summary.kind == .needsPerson && other.model.summary.title == "Sync needs you" && other.model.summary.detail == "2 questions")
+        other.store.fail(ObjectStoreError.unavailable(CloudKitObjectStore.storageFull))
+        try await other.service.add("Another")
+        await other.model.sync()
+        #expect(other.model.summary.title == "Your iCloud storage is full")
+    }
 }

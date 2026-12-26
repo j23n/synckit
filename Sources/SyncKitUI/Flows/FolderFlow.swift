@@ -80,5 +80,5 @@ final class FolderFlow {
     func useAccount() { if case .account = step { step = .code } }
 
     /// Whether what's here doesn't fit into the account.
-    var isTooSmall: Bool { if let roomLeft, let bytes = model.status.contents?.bytes { roomLeft < bytes } else { false } }
+    var isTooSmall: Bool { if let roomLeft, let bytes = model.roomNeeded { roomLeft < bytes } else { false } }
 }

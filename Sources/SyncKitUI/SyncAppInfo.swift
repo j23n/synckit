@@ -53,7 +53,9 @@ public struct SyncAppInfo: Sendable, Equatable {
 public struct SyncContents: Sendable, Equatable {
     /// Such as `212 songs and 9 playlists`.
     public var text: String
-    /// How much iCloud storage it needs, if the app can tell.
+    /// How much iCloud storage it needs. Without it, the screens say what the
+    /// library takes on this device. An app whose ``SyncService/ownStorage()``
+    /// has something that doesn't sync, such as backups, gives the size here.
     public var bytes: Int64?
 
     public init(_ text: String, bytes: Int64? = nil) {

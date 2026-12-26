@@ -175,19 +175,30 @@ await model.syncWithFiles()   // when a push arrives in the background, before t
 | Screen | Where it goes |
 | --- | --- |
 | `SyncWelcomeView` | The first launch. The app decides when, and never shows it on a device that has something. |
-| `SyncOfferView` | Above the library. A card that offers sync once there is something to lose. Not Now hides it for 30 days. |
+| `SyncOfferView` | Above the library. A card that offers sync once there is something to lose. Not Now hides it for 30 days. While the storage is full, it says so there, and Not Now hides that for 7 days. |
 | `SyncProgressView` | Above the library, while a device fetches it. |
 | `SyncArrivalView` | In place of the library while `isGettingLibrary`, in an app that shows it only once all of it is there. |
 | `SyncView` | A page of the settings or of a sidebar. `wayToSync` tells the person how to find it. |
 | `SyncOpeningFailureView` | When `SyncEngine.init` throws. In an app that keeps the library in files of its own, too, set `SyncAppInfo.keepsOwnLibrary`: it then says that only sync doesn't work. |
 
-`badge` counts what needs the person, for a dot on the way to `SyncView`. `headline` is that page's first line, such as “Up to date”, “126 files left to upload” or why the last sync didn't work, and `transfers` has the numbers, for a sidebar. `.syncTurnOnSheet(_:isPresented:)` opens the steps that turn on sync from a button of the app's own. The accent color is the app's `tint`. White text on a light one reads poorly, so the environment's `syncTextOnTint` gives the prominent buttons another color.
+`badge` counts what needs the person, for a dot on the way to `SyncView`. `headline` is that page's first line, such as “Up to date”, “126 files left to upload” or why the last sync didn't work, and `transfers` has the numbers. `SyncStatusRow` shows how sync is outside that page, in a sidebar or in the settings, and `summary` has its words. `.syncTurnOnSheet(_:isPresented:)` opens the steps that turn on sync from a button of the app's own. The accent color is the app's `tint`. White text on a light one reads poorly, so the environment's `syncTextOnTint` gives the prominent buttons another color.
 
 **The rules.** The app holds the library, and never asks where to keep it. Sync is off until the person turns it on, and goes through iCloud unless they choose another place. Importing copies files in, as often as the person wants, and has nothing to do with sync.
 
+**The same in every app.** An app has no text, screen or button of its own for what is here. That's how the sync flow stays the same in all of them:
+
+- `SyncWelcomeView` on the first launch, `SyncOfferView` and `SyncProgressView` above the library.
+- `SyncStatusRow` in the sidebar and in the settings, and `SyncSummary.pageSymbol` for the way to `SyncView`. `badge` for a dot.
+- `SyncOpeningFailureView` when the library can't be opened.
+- `keeping` for the files that stay on a device, not a section of its own.
+- Colors through `syncPageColor`, `syncCardColor`, `syncTextOnTint` and the `tint` only.
+- The same commit of SyncKit.
+
 **What an app adds.** `appCards` are its own cards at the top, each with up to two buttons. `SyncView` takes two groups of sections: `questions` above the devices, counted in `appQuestions`, and `options` below them, which `showsOptionsWhenOff` keeps on the page while sync is off. `ownStorage()` says what the app keeps outside SyncKit's folder ("Storage"). `libraryPlace` says where the library is when it isn't only on this device, such as in iCloud Drive. `SyncAppInfo.takesEditsEarly` is for an app that keeps edits until a joined library has arrived. The environment's `syncCardColor` gives the cards another color than the system's, for a page that has its own. On a Mac, `SyncView` keeps the system's cards, which let the page's color through. `syncPageColor` is the color behind the steps in the sheets, and gives the cards there `syncCardColor` too. `transfers()` says how many files are on their way, in the app's own unit. `failed(_:_:)` tells about each sync or transfer that didn't work, for the app's log. Every method of `SyncService` can be replaced, such as `start(savedCode:besidesOthers:)` in an app that first moves an older library.
 
-**Storage.** `SyncView` says how much room the library takes on this device, whether sync is on or not: SyncKit's folder, and what the app names in `ownStorage()`, such as `[SyncStoragePart("Messages and photos", files: [database, databaseWAL])]`. An app that keeps anything outside that folder names it there, or the size is too small. An app with a storage section of its own among the `options` puts `SyncStorageRows` in it and passes `showsStorage: false`. It calls `measureStorage()` after the person freed up space. `SyncEngine.localSize()` has the size of SyncKit's folder alone.
+**Storage.** `SyncView` says how much room the library takes on this device, whether sync is on or not: SyncKit's folder, and what the app names in `ownStorage()`, such as `[SyncStoragePart("Messages and photos", files: [database, databaseWAL])]`. An app that keeps anything outside that folder names it there, or the size is too small. An app with large files passes `keeping: SyncKeepsFiles("songs", …)`: the section then lets the person choose whether all of them stay on this device, and free up space. An app that shows the size on another page puts `SyncStorageRows` there and passes `showsStorage: false`. It calls `measureStorage()` after the person freed up space. `SyncEngine.localSize()` has the size of SyncKit's folder alone.
+
+**Room in iCloud.** Before sync is on, the screens say how much room the library needs, and from 1 GB on, turning it on asks the person to check their iCloud first. No app can see how much is free there. The size is `SyncContents.bytes`, or else what the library takes on this device. An app gives `bytes` when `ownStorage()` names something that doesn't sync, such as backups.
 
 **Joining.** `joinQuestion()` is asked each time. By default, a device that isn't in a library asks whether to add what it has or to remove it. One that was in it before keeps what it hasn't sent. An app whose library takes the place of what's there answers `.replace` and says what becomes of the old one.
 

@@ -97,8 +97,8 @@ public struct SyncOfferView: View {
     public var body: some View {
         // The sheet outlives the card, which goes once sync is on. Without
         // both, there's no view that a stack would leave space for.
-        if model.offersSync || sheet != nil {
-            VStack(spacing: 0) { if model.offersSync { card } }
+        if model.offersSync || model.fullCard != nil || sheet != nil {
+            VStack(spacing: 0) { if model.offersSync { card } else if let full = model.fullCard { self.full(full) } }
                 .syncSheets(model, $sheet)
         }
     }
@@ -107,6 +107,21 @@ public struct SyncOfferView: View {
         let offer = "Sync puts your \(app.content) on your other devices, and an encrypted copy in \(model.status.hasCloud ? "your iCloud" : model.status.otherPlaces)."
         if let place = model.libraryPlace { return "\(place) \(offer)" }
         return app.isInBackups ? offer : offer + " Until then, there’s no backup."
+    }
+
+    private func full(_ card: SyncCard) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            CardText(card: card)
+            HStack(spacing: 10) {
+                if let action = card.actions.first(where: { $0.step != .syncNow }) ?? card.actions.first, let step = action.step {
+                    Button { Task { sheet = await model.perform(step) } } label: { Text(action.title).frame(maxWidth: .infinity).onTint() }.buttonStyle(.borderedProminent)
+                }
+                Button { withAnimation { model.hideFullCard() } } label: { Text("Not Now").frame(maxWidth: .infinity) }.buttonStyle(.bordered)
+            }
+            .fontWeight(.semibold)
+        }
+        .libraryCard()
+        .accessibilityElement(children: .contain)
     }
 
     private var card: some View {
@@ -128,6 +143,7 @@ public struct SyncOfferView: View {
         }
         .libraryCard()
         .accessibilityElement(children: .contain)
+        .task { await model.measureStorage() }
     }
 }
 

@@ -71,6 +71,22 @@ struct FolderCard: View {
     }
 }
 
+/// How much room something takes or has, in a card.
+struct RoomRow: View {
+    let title: String
+    let bytes: Int64
+
+    var body: some View {
+        // A labeled content on a Mac keeps the two side by side.
+        HStack {
+            Text(title)
+            Spacer()
+            Text(SyncText.size(bytes)).foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
 /// Lines with a symbol, a title and what it means, on one card.
 struct PointsCard: View {
     let points: [(symbol: String, title: String, text: String)]
@@ -123,7 +139,7 @@ struct PlaceList: View {
 
     private static func detail(_ kind: ServiceKind) -> String {
         switch kind {
-        case .googleDrive: "With your Google Account"
+        case .googleDrive: "With your Google account"
         case .oneDrive: "With your Microsoft account"
         case .nextcloud: "On your own server or a provider’s"
         }
@@ -207,13 +223,7 @@ struct TurnOnElsewhereView: View {
                     FolderRow(name: folder.picked.isEmpty ? folder.place ?? "" : folder.picked, location: folder.picked.isEmpty ? "" : folder.place ?? "")
                     if let bytes = model.status.contents?.bytes {
                         Divider()
-                        // A labeled content on a Mac keeps the two side by side.
-                        HStack {
-                            Text("Room needed")
-                            Spacer()
-                            Text(SyncText.size(bytes)).foregroundStyle(.secondary)
-                        }
-                        .accessibilityElement(children: .combine)
+                        RoomRow(title: "Room needed", bytes: bytes)
                     }
                 }
                 .padding(16)

@@ -175,6 +175,26 @@ extension SyncEngine {
         try main.referencedBlobs().compactMap { BlobReference($0) }.filter { !isOnDevice($0) }
     }
 
+    /// The ones of these blobs that the store has whole. Fetch only those while
+    /// another device still uploads: this asks the store once, and
+    /// ``download(_:)`` would ask it for each. The store may show one late, so
+    /// look again after the next sync.
+    public func blobsInStore(_ references: [BlobReference]) async throws -> Set<BlobReference> {
+        guard let session else { throw SyncError.notSetUp }
+        let result = try await Self.listed(references, in: session.objects)
+        // After a day this device asks the others for the rest.
+        let lacking = try references.filter { try !result.contains($0) && state.lacking[$0.description] == nil && !isOnDevice($0) && main.isReferenced($0.description) }
+        if !lacking.isEmpty { try main.change { state in for reference in lacking { state.lacking[reference.description] = now } } }
+        return result
+    }
+
+    /// Away from the actor, because there may be 100,000.
+    @concurrent
+    private nonisolated static func listed(_ references: [BlobReference], in objects: any ObjectStore) async throws -> Set<BlobReference> {
+        let stored = Set(try await objects.list("blob/"))
+        return Set(references.filter { stored.isSuperset(of: $0.objectNames) })
+    }
+
     /// The blobs that haven't all gone up.
     @concurrent
     public nonisolated func blobsToUpload() async throws -> [BlobReference] {
@@ -302,7 +322,8 @@ extension SyncEngine {
     // MARK: Going up and down
 
     /// Sends the blobs that haven't gone up, the small ones first, so that
-    /// thumbnails don't wait behind videos. Goes on where it stopped, so cancel
+    /// thumbnails don't wait behind videos. Many small ones go up in one
+    /// request, where the store can do that. Goes on where it stopped, so cancel
     /// it at any time. Takes in blobs that are added meanwhile. Returns how many
     /// it finished.
     ///
@@ -312,27 +333,43 @@ extension SyncEngine {
     /// When the content of some is gone or was changed, the others still go up,
     /// and then it throws ``SyncError/contentLost(_:)``.
     ///
-    /// - Parameter atOnce: how many go up side by side. A store far away answers
-    ///   slowly, so one after the other would take days for many small ones.
+    /// - Parameter atOnce: how many requests go up side by side. A store far
+    ///   away answers slowly, so one after the other would take days for many
+    ///   small blobs.
     @discardableResult
     public func uploadBlobs(atOnce: Int = 4) async throws -> Int {
         guard !isUploading else { return 0 }
         isUploading = true
         defer { isUploading = false }
-        return try await withThrowingTaskGroup(of: (Bool, SyncError?).self) { group in
+        return try await withThrowingTaskGroup(of: Sent.self) { group in
             var line = try await uploadLine(), readAt = ContinuousClock.now
-            var finished = 0, lost: SyncError?, givenUp: Set<BlobReference> = []
+            var finished = 0, lost: SyncError?, givenUp: Set<BlobReference> = [], running = 0
+            // Some may be in the store already, from before this device started
+            // over. Each of those is looked at by itself.
+            let limit = line.isEmpty ? .one : try await uploadLimit(), known = limit.count > 1 ? try await prefixesInStore() : []
             while true {
-                while uploading.count < max(1, atOnce), let next = line.popLast() {
-                    guard !uploading.contains(next), !givenUp.contains(next) else { continue }
-                    uploading.insert(next)
-                    group.addTask { try await self.uploadChecked(next) }
+                while running < max(1, atOnce) {
+                    var load: [BlobReference] = [], bytes = 0
+                    while let next = line.last {
+                        let isAlone = limit.count <= 1 || next.chunks > 1 || known.contains(next.objectPrefix)
+                        guard load.isEmpty || !isAlone && load.count < limit.count && bytes + next.size <= limit.bytes else { break }
+                        line.removeLast()
+                        guard !uploading.contains(next), !givenUp.contains(next) else { continue }
+                        uploading.insert(next)
+                        load.append(next)
+                        bytes += next.size
+                        if isAlone { break }
+                    }
+                    guard !load.isEmpty else { break }
+                    running += 1
+                    group.addTask { [load] in try await self.uploadLoad(load) }
                 }
-                guard let (isDone, error) = try await group.next() else { break }
-                if isDone { finished += 1 }
-                if case .contentLost(let reference)? = error {
+                guard let sent = try await group.next() else { break }
+                running -= 1
+                finished += sent.finished
+                for case .contentLost(let reference) in sent.lost {
                     givenUp.insert(reference)
-                    lost = lost ?? error
+                    lost = lost ?? .contentLost(reference)
                 }
                 // A long upload is no reason for new ones to wait.
                 if readAt.duration(to: .now) > .seconds(10) { (line, readAt) = (try await uploadLine(), .now) }
@@ -348,16 +385,89 @@ extension SyncEngine {
         try await blobsToUpload().enumerated().sorted { ($0.element.size, $0.offset) > ($1.element.size, $1.offset) }.map(\.element)
     }
 
-    private func uploadChecked(_ reference: BlobReference) async throws -> (Bool, SyncError?) {
-        defer { uploading.remove(reference) }
-        do { return (try await upload(reference), nil) } catch SyncError.contentLost {
-            // All of it may be in the store already.
-            if let session, try await damagedObjects(of: reference, session).isEmpty {
-                try main.change { _ in try main.finishUpload(reference.description) }
-                return (false, nil)
+    /// What became of blobs that were to go up.
+    private struct Sent: Sendable {
+        var finished = 0
+        var lost: [SyncError] = []
+    }
+
+    private func uploadLimit() async throws -> BatchLimit { try await uploadSession?.objects.batchLimit() ?? .one }
+
+    /// The prefixes of the blobs of which the store has something.
+    @concurrent
+    private nonisolated func prefixesInStore() async throws -> Set<String> {
+        guard let objects = await uploadSession?.objects else { return [] }
+        return Set(try await objects.list("blob/").map { String($0.prefix(through: $0.lastIndex(of: "/") ?? $0.startIndex)) })
+    }
+
+    private func uploadLoad(_ references: [BlobReference]) async throws -> Sent {
+        defer { uploading.subtract(references) }
+        var sent = Sent(), left = references
+        if references.count > 1 { (sent.finished, left) = try await uploadTogether(references) }
+        for reference in left {
+            do { if try await upload(reference) { sent.finished += 1 } } catch SyncError.contentLost {
+                // All of it may be in the store already.
+                if let session, try await damagedObjects(of: reference, session).isEmpty {
+                    try main.change { _ in try main.finishUpload(reference.description) }
+                } else { sent.lost.append(.contentLost(reference)) }
             }
-            return (false, .contentLost(reference))
         }
+        return sent
+    }
+
+    /// Sends blobs of one chunk each in one go. Returns how many are in the
+    /// store now, and those to look at one by one: their content is gone from
+    /// here, or the store has something under their name.
+    private func uploadTogether(_ references: [BlobReference]) async throws -> (finished: Int, left: [BlobReference]) {
+        let vault = state.vault
+        var contents: [(reference: BlobReference, hashes: Data, content: Data)] = [], left: [BlobReference] = []
+        for reference in references {
+            try Task.checkCancellation()
+            do {
+                var hashes = try main.upload(reference.description)?.hashes ?? Data()
+                if hashes.count != 32 { hashes = try await Self.hashes(of: reference, in: file(reference)) }
+                contents.append((reference, hashes, try await Self.chunk(1, of: reference, in: file(reference), hashes)))
+            } catch SyncError.contentLost { left.append(reference) }
+        }
+        // From here to the store without a pause, so nothing changes meanwhile.
+        guard let session = uploadSession, state.vault == vault else { return (0, left) }
+        let isAllOut = try main.nextOutgoing() == nil
+        contents = try contents.filter { reference, _, _ in
+            let blob = reference.description
+            guard try main.isReferenced(blob), let next = try main.upload(blob)?.next else { return false }
+            return try next == 1 || next < 0 && isAllOut && main.lastLog(referringTo: blob) != nil
+        }
+        guard !contents.isEmpty else { return (0, left) }
+        try main.change { _ in
+            for (reference, hashes, _) in contents {
+                try main.setUpload(reference.description, next: 1, hashes: hashes)
+                try main.setUnchecked(reference.description, false)
+            }
+        }
+        let objects = try contents.map { reference, _, content in
+            let name = reference.objectName(1)
+            return NewObject(name, try session.ring.sealer.seal(content, name: name))
+        }
+        let sending = contents.map(\.reference)
+        contents = []
+        let results = await session.objects.create(objects)
+        guard state.vault == vault else { return (0, left) }
+        var finished = 0, failure: (any Error)?
+        try main.change { _ in
+            for (reference, result) in zip(sending, results) {
+                let blob = reference.description
+                switch result {
+                case .success:
+                    guard try main.isReferenced(blob), try main.upload(blob)?.next == 1 else { continue }
+                    try main.finishUpload(blob)
+                    finished += 1
+                case .failure(ObjectStoreError.alreadyExists): left.append(reference)
+                case .failure(let error): failure = failure ?? error
+                }
+            }
+        }
+        if let failure { throw failure }
+        return (finished, left)
     }
 
     /// The vault to upload to, while this device may.
@@ -392,30 +502,57 @@ extension SyncEngine {
                 try main.setUnchecked(blob, !inStore.isEmpty)
             }
         }
+        let limit = try await uploadLimit()
         while true {
             try Task.checkCancellation()
-            let name = reference.objectName(expected)
-            if !inStore.contains(name) {
-                let content = try await expected == 0 ? hashes : Self.chunk(expected, of: reference, in: file(reference), hashes)
-                guard let session = uploadSession, try next() == expected else { return false }
-                do { try await session.objects.create(name, session.ring.sealer.seal(content, name: name)) } catch ObjectStoreError.alreadyExists {
-                    // Sent just before the app stopped, unless someone else
-                    // put something there.
-                    var isSent = false
-                    do { isSent = try await session.ring.sealer.open(session.objects.get(name), name: name) == content } catch is SyncError {} catch ObjectStoreError.notFound {}
-                    if !isSent {
-                        try await session.objects.delete(name)
-                        try await session.objects.create(name, session.ring.sealer.seal(content, name: name))
+            // As many chunks as the store takes at once.
+            var numbers: [Int] = [], contents: [Data] = [], bytes = 0, end = expected
+            while end <= reference.chunks {
+                if !inStore.contains(reference.objectName(end)) {
+                    guard numbers.isEmpty || numbers.count < limit.count && bytes + reference.objectSize(end) <= limit.bytes else { break }
+                    numbers.append(end)
+                    contents.append(try await end == 0 ? hashes : Self.chunk(end, of: reference, in: file(reference), hashes))
+                    bytes += reference.objectSize(end)
+                }
+                end += 1
+            }
+            guard let session = uploadSession, try next() == expected else { return false }
+            var failure: (any Error)?
+            if !numbers.isEmpty {
+                let objects = try zip(numbers, contents).map { number, content in
+                    let name = reference.objectName(number)
+                    return NewObject(name, try session.ring.sealer.seal(content, name: name))
+                }
+                let results = await session.objects.create(objects)
+                for (index, result) in results.enumerated() {
+                    do {
+                        do { try result.get() } catch ObjectStoreError.alreadyExists { try await replace(objects[index], unlessItHolds: contents[index], session) }
+                    } catch {
+                        // It goes on from here the next time.
+                        (failure, end) = (error, numbers[index])
+                        break
                     }
                 }
             }
-            guard try next() == expected else { return false }
-            expected += 1
+            guard try next() == expected else {
+                if let failure { throw failure }
+                return false
+            }
+            expected = end
             try main.change { _ in
                 if expected > reference.chunks { try main.finishUpload(blob) } else { try main.setUpload(blob, next: expected, hashes: hashes) }
             }
+            if let failure { throw failure }
             if expected > reference.chunks { return true }
         }
+    }
+
+    /// For a name that the store already has. It was sent just before the app
+    /// stopped, unless someone else put something there.
+    private func replace(_ object: NewObject, unlessItHolds content: Data, _ session: Session) async throws {
+        do { if try await session.ring.sealer.open(session.objects.get(object.name), name: object.name) == content { return } } catch is SyncError {} catch ObjectStoreError.notFound {}
+        try await session.objects.delete(object.name)
+        try await session.objects.create(object.name, object.data)
     }
 
     /// Reads a chunk, away from the actor, and checks that it's what the
@@ -474,7 +611,8 @@ extension SyncEngine {
             if isLacking, state.lacking[blob] == nil { try main.change { $0.lacking[blob] = now } }
             throw error
         }
-        if state.lacking[blob] != nil { try main.change { $0.lacking[blob] = nil } }
+        // It stays in `lacking` until a later marker. The list is saved as a
+        // whole, which is slow after each of 10,000 thumbnails.
     }
 
     private func fetchAll(_ reference: BlobReference) async throws {

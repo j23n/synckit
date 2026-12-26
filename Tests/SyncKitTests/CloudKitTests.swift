@@ -13,6 +13,10 @@ final class MemoryCloud: CloudDatabase, @unchecked Sendable {
     /// Tokens handed out since the older ones expired.
     private var issued: Set<Int> = []
     private(set) var pages = 0
+    /// How many objects each request had.
+    private(set) var saves: [Int] = []
+    /// What the next requests answer, for the whole or for the first object.
+    private var troubles: [(error: CloudError, isForAll: Bool)] = []
     /// Runs once, after the next page was made and before it's handed out.
     var beforePage: (@Sendable () async throws -> Void)?
     let pageSize: Int
@@ -42,13 +46,31 @@ final class MemoryCloud: CloudDatabase, @unchecked Sendable {
     }
 
     func save(_ name: String, _ data: Data) async throws {
+        for case let error? in try await save([NewObject(name, data)]) { throw error }
+    }
+
+    func save(_ objects: [NewObject]) async throws -> [(any Error)?] {
         try lock.withLock {
             try open()
-            guard records[name] == nil else { throw CloudError.exists }
-            records[name] = data
-            history.append(name)
+            saves.append(objects.count)
+            var first: CloudError?
+            if let trouble = troubles.popLast() {
+                if trouble.isForAll { throw trouble.error }
+                first = trouble.error
+            }
+            let inline = objects.map(\.data.count).filter { $0 <= CloudKitObjectStore.inlineLimit }.reduce(0, +)
+            guard objects.count <= 200, inline <= 2_000_000 else { throw CloudError.tooLarge }
+            return objects.enumerated().map { index, object in
+                if index == 0, let first { return first }
+                guard records[object.name] == nil else { return CloudError.exists }
+                records[object.name] = object.data
+                history.append(object.name)
+                return nil
+            }
         }
     }
+
+    func trouble(_ error: CloudError, isForAll: Bool = true) { lock.withLock { troubles.insert((error, isForAll), at: 0) } }
 
     func fetch(_ name: String) async throws -> Data {
         try lock.withLock {
@@ -101,6 +123,59 @@ final class MemoryCloud: CloudDatabase, @unchecked Sendable {
         #expect(try await one.list("log/a/").count == 11)
         await #expect(throws: ObjectStoreError.notFound("log/a/3")) { try await one.get("log/a/3") }
         #expect(try await one.list("seen/").isEmpty)
+    }
+
+    @Test func manyGoInAFewRequests() async throws {
+        let store = store(try temporaryFolder())
+        try await fill(store, 0..<2)
+        let before = cloud.saves.count
+        // The first is there already, and the last two need an asset each.
+        let sizes = [1] + Array(repeating: 40_000, count: 60) + [300_000, 5_000_000]
+        let objects = sizes.enumerated().map { NewObject("log/a/\($0.offset + 1)", Data(count: $0.element)) }
+        let results = await store.create(objects)
+        #expect(throws: ObjectStoreError.alreadyExists("log/a/1")) { try results[0].get() }
+        for result in results.dropFirst() { try result.get() }
+        #expect(cloud.saves.dropFirst(before).sorted() == [2, 23, 38])
+        #expect(try await store.list("").count == 64)
+        #expect(try await store.get("log/a/63").count == 5_000_000)
+        #expect(await store.create([NewObject]()).isEmpty)
+    }
+
+    @Test func manyWaitWhileICloudIsBusy() async throws {
+        let store = store(try temporaryFolder()), objects = (0..<8).map { NewObject("log/a/\($0)", Data([1])) }
+        cloud.trouble(.busy(0.01))
+        cloud.trouble(.tooLarge)
+        cloud.trouble(.busy(0.01), isForAll: false)
+        // The first request makes the zone.
+        for result in await store.create(objects) { try result.get() }
+        #expect(cloud.saves == [8, 8, 4, 1, 4])
+        #expect(cloud.names.count == 8)
+        // Not for hours.
+        cloud.trouble(.busy(3600))
+        let late = await store.create([NewObject("log/a/8", Data())])
+        #expect(throws: ObjectStoreError.unavailable("iCloud is busy")) { try late[0].get() }
+        #expect(cloud.names.count == 8)
+    }
+
+    /// Thumbnails would take days one by one: iCloud needs about a second for
+    /// each request, however little is in it.
+    @Test func smallFilesGoUpTogether() async throws {
+        let mac = try TestDevice("Mac", store(try temporaryFolder()), TestClock())
+        try await mac.engine.start(savedCode: RecoveryCode())
+        var references: [BlobReference] = []
+        for number in 0..<130 { references.append(try await mac.engine.attach(content(300 + number, seed: 1), to: entityID("photo:\(number)"), as: "thumb")) }
+        // Three objects: the list of its chunks and two chunks.
+        let large = try await mac.engine.attach(content(5_000_000, seed: 2), to: entityID("photo:0"), as: "original")
+        try await mac.sync()
+        let before = cloud.saves.count
+        #expect(try await mac.engine.uploadBlobs() == 131)
+        #expect(cloud.saves.dropFirst(before).sorted() == [1, 2, 30, 100])
+        #expect(try await mac.engine.blobsToUpload().isEmpty)
+        for reference in [references[0], references[129], large] {
+            #expect(try await mac.engine.evict(reference))
+            try await mac.engine.download(reference)
+        }
+        #expect(try await mac.engine.read(large) == content(5_000_000, seed: 2))
     }
 
     /// After a start, only what changed since is fetched. The file says

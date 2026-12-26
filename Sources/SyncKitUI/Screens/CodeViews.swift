@@ -54,7 +54,8 @@ struct NewCodeView: View {
                 HStack(spacing: 10) {
                     Button { RecoveryPaper.copy(flow.code) } label: { Text("Copy").frame(maxWidth: .infinity) }
                     Button { RecoveryPaper.print(flow.code, paper) } label: { Text("Print").frame(maxWidth: .infinity) }
-                    ShareLink(item: RecoveryPaper.text(flow.code, paper)) { Text("Share…").frame(maxWidth: .infinity) }
+                    // The same as Copy, because sharing has a Copy of its own.
+                    ShareLink(item: flow.code.text, subject: Text(RecoveryPaper.title(app)), preview: SharePreview(RecoveryPaper.title(app))) { Text("Share…").frame(maxWidth: .infinity) }
                 }
                 .buttonStyle(.bordered).fontWeight(.semibold)
             }
@@ -305,10 +306,13 @@ struct SettleView: View {
 /// The recovery code outside the app.
 @MainActor
 enum RecoveryPaper {
+    static func title(_ app: SyncAppInfo) -> String { "\(app.name) recovery code" }
+
+    /// What a printed page says.
     static func text(_ code: RecoveryCode, _ words: SyncText) -> String {
         let app = words.app
         let rows = [code.groups.prefix(4), code.groups.suffix(4)].map { $0.joined(separator: "   ") }.joined(separator: "\n\n")
-        return "\(app.name) recovery code\n\n\(rows)\n\nIf you lose all your devices, install \(app.name) on a new one that \(place(words)), choose Join Another Device, then I Don’t Have Another Device."
+        return "\(title(app))\n\n\(rows)\n\nIf you lose all your devices, install \(app.name) on a new one that \(place(words)), choose Join Another Device, then I Don’t Have Another Device."
     }
 
     private static func place(_ words: SyncText) -> String {

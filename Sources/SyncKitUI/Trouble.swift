@@ -112,6 +112,9 @@ struct SyncStatus: Sendable, Equatable {
     /// When the person last said that a quiet device is still theirs.
     var quietKept: [String: Date] = [:]
 
+    /// Whether nothing more fits where the library syncs through.
+    var isFull: Bool { trouble == .storageFull || transferTrouble == .storageFull }
+
     /// Whether the person can turn on sync, even if they have to choose a place
     /// first.
     var canSync: Bool { hasStore || mayUseFolder }
@@ -134,6 +137,9 @@ struct SyncCards {
     let text: SyncText
     let status: SyncStatus
     let now: Date
+
+    /// The ID of the card that says that nothing more fits.
+    static let full = "full"
 
     static let hour: TimeInterval = 3600, day: TimeInterval = 86400
     /// After so long, a device that hasn't synced is worth a question.
@@ -187,10 +193,10 @@ struct SyncCards {
                 id: "cleared", title: "Your library is gone from \(name)",
                 text: "\(app.name)’s folder there was moved or deleted. This \(device) can upload what it has.\(lost)", actions: [.init("Upload Again", .startAgain), turnOff])]
         }
-        if status.trouble == .storageFull || status.transferTrouble == .storageFull {
+        if status.isFull {
             let left = status.transfers.uploadsLeft
             return [SyncCard(
-                id: "full", title: "Your \(name) is full",
+                id: SyncCards.full, title: text.full,
                 text: (left > 0 ? "\(SyncText.files(left)) can’t go up" : "Changes from this \(device) can’t go up") + " until there’s room. \(safe)",
                 actions: (account.kind == .nextcloud ? [] : [.init("Manage Storage", .manageStorage)]) + [.init("Try Again", .syncNow)])]
         }
@@ -223,10 +229,10 @@ struct SyncCards {
                     text: "Everything on this \(device) goes up to it. Your other devices need this account too.\(lost)", button: "Use This Account"))]))
         default: break
         }
-        if status.trouble == .storageFull || status.transferTrouble == .storageFull {
+        if status.isFull {
             let left = status.transfers.uploadsLeft
             cards.append(SyncCard(
-                id: "full", title: "Your iCloud storage is full",
+                id: SyncCards.full, title: text.full,
                 text: (left > 0 ? "\(SyncText.files(left)) can’t go up." : "Changes from this \(device) can’t go up.") + " Make room in iCloud, or get more storage. Your \(app.content) \(app.isOrAre) safe on this \(device).",
                 actions: [.init("Try Again", .syncNow), .init("Open Settings", .openCloudSettings)]))
         }
@@ -435,7 +441,10 @@ public struct SyncHeadline: Sendable, Equatable {
         let synced = status.lastSynced.map { "Synced \(SyncText.moment($0, now: now))" }
         // Into the folder first, and from there on.
         let left = max(status.transfers.uploadsLeft, status.uploads.files), download = status.transfers.download.flatMap { $0.done < $0.total ? $0 : nil }
-        if isPaused {
+        if status.isFull {
+            // The card above says what's full.
+            (kind, title, detail) = (.waits, left > 0 ? "\(SyncText.files(left)) left to upload" : "Changes wait on this \(device)", "Uploads go on once there’s room.")
+        } else if isPaused {
             (kind, title, detail) = (.waits, "Changes wait on this \(device)", synced)
         } else if status.trouble == .signedOut {
             (kind, title, detail) = (.waits, "Sign in to iCloud", "Changes wait on this \(device) until then.")

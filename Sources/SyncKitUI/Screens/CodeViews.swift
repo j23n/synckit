@@ -2,6 +2,66 @@
 import SwiftUI
 import SyncKit
 
+/// The steps that turn on sync through iCloud. A large library asks first
+/// whether there's room for it.
+struct TurnOnView: View {
+    let model: SyncModel
+    let join: () -> Void
+    let close: @MainActor (Bool) -> Void
+    /// Decided once, so that the page doesn't change under the person.
+    @State private var asksAboutRoom: Bool
+
+    init(model: SyncModel, join: @escaping () -> Void, close: @escaping @MainActor (Bool) -> Void) {
+        (self.model, self.join, self.close) = (model, join, close)
+        _asksAboutRoom = State(initialValue: model.asksAboutRoom)
+    }
+
+    var body: some View {
+        if asksAboutRoom {
+            CloudRoomView(model: model, next: { asksAboutRoom = false }, close: close)
+        } else {
+            NewCodeView(model: model, purpose: .turnOn, join: join, close: close)
+        }
+    }
+}
+
+/// Says how much goes up to iCloud, and asks the person to check that it fits.
+struct CloudRoomView: View {
+    let model: SyncModel
+    let next: () -> Void
+    let close: @MainActor (Bool) -> Void
+
+    private var app: SyncAppInfo { model.app }
+
+    /// An app may open only its own page in Settings on an iPhone.
+    private var way: String {
+        #if os(macOS)
+        "See how much is free in System Settings: click your name, then iCloud."
+        #else
+        "See how much is free in the Settings app: tap your name, then iCloud."
+        #endif
+    }
+
+    var body: some View {
+        StepPage(title: "Is there room in your iCloud?", text: "\(app.name) can’t see how much is free.") {
+            RoomRow(title: "Room needed", bytes: model.roomNeeded ?? 0)
+                .padding(16)
+                .cardBackground()
+            PointsCard(points: [
+                ("icloud", "Check your storage", way),
+                ("exclamationmark.triangle", "If it doesn’t fit", "Uploads stop, and other apps and your device backups can’t save to iCloud either. Your \(app.content) \(app.isPlural ? "stay" : "stays") safe on this \(model.text.device)."),
+            ])
+        } buttons: {
+            WideButton(title: "Continue", action: next)
+            #if os(macOS)
+            WideButton(title: "Open Settings", isProminent: false) { SystemSettings.openCloud() }
+            #endif
+        }
+        .sheetTitle("Turn On Sync")
+        .toolbar { CloseButton { close(false) } }
+    }
+}
+
 /// Shows a new recovery code, and goes on once the person saved it.
 struct NewCodeView: View {
     let model: SyncModel
@@ -54,7 +114,8 @@ struct NewCodeView: View {
                 HStack(spacing: 10) {
                     Button { RecoveryPaper.copy(flow.code) } label: { Text("Copy").frame(maxWidth: .infinity) }
                     Button { RecoveryPaper.print(flow.code, paper) } label: { Text("Print").frame(maxWidth: .infinity) }
-                    ShareLink(item: RecoveryPaper.text(flow.code, paper)) { Text("Share…").frame(maxWidth: .infinity) }
+                    // The same as Copy, because sharing has a Copy of its own.
+                    ShareLink(item: flow.code.text, subject: Text(RecoveryPaper.title(app)), preview: SharePreview(RecoveryPaper.title(app))) { Text("Share…").frame(maxWidth: .infinity) }
                 }
                 .buttonStyle(.bordered).fontWeight(.semibold)
             }
@@ -305,10 +366,13 @@ struct SettleView: View {
 /// The recovery code outside the app.
 @MainActor
 enum RecoveryPaper {
+    static func title(_ app: SyncAppInfo) -> String { "\(app.name) recovery code" }
+
+    /// What a printed page says.
     static func text(_ code: RecoveryCode, _ words: SyncText) -> String {
         let app = words.app
         let rows = [code.groups.prefix(4), code.groups.suffix(4)].map { $0.joined(separator: "   ") }.joined(separator: "\n\n")
-        return "\(app.name) recovery code\n\n\(rows)\n\nIf you lose all your devices, install \(app.name) on a new one that \(place(words)), choose Join Another Device, then I Don’t Have Another Device."
+        return "\(title(app))\n\n\(rows)\n\nIf you lose all your devices, install \(app.name) on a new one that \(place(words)), choose Join Another Device, then I Don’t Have Another Device."
     }
 
     private static func place(_ words: SyncText) -> String {

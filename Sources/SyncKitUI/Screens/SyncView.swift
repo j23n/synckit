@@ -13,6 +13,7 @@ public struct SyncView<Questions: View, Options: View>: View {
     private let options: Options
     private let showsOptionsWhenOff: Bool
     private let showsStorage: Bool
+    private let keeping: SyncKeepsFiles?
     @State private var sheet: SyncSheet?
     @State private var asked: SyncCard.Action?
     @Environment(\.syncCardColor) private var cardColor
@@ -27,13 +28,15 @@ public struct SyncView<Questions: View, Options: View>: View {
     ///   - showsStorage: whether the page says how much room the library takes
     ///     on this device. Turn it off in an app that has ``SyncStorageRows`` in
     ///     a section of its own.
-    ///   - options: the app's own sections below the devices, such as whether to
-    ///     keep every file here.
-    public init(model: SyncModel, @ViewBuilder questions: () -> Questions = { EmptyView() }, showsOptionsWhenOff: Bool = false, showsStorage: Bool = true,
+    ///   - keeping: whether this device keeps every file, for an app with large
+    ///     ones. It's part of the section about storage.
+    ///   - options: the app's own sections below the devices.
+    public init(model: SyncModel, @ViewBuilder questions: () -> Questions = { EmptyView() }, showsOptionsWhenOff: Bool = false, showsStorage: Bool = true, keeping: SyncKeepsFiles? = nil,
                 @ViewBuilder options: () -> Options = { EmptyView() }) {
         self.model = model
         self.showsOptionsWhenOff = showsOptionsWhenOff
         self.showsStorage = showsStorage
+        self.keeping = keeping
         self.questions = questions()
         self.options = options()
     }
@@ -76,7 +79,7 @@ public struct SyncView<Questions: View, Options: View>: View {
     }
 
     @ViewBuilder private var storage: some View {
-        if showsStorage { Section("Storage") { SyncStorageRows(model: model) } }
+        if showsStorage { StorageSection(model: model, keeping: keeping) }
     }
 
     private func perform(_ action: SyncCard.Action) {
@@ -146,7 +149,7 @@ public struct SyncView<Questions: View, Options: View>: View {
     }
 
     private var offText: String {
-        let size = model.status.contents?.bytes.map { " It needs about \(SyncText.size($0)) of \(model.status.hasCloud ? "your iCloud storage" : "room there")." } ?? ""
+        let size = model.roomNeeded.map { " It needs about \(SyncText.size($0)) of \(model.status.hasCloud ? "your iCloud storage" : "room there")." } ?? ""
         if model.foundLibrary == true, !model.status.staysApart {
             return "\(model.text.yoursFirst) already has a \(app.name) library, and this \(device) isn’t in it. Join it from here. If you turn on sync instead, you have two libraries that don’t mix."
         }
@@ -291,6 +294,22 @@ private struct HeadlineRow: View {
     }
 }
 
+/// What a card says, without its buttons.
+struct CardText: View {
+    let card: SyncCard
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "exclamationmark.triangle").font(.title3).foregroundStyle(.orange).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(card.title).font(.headline).personal()
+                Text(card.text).font(.subheadline).foregroundStyle(.secondary).personal()
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 struct CardSection: View {
     let card: SyncCard
     let perform: (SyncCard.Action) -> Void
@@ -298,14 +317,7 @@ struct CardSection: View {
     var body: some View {
         Section {
             VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .top, spacing: 12) {
-                    Image(systemName: "exclamationmark.triangle").font(.title3).foregroundStyle(.orange).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(card.title).font(.headline).personal()
-                        Text(card.text).font(.subheadline).foregroundStyle(.secondary).personal()
-                    }
-                    .fixedSize(horizontal: false, vertical: true)
-                }
+                CardText(card: card)
                 if !card.actions.isEmpty {
                     // One above the other where they don't fit.
                     ViewThatFits(in: .horizontal) {

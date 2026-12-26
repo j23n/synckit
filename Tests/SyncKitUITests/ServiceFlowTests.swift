@@ -124,6 +124,7 @@ struct ServiceFlowTests {
     @Test func aTypedCodeAsksForThePlace() async throws {
         let phone = try place.device("iPhone", hasCloud: false, web: google), join = JoinFlow(phone.model)
         await phone.model.start()
+        #expect(FolderFlow(phone.model).step == .place)
         #expect(await join.use(PairingCode(app: "test.notes").text))
         #expect(join.step == .place)
         join.choose(.oneDrive)

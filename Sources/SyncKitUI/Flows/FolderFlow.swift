@@ -35,7 +35,10 @@ final class FolderFlow {
 
     @ObservationIgnored private let model: SyncModel
 
-    init(_ model: SyncModel, step: Step = .place, roomLeft: Int64? = nil) { (self.model, self.step, self.roomLeft) = (model, step, roomLeft) }
+    /// Without a `step`, it begins with the list of places, if there are several.
+    init(_ model: SyncModel, step: Step? = nil, roomLeft: Int64? = nil) {
+        (self.model, self.step, self.roomLeft) = (model, step ?? (model.status.hasSeveralPlaces ? .place : .about), roomLeft)
+    }
 
     func chooseFolder() { step = .about }
     func choosePlace() { step = .place }

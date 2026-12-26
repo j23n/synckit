@@ -115,7 +115,7 @@ final class JoinFlow {
             if !code.isScanned || there == here && (code.service == nil || isSameAccount) { return .here }
             return .elsewhere("That library syncs through \(there == here ? "another \(there) account" : there), and this \(model.text.device) through \(here). Turn off sync here first, then join.")
         }
-        guard code.isScanned else { return status.hasCloud || !status.services.isEmpty ? .unknown : .folder }
+        guard code.isScanned else { return status.hasSeveralPlaces ? .unknown : .folder }
         if let there = code.service {
             // Such as the one that this device turned sync off in.
             if isSameAccount, status.service?.kind == there.kind, (try? await service.vaultExists()) == true { return .here }

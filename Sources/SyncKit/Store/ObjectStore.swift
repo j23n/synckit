@@ -116,23 +116,20 @@ public struct LocalFolderAccess: FolderAccess {
             do {
                 try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
                 try data.write(to: temporary)
-                break
-            } catch where attempts < 20 {
-                // Another device may delete the folder just then, because it
-                // was empty.
+                // Whoever sent it forgets it now, so it must survive a power cut.
+                try syncToDisk(temporary)
+                // A hard link fails when the name exists, so two writers can't
+                // both create it.
+                try FileManager.default.linkItem(at: temporary, to: url)
+                try? syncToDisk(parent)
+                return true
+            } catch {
+                if fileExists(at: url) { return false }
+                // Another device may delete the folder at any of these steps,
+                // because it was empty. A Mac then sometimes doesn't find a
+                // file that was just written.
+                guard attempts < 20 else { throw error }
             }
-        }
-        // Whoever sent it forgets it now, so it must survive a power cut.
-        try syncToDisk(temporary)
-        do {
-            // A hard link fails when the name exists, so two writers can't
-            // both create it.
-            try FileManager.default.linkItem(at: temporary, to: url)
-            try? syncToDisk(parent)
-            return true
-        } catch {
-            if fileExists(at: url) { return false }
-            throw error
         }
     }
 

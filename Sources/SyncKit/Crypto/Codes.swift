@@ -81,18 +81,38 @@ public struct RecoveryCode: Sendable, Equatable {
 /// typing mistakes. It never goes through the store. Both sides use it to
 /// prove that their messages are genuine.
 public struct PairingCode: Sendable, Equatable {
+    /// The folder that the library syncs through, for the person to find it
+    /// again on the new device.
+    public struct Folder: Sendable, Equatable {
+        /// Such as `Music`.
+        public var name: String
+        /// Where that is, such as `iCloud Drive`.
+        public var place: String
+
+        public init(name: String, place: String) { (self.name, self.place) = (name, place) }
+    }
+
     public static let lifetime: TimeInterval = 10 * 60
     static let length = 20
     static let scheme = "j23n-pair:"
-    private static let check = "pair-check"
+    private static let check = "pair-check", folderKind = "folder"
 
     /// The app's ID, which salts the code's keys and is in the QR code.
     public let app: String
     public let groups: [String]
+    /// Where the vault is, when it's in a folder. Only the QR code holds it, so
+    /// it's `nil` for a code that the person typed.
+    public let folder: Folder?
+    /// Whether it was read from a QR code. Without a ``folder``, the vault is
+    /// then in iCloud.
+    public let isScanned: Bool
     private let characters: [Character]
 
-    public init(app: String) {
+    /// - Parameter folder: where the vault is, when it's in a folder.
+    public init(app: String, folder: Folder? = nil) {
         self.app = app
+        self.folder = folder
+        isScanned = false
         let secret = CodeAlphabet.random(Self.length - 2)
         characters = secret + CodeAlphabet.checksum(secret, Self.check)
         groups = CodeAlphabet.groups(characters)
@@ -105,10 +125,19 @@ public struct PairingCode: Sendable, Equatable {
         self.app = app
         var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let prefix = Self.scheme + app + ":"
-        if text.lowercased().hasPrefix(Self.scheme) {
+        isScanned = text.lowercased().hasPrefix(Self.scheme)
+        var folder: Folder?
+        if isScanned {
             guard text.hasPrefix(prefix) else { return nil }
-            text = String(text.dropFirst(prefix.count))
+            let parts = text.dropFirst(prefix.count).split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+            text = parts[0]
+            if parts.count > 1 {
+                // Another kind of place than this version knows.
+                guard parts.count == 4, parts[1] == Self.folderKind, let name = parts[2].removingPercentEncoding, let place = parts[3].removingPercentEncoding else { return nil }
+                folder = Folder(name: name, place: place)
+            }
         }
+        self.folder = folder
         guard let characters = CodeAlphabet.normalize(text), characters.count == Self.length else { return nil }
         self.characters = characters
         groups = CodeAlphabet.groups(characters)
@@ -121,8 +150,19 @@ public struct PairingCode: Sendable, Equatable {
     public var isLikelyMistyped: Bool { CodeAlphabet.checksum(characters.dropLast(2), Self.check) != Array(characters.suffix(2)) }
 
     public var text: String { groups.joined(separator: " ") }
-    /// What the QR code holds: `j23n-pair:<app ID>:<the 20>`.
-    public var qrContent: String { Self.scheme + app + ":" + String(characters) }
+    /// What the QR code holds: `j23n-pair:<app ID>:<the 20>`, and for a vault in
+    /// a folder also `:folder:<its name>:<where it is>`. A version of SyncKit
+    /// without folders doesn't take that one.
+    public var qrContent: String {
+        let code = Self.scheme + app + ":" + String(characters)
+        guard let folder else { return code }
+        // A long name would make the squares too small to scan.
+        let parts = [folder.name, folder.place].map { String($0.prefix(60)).addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "" }
+        return ([code, Self.folderKind] + parts).joined(separator: ":")
+    }
+
+    /// The same secret, whatever else the QR code said.
+    public static func == (one: Self, other: Self) -> Bool { one.app == other.app && one.characters == other.characters }
 
     /// Where the two devices leave their messages.
     var place: String { "pair/" + key("place").withUnsafeBytes { Data($0.prefix(16)).hex } }

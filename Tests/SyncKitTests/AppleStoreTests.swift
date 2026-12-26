@@ -56,6 +56,42 @@ struct AppleStoreTests {
         #expect(try await access.listFiles(in: folder) == ["log/a/1"])
     }
 
+    /// Outside iCloud Drive, nobody says whether a file is up. Nothing waits
+    /// for it, but a device keeps its own copy.
+    @Test func coordinatedAccess_confirmsNothingInAnOrdinaryFolder() async throws {
+        let anchor = try temporaryFolder(), url = anchor.appendingPathComponent("1")
+        defer { try? FileManager.default.removeItem(at: anchor) }
+        let access = CoordinatedFolderAccess(inside: anchor)
+        #expect(try await access.createFile(at: url, with: Data("one".utf8)))
+        #expect(try await access.isUploaded(at: url))
+        #expect(try await !access.isConfirmed(at: url))
+        try await access.dropCopy(of: url)
+        #expect(FileManager.default.fileExists(atPath: url.path))
+        #expect(!PickedFolderReach().tellsUploads(anchor))
+    }
+
+    @Test func pickedFolder_isFoundAgainWhereItWasMoved() async throws {
+        let parent = try temporaryFolder(), music = parent.appendingPathComponent("Music"), moved = parent.appendingPathComponent("Moved")
+        defer { try? FileManager.default.removeItem(at: parent) }
+        try FileManager.default.createDirectory(at: music, withIntermediateDirectories: true)
+        let defaults = try #require(UserDefaults(suiteName: "AppleStoreTests-\(UUID().uuidString)"))
+        func places() -> SyncPlaceStore { SyncPlaceStore(cloud: nil, folderName: "Notes Sync", reach: PickedFolderReach(), defaults: defaults) }
+        let store = places()
+        try store.tryFolder(music)
+        try store.makeFolder()
+        store.keep()
+        try await store.create("log/a/1", Data("one".utf8))
+        try FileManager.default.moveItem(at: music, to: moved)
+        // While the app runs, and after it started again.
+        for store in [store, places()] {
+            #expect(try await store.list("log/") == ["log/a/1"])
+            #expect(try await store.get("log/a/1") == Data("one".utf8))
+            #expect(store.folder?.picked == "Moved")
+        }
+        try FileManager.default.removeItem(at: moved)
+        await #expect(throws: ObjectStoreError.unavailable(SyncPlaceStore.folderGone)) { try await store.list("") }
+    }
+
     /// A file that iCloud Drive hasn't fetched counts under its own name.
     @Test func coordinatedAccess_listsAPlaceholderAsItsFile() async throws {
         let anchor = try temporaryFolder(), folder = anchor.appendingPathComponent("log/a")

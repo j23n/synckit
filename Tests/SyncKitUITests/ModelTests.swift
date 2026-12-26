@@ -55,7 +55,7 @@ struct ModelTests {
     @Test func withoutAStoreNothingIsOffered() async throws {
         let phone = try place.device("iPhone")
         try await phone.service.add("Milk")
-        phone.service.hasStore = false
+        phone.service.lacksStore = true
         await phone.model.start()
         #expect(!phone.model.offersSync && phone.cards.isEmpty)
         #expect(phone.model.foundLibrary == nil)
@@ -279,7 +279,7 @@ struct CardTests {
         var status = SyncStatus()
         status.phase = .on
         status.lastSynced = now - 10
-        func headline() -> SyncHeadline { SyncHeadline(status, isSyncing: false, isPaused: false, now: now, device: "Mac", arrivalNote: notes.arrivalNote) }
+        func headline() -> SyncHeadline { SyncHeadline(status, isSyncing: false, isPaused: false, now: now, text: SyncText(app: notes, device: "Mac")) }
         #expect(headline().title == "Up to date" && headline().detail == "Synced just now")
         status.transfers = SyncTransfers(uploadsLeft: 126, download: SyncProgress(done: 86, total: 212, unit: "songs"))
         #expect(headline().title == "126 files left to upload")

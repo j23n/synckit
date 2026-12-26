@@ -9,8 +9,10 @@ import SyncKitUI
 struct SongService: SyncService {
     let engine: SyncEngine
     let songs: SongList
-    /// An app returns its `CloudKitObjectStore`. The sample uses a folder.
+    /// An app returns its `CloudKitObjectStore`. In the sample, a folder for
+    /// both devices stands in for iCloud.
     var cloud: CloudKitObjectStore? { nil }
+    let places: SyncPlaceStore?
 
     func contents() async -> SyncContents? {
         let count = ((try? await engine.entities()) ?? []).count
@@ -52,10 +54,12 @@ final class Device: Identifiable {
         id = name
         let store = place.appending(path: "Store")
         try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
-        let engine = try SyncEngine(app: SyncApp(id: "org.example.songbook"), folder: place.appending(path: name), store: FolderObjectStore(folder: store),
+        let defaults = UserDefaults(suiteName: "Sample-\(UUID().uuidString)") ?? .standard
+        let places = SyncPlaceStore(cloud: FolderObjectStore(folder: store), folderName: "Songbook Sync", reach: PickedFolderReach(), defaults: defaults)
+        let engine = try SyncEngine(app: SyncApp(id: "org.example.songbook"), folder: place.appending(path: name), store: places,
                                     secrets: MemorySecrets(), deviceName: name, deviceKind: SyncText.deviceKind, usesEnclave: false)
-        service = SongService(engine: engine, songs: songs)
-        model = SyncModel(app: .sample, service: service, defaults: UserDefaults(suiteName: "Sample-\(UUID().uuidString)") ?? .standard)
+        service = SongService(engine: engine, songs: songs, places: places)
+        model = SyncModel(app: .sample, service: service, defaults: defaults)
     }
 
     func addSong() {

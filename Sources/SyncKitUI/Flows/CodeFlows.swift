@@ -14,10 +14,12 @@ final class NewCodeFlow {
     }
 
     let purpose: Purpose
+    /// Whether sync is turned on in the folder on trial, and not in iCloud.
+    let usesFolder: Bool
     let code: RecoveryCode
     var isSaved = false
     var error: String?
-    /// iCloud has a library already. Ask whether to join it or to set up
+    /// The place has a library already. Ask whether to join it or to set up
     /// another one, with `use(besidesOthers: true)`.
     var foundLibrary = false
     private(set) var isWorking = false
@@ -27,7 +29,9 @@ final class NewCodeFlow {
 
     @ObservationIgnored private let model: SyncModel
 
-    init(_ model: SyncModel, _ purpose: Purpose, code: RecoveryCode = RecoveryCode()) { (self.model, self.purpose, self.code) = (model, purpose, code) }
+    init(_ model: SyncModel, _ purpose: Purpose, usesFolder: Bool = false, code: RecoveryCode = RecoveryCode()) {
+        (self.model, self.purpose, self.usesFolder, self.code) = (model, purpose, usesFolder, code)
+    }
 
     var canUse: Bool { isSaved && !isWorking && !isDone }
 
@@ -35,6 +39,11 @@ final class NewCodeFlow {
         guard canUse, let service = model.service else { return }
         isWorking = true
         defer { isWorking = false }
+        if purpose == .turnOn, !usesFolder { await model.tryCloud() }
+        await model.holdingPlace { await use(service, besidesOthers) }
+    }
+
+    private func use(_ service: any SyncService, _ besidesOthers: Bool) async {
         do {
             switch purpose {
             case .turnOn: try await turnOn(service, besidesOthers)
@@ -64,6 +73,11 @@ final class NewCodeFlow {
     }
 
     private func turnOn(_ service: any SyncService, _ besidesOthers: Bool) async throws {
+        if usesFolder, let places = await service.places {
+            // Another device may have begun there meanwhile.
+            if !besidesOthers, try await service.vaultExists() { throw SyncError.alreadySetUp }
+            try places.makeFolder()
+        }
         do { try await service.start(savedCode: code, besidesOthers: besidesOthers) } catch {
             // When only the first sync failed, sync is on, and goes on later.
             guard await service.phase == .on else { throw error }
@@ -86,6 +100,10 @@ final class NewCodeFlow {
 @MainActor
 final class RecoverFlow {
     enum Step: Equatable {
+        /// Whether the library is in iCloud or in a folder.
+        case place
+        /// The folder that the person picked has no library.
+        case noLibrary(SyncFolder)
         case code
         /// Devices removed each other. The person picks the list that has
         /// their devices.
@@ -106,7 +124,7 @@ final class RecoverFlow {
     /// Some of what the devices wrote is missing. Ask whether to go on without
     /// it, with `recover(acceptingLosses: true)`.
     var isIncomplete = false
-    private(set) var step = Step.code
+    private(set) var step: Step
     private(set) var isLooking = false
     private(set) var sides: [KeyringSide] = []
     private(set) var side: KeyringSide?
@@ -118,12 +136,45 @@ final class RecoverFlow {
     @ObservationIgnored private var namesSide = false
     @ObservationIgnored private var task: Task<Void, Never>?
 
-    init(_ model: SyncModel) { self.model = model }
+    init(_ model: SyncModel) {
+        self.model = model
+        let status = model.status
+        // A device that turned sync off in a folder is already there.
+        step = status.mayUseFolder && status.phase == .off && !(status.folder != nil && status.vaultExists == true) ? .place : .code
+    }
 
     /// For previews and pictures.
-    init(_ model: SyncModel, sides: [KeyringSide], step: Step) {
+    init(_ model: SyncModel, sides: [KeyringSide] = [], step: Step) {
         (self.model, self.sides, self.step, side) = (model, sides, step, sides.first)
     }
+
+    // MARK: Where the library is
+
+    func chooseCloud() async {
+        guard step == .place else { return }
+        await model.tryCloud()
+        step = .code
+    }
+
+    func choose(_ folder: URL) async {
+        guard !isLooking else { return }
+        do {
+            guard let folder = try await model.tryFolder(folder) else { return }
+            await look(in: folder)
+        } catch { self.error = model.text.text(for: error) }
+    }
+
+    /// The library may only have been on its way.
+    func lookAgain() async { if case .noLibrary(let folder) = step { await look(in: folder) } }
+
+    private func look(in folder: SyncFolder) async {
+        guard let service = model.service else { return }
+        isLooking = true
+        defer { isLooking = false }
+        do { step = try await service.vaultExists() ? .code : .noLibrary(folder) } catch { self.error = model.text.text(for: error) }
+    }
+
+    // MARK: The code
 
     private var code: RecoveryCode? { RecoveryCode(typed) }
 
@@ -149,7 +200,7 @@ final class RecoverFlow {
             guard !sides.isEmpty else { throw SyncError.wrongCode }
             if sides.count > 1 { step = .sides } else if let only = sides.first { await pick(only) }
         } catch SyncError.notSetUp {
-            error = "Your iCloud has no \(model.app.name) library."
+            error = "\(model.text.yoursFirst) has no \(model.app.name) library."
         } catch { self.error = model.text.text(for: error) }
     }
 
@@ -179,7 +230,7 @@ final class RecoverFlow {
     func recover(acceptingLosses: Bool = false) {
         guard let code, let side, let service = model.service else { return }
         step = .working
-        task = Task { [weak self] in await self?.recover(service, code, side, acceptingLosses) }
+        task = Task { [weak self] in await self?.model.holdingPlace { await self?.recover(service, code, side, acceptingLosses) } }
     }
 
     /// Waits until `recover` is through.

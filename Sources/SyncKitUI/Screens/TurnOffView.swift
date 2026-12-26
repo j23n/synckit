@@ -44,13 +44,13 @@ struct TurnOffView: View {
                 WideButton(title: "Turn Off Sync", isWorking: flow.isWorking) { Task { await flow.begin() } }.disabled(flow.isWorking)
             }
         case .fetching:
-            StepPage(title: "Getting your files", text: "\(files) \(flow.filesLeft == 1 ? "is" : "are") only in iCloud. Sync turns off once \(flow.filesLeft == 1 ? "it’s" : "they’re") on this \(device).") {} buttons: {
+            StepPage(title: "Getting your files", text: "\(files) \(flow.filesLeft == 1 ? "is" : "are") only in \(model.text.there). Sync turns off once \(flow.filesLeft == 1 ? "it’s" : "they’re") on this \(device).") {} buttons: {
                 WaitingLine(text: "Keep \(app.name) open")
                 WideButton(title: "Turn Off Without Them", isProminent: false) { flow.stopFetching() }
             }
         case .missing:
             StepPage(title: "\(files) \(flow.filesLeft == 1 ? "isn’t" : "aren’t") on this \(device)",
-                     text: "If you turn off sync now, you can’t open \(flow.filesLeft == 1 ? "it" : "them") here until you sync again. \(flow.filesLeft == 1 ? "It stays" : "They stay") in iCloud.") {} buttons: {
+                     text: "If you turn off sync now, you can’t open \(flow.filesLeft == 1 ? "it" : "them") here until you sync again. \(flow.filesLeft == 1 ? "It stays" : "They stay") in \(model.text.there).") {} buttons: {
                 WideButton(title: "Get Them First") { flow.fetch() }.disabled(flow.isWorking)
                 WideButton(title: "Turn Off Without Them", isProminent: false, isWorking: flow.isWorking) { Task { await flow.turnOffAnyway() } }.disabled(flow.isWorking)
             }
@@ -60,14 +60,14 @@ struct TurnOffView: View {
     private var points: [(symbol: String, text: String)] {
         var points = [(symbol: "checkmark.circle", text: "Your \(app.content) \(app.isPlural ? "stay" : "stays") on this \(device).")]
         if flow.isAlone {
-            points.append((symbol: "icloud", text: "Changes no longer go to iCloud. The encrypted copy there stays."))
+            points.append((symbol: model.status.folder == nil ? "icloud" : "folder", text: "Changes no longer go to \(model.text.there). The encrypted copy there stays."))
             points.append((symbol: "key", text: "To sync again, you need your recovery code. No other device can open that copy."))
         } else {
             points.append((symbol: "arrow.triangle.2.circlepath", text: "Changes here no longer reach your other devices, and theirs don’t arrive here."))
             points.append((symbol: "list.bullet", text: "Your other devices go on syncing. They still list this \(device) until you remove it there."))
         }
         if flow.filesLeft > 0 {
-            points.append((symbol: "arrow.down.circle", text: "\(files) \(flow.filesLeft == 1 ? "is" : "are") only in iCloud. This \(device) gets \(flow.filesLeft == 1 ? "it" : "them") first."))
+            points.append((symbol: "arrow.down.circle", text: "\(files) \(flow.filesLeft == 1 ? "is" : "are") only in \(model.text.there). This \(device) gets \(flow.filesLeft == 1 ? "it" : "them") first."))
         }
         return points
     }

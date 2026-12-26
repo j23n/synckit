@@ -188,8 +188,8 @@ extension SyncEngine {
     /// hold the only copy. Returns `false`, and keeps it, until all of it has
     /// gone up and another device, if there is one, has read what refers to
     /// it: until then nobody else would keep it in the store. Nor while another
-    /// device may still delete it from there, or the store hasn't finished
-    /// uploading it (``ObjectStore/isStored(_:)``).
+    /// device may still delete it from there, or the store can't confirm that
+    /// it's up (``ObjectStore/isConfirmed(_:)``).
     @discardableResult
     public func evict(_ reference: BlobReference) async throws -> Bool {
         guard try mayEvict(reference), let session else { return false }
@@ -197,7 +197,7 @@ extension SyncEngine {
             try await sendAgain(reference, session)
             return false
         }
-        for name in reference.objectNames { guard try await session.objects.isStored(name) else { return false } }
+        for name in reference.objectNames { guard try await session.objects.isConfirmed(name) else { return false } }
         if try main.isUnchecked(reference.description) {
             guard try await damagedObjects(of: reference, session).isEmpty else {
                 // Goes up again.
@@ -611,14 +611,14 @@ extension SyncEngine {
 /// Makes sure that a file or folder is on the disk.
 func syncToDisk(_ url: URL) throws {
     let descriptor = open(url.path, O_RDONLY)
-    guard descriptor >= 0 else { throw CocoaError(.fileReadUnknown) }
+    guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     defer { close(descriptor) }
     #if canImport(Darwin)
     // `fsync` alone leaves data in the drive's cache. Not every volume can do
     // more.
     if fcntl(descriptor, F_FULLFSYNC) == 0 { return }
     #endif
-    guard fsync(descriptor) == 0 else { throw CocoaError(.fileWriteUnknown) }
+    guard fsync(descriptor) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
 }
 
 /// Runs `body` and releases what Foundation autoreleased in it.

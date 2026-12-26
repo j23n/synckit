@@ -149,7 +149,7 @@ struct TurnOnElsewhereView: View {
         switch flow.step {
         case .place:
             StepPage(title: "Where should your \(app.content) sync?", text: "All your devices sync through the same place.") {
-                PlaceList(cloud: "Recommended. Nothing to choose on your other devices.", folder: "In iCloud Drive or another place", hasCloud: model.status.hasStore, chooseCloud: useCloud) { flow.chooseFolder() }
+                PlaceList(cloud: "Recommended. Nothing to choose on your other devices.", folder: "In iCloud Drive or another place", hasCloud: model.status.hasCloud, chooseCloud: useCloud) { flow.chooseFolder() }
                 Text("Everything is encrypted before it leaves this \(device). Only your devices can read it.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } buttons: { EmptyView() }
         case .about, .code:

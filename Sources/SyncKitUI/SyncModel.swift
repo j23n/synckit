@@ -261,7 +261,7 @@ public final class SyncModel {
         var new = status
         new.hasStore = await service.hasStore
         let places = await service.places
-        (new.mayUseFolder, new.folderName) = (places != nil, places?.folderName)
+        (new.mayUseFolder, new.folderName, new.hasCloud) = (places != nil, places?.folderName, places?.hasCloud ?? new.hasStore)
         new.folder = Self.folder(places, last: status.folder)
         new.phase = await service.phase
         new.devices = await service.devices().sorted { ($0.isThisDevice ? 0 : 1, $0.addedAt) < ($1.isThisDevice ? 0 : 1, $1.addedAt) }
@@ -323,7 +323,7 @@ public final class SyncModel {
 
     /// Goes on with iCloud, until ``endTrial()``.
     func tryCloud() async {
-        guard mayChangePlace, placeHolds == 0, let places = await service?.places, places.isFolder else { return }
+        guard mayChangePlace, placeHolds == 0, let places = await service?.places, places.hasCloud, places.isFolder else { return }
         isTrialOver = false
         places.tryCloud()
         await changedPlace()
@@ -569,9 +569,12 @@ public final class SyncModel {
     public var offersSync: Bool {
         // Read first, so that a view follows it.
         let hidden = offerHiddenUntil
-        guard status.phase == .off, status.hasStore, status.contents != nil, status.turnedOff == nil, status.vaultExists != true || status.staysApart else { return false }
+        guard status.phase == .off, status.canSync, status.contents != nil, status.turnedOff == nil, status.vaultExists != true || status.staysApart else { return false }
         return hidden.map { clock() >= $0 } ?? true
     }
+
+    /// Where Turn On Sync leads. Without iCloud, the person chooses the place.
+    var turnOnSheet: SyncSheet { status.hasCloud ? .turnOn : .turnOnElsewhere }
 
     private var offerHiddenUntil: Date? {
         get {

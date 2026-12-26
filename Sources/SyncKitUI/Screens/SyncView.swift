@@ -57,7 +57,7 @@ public struct SyncView<Questions: View, Options: View>: View {
     @ViewBuilder private var sections: some View {
         ForEach(model.cards) { card in CardSection(card: card, perform: perform) }
         ForEach(model.appCards) { card in CardSection(card: card, perform: perform) }
-        if !model.status.hasStore {
+        if !model.status.canSync {
             questions
             noStore
         } else {
@@ -69,7 +69,7 @@ public struct SyncView<Questions: View, Options: View>: View {
             case .on, .catchingUp: on
             }
         }
-        if !model.status.hasStore || !model.isOn {
+        if !model.status.canSync || !model.isOn {
             if showsOptionsWhenOff { options }
             storage
         }
@@ -111,13 +111,13 @@ public struct SyncView<Questions: View, Options: View>: View {
             }
             Section {
                 if left == .alone { joinRow } else { recoveryRow }
-                Row(title: "Start a New Library", detail: "If you have neither another device nor the code", symbol: "plus") { sheet = .turnOn }
+                Row(title: "Start a New Library", detail: "If you have neither another device nor the code", symbol: "plus") { sheet = model.turnOnSheet }
             }
             anotherPlace("For a new library, such as in a folder")
         } else {
             Section {
-                Hero(symbol: "icloud", title: "Sync is off", text: offText) {
-                    Button { sheet = .turnOn } label: { Text("Turn On Sync").onTint() }.buttonStyle(.borderedProminent)
+                Hero(symbol: model.status.hasCloud ? "icloud" : "folder", title: "Sync is off", text: offText) {
+                    Button { sheet = model.turnOnSheet } label: { Text("Turn On Sync").onTint() }.buttonStyle(.borderedProminent)
                 }
             }
             anotherPlace()
@@ -129,7 +129,7 @@ public struct SyncView<Questions: View, Options: View>: View {
     }
 
     @ViewBuilder private func anotherPlace(_ detail: String = "Such as a folder in iCloud Drive") -> some View {
-        if model.status.mayUseFolder { Section { Row(title: "Use Another Place", detail: detail, symbol: "folder") { sheet = .turnOnElsewhere } } }
+        if model.status.mayUseFolder, model.status.hasCloud { Section { Row(title: "Use Another Place", detail: detail, symbol: "folder") { sheet = .turnOnElsewhere } } }
     }
 
     private var joinRow: some View {
@@ -142,25 +142,18 @@ public struct SyncView<Questions: View, Options: View>: View {
     }
 
     private var offText: String {
-        let size = model.status.contents?.bytes.map { " It needs about \(SyncText.size($0)) of your iCloud storage." } ?? ""
+        let size = model.status.contents?.bytes.map { " It needs about \(SyncText.size($0)) of \(model.status.hasCloud ? "your iCloud storage" : "room there")." } ?? ""
         if model.foundLibrary == true, !model.status.staysApart {
             return "\(model.text.yoursFirst) already has a \(app.name) library, and this \(device) isn’t in it. Join it from here. If you turn on sync instead, you have two libraries that don’t mix."
         }
         let place = model.libraryPlace ?? "Your \(app.content) \(app.isOrAre) only on this \(device)."
-        return "\(place) Sync brings \(app.itOrThem) to all your devices through your iCloud. It’s end-to-end encrypted, so only your devices can read it.\(size)"
+        return "\(place) Sync brings \(app.itOrThem) to all your devices through \(model.status.hasCloud ? "your iCloud" : "a folder that you choose, such as one in iCloud Drive"). It’s end-to-end encrypted, so only your devices can read it.\(size)"
     }
 
     @ViewBuilder private var noStore: some View {
         Section {
             Hero(symbol: "icloud.slash", title: "iCloud isn’t available",
                  text: "This copy of \(app.name) can’t use iCloud, so your \(app.content) \(app.isPlural ? "stay" : "stays") on this \(device). Everything else works.") { EmptyView() }
-        }
-        if model.status.mayUseFolder {
-            anotherPlace()
-            Section("Already syncing?") {
-                joinRow
-                recoveryRow
-            }
         }
     }
 

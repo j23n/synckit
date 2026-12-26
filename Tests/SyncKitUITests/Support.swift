@@ -52,7 +52,9 @@ final class NotesService: SyncService, @unchecked Sendable {
     let store: TestStore
     var cloud: CloudKitObjectStore? { nil }
     let places: SyncPlaceStore?
-    var hasStore = true
+    /// Set for a build without any store.
+    var lacksStore = false
+    var hasStore: Bool { !lacksStore && places?.hasStore ?? true }
     var reloads = 0
     var startedAgain = 0
     var failures: [SyncWork] = []
@@ -104,11 +106,11 @@ struct TestPlace {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("SyncKitUITests-\(UUID().uuidString)")
     let clock = TestClock()
 
-    func device(_ name: String, kind: String = "iphone", confirms: Bool = true, mayUseFolder: Bool = false) throws -> TestDevice {
+    func device(_ name: String, kind: String = "iphone", confirms: Bool = true, mayUseFolder: Bool = false, hasCloud: Bool = true) throws -> TestDevice {
         let store = TestStore(folder.appendingPathComponent("store")), clock = clock
         try FileManager.default.createDirectory(at: folder.appendingPathComponent("store"), withIntermediateDirectories: true)
         let defaults = try #require(UserDefaults(suiteName: "SyncKitUITests-\(UUID().uuidString)"))
-        let places = mayUseFolder ? SyncPlaceStore(cloud: store, folderName: "Notes Sync", reach: LocalFolderReach(), defaults: defaults) : nil
+        let places = mayUseFolder ? SyncPlaceStore(cloud: hasCloud ? store : nil, folderName: "Notes Sync", reach: LocalFolderReach(), defaults: defaults) : nil
         let engine = try SyncEngine(app: SyncApp(id: "test.notes"), folder: folder.appendingPathComponent(name), store: places ?? store, secrets: MemorySecrets(),
                                     deviceName: name, deviceKind: kind, usesEnclave: false) { clock.now }
         let service = NotesService(engine, store, places)

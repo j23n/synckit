@@ -233,7 +233,7 @@ private struct PlacePage: View {
 
     var body: some View {
         StepPage(title: "Where is your library?", text: "It’s where your lost devices synced.") {
-            PlaceList(cloud: model.status.foundInCloud(model.app), folder: model.status.folderName.map { "With one called “\($0)” in it" }, hasCloud: model.status.hasStore) {
+            PlaceList(cloud: model.status.foundInCloud(model.app), folder: model.status.folderName.map { "With one called “\($0)” in it" }, hasCloud: model.status.hasCloud) {
                 Task { await flow.chooseCloud() }
             } chooseFolder: { isPicking = true }
                 .disabled(flow.isLooking)

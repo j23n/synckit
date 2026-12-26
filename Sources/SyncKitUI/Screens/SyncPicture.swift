@@ -14,7 +14,7 @@ public enum SyncPicture: String, CaseIterable, Sendable {
     case join, joinKeep = "join-keep", joinLooking = "join-looking", joinNumber = "join-number", joinDifferent = "join-different", joinRefused = "join-refused"
     case recover, recoverDevices = "recover-devices", recoverRemoving = "recover-removing", recoverColor = "recover-color", recoverSides = "recover-sides", settle
     case returnedList = "returned-list", redacted, arrival, broken, brokenSync = "broken-sync"
-    case folderOff = "folder-off", folderPlaces = "folder-places", folderAbout = "folder-about", folderCheck = "folder-check", folderOther = "folder-other", folderLibrary = "folder-library", folderOn = "folder-on"
+    case folderOff = "folder-off", folderOnly = "folder-only", folderOnlyOffer = "folder-only-offer", folderPlaces = "folder-places", folderAbout = "folder-about", folderCheck = "folder-check", folderOther = "folder-other", folderLibrary = "folder-library", folderOn = "folder-on"
     case folderUploading = "folder-uploading", folderGone = "folder-gone", folderStuck = "folder-stuck", folderAgain = "folder-again", folderAdd = "folder-add"
     case folderJoinPlace = "folder-join-place", folderJoin = "folder-join", folderJoinWrong = "folder-join-wrong", folderRecover = "folder-recover"
 
@@ -65,6 +65,7 @@ private struct PictureView: View {
         status.vaultExists = false
         if picture.rawValue.hasPrefix("folder-") { (status.mayUseFolder, status.folderName) = (true, folder.name) }
         switch picture {
+        case .folderOnly, .folderOnlyOffer: (status.hasStore, status.hasCloud) = (false, false)
         case .folderOff, .folderPlaces, .folderAbout, .folderCheck, .folderOther, .folderLibrary, .folderJoinPlace, .folderJoin, .folderJoinWrong, .folderRecover: break
         case .welcome, .welcomeTint: status.contents = nil
         case .welcomeFound: (status.contents, status.vaultExists) = (nil, true)
@@ -118,8 +119,8 @@ private struct PictureView: View {
         case .welcome, .welcomeFound: SyncWelcomeView(model: model, icon: icon) {}
         case .welcomeTint:
             SyncWelcomeView(model: model, icon: icon) {}.background(Color.page).environment(\.syncTextOnTint, .black).tint(Color(red: 0.45, green: 0.85, blue: 0.8)).environment(\.colorScheme, .dark)
-        case .offer: ScrollView { SyncOfferView(model: model).padding(16) }.background(Color.page)
-        case .off, .offFound, .noCloud, .on, .onOwnLibrary, .uploading, .questions, .returned, .full, .removed, .turnedOff, .turnedOffAlone, .folderOff, .folderOn, .folderUploading, .folderGone, .folderStuck: NavigationStack { SyncView(model: model) }
+        case .offer, .folderOnlyOffer: ScrollView { SyncOfferView(model: model).padding(16) }.background(Color.page)
+        case .off, .offFound, .noCloud, .on, .onOwnLibrary, .uploading, .questions, .returned, .full, .removed, .turnedOff, .turnedOffAlone, .folderOff, .folderOnly, .folderOn, .folderUploading, .folderGone, .folderStuck: NavigationStack { SyncView(model: model) }
         case .offOptions:
             // The app's text color around the page doesn't reach the buttons.
             NavigationStack {

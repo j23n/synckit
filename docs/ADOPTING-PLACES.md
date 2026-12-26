@@ -22,7 +22,7 @@ What an app on SyncKit changes so that its library can sync through iCloud or th
 
 ## A build without iCloud and pushes
 
-A free Apple ID can't sign an app for iCloud or for pushes. Such a build leaves them out, and its library syncs through a folder.
+An app can be signed for iCloud and pushes only once its App ID and its container are set up for them. Until then, a build leaves them out, and its library syncs through a folder. The bundle ID and the team stay the same, so the later build with iCloud is the same app, with the same library.
 
 - **Two files of entitlements,** one with iCloud and pushes and one without, and a build setting that picks one:
 
@@ -36,8 +36,10 @@ A free Apple ID can't sign an app for iCloud or for pushes. Such a build leaves 
   `APP_CLOUD = NO` goes into the file that git ignores. The defaults in git stay the real app's.
 - **What the file without iCloud leaves out:** `com.apple.developer.icloud-services`, `com.apple.developer.icloud-container-identifiers`, `aps-environment` and, on a Mac, `com.apple.developer.aps-environment`. The sandbox, the two entitlements for folders, App Groups and Keychain groups stay.
 - **The app asks how it was signed** before it makes a `CloudKitObjectStore`. CloudKit stops an app that isn't signed for it. An app can put the setting into its Info.plist (`<string>$(APP_CLOUD)</string>`) and read it at the start. A build that isn't signed at all counts as `NO`, too.
-- **The bundle ID may have to differ.** An ID that belongs to one team can't be registered by another. Let the ignored file override it, and the App Group with it. Such a build is another app to the system, with a library of its own, and joins a library as a new device.
+- **A library in a folder stays there** when a later build has iCloud. To move it, the person turns sync off and sets it up again.
 - **The Keychain on a Mac** needs a provisioning profile, which a build signed by a team has when it uses a Keychain group. For a build without one, pass `fallsBackToLoginKeychain: true` to `KeychainSecretStore`, in every build of the app.
+
+**A free Apple ID** can't use iCloud or pushes at all, so whoever builds the app with one needs such a build. The bundle ID and the App Group have to differ then, because one team can't register the ID of another. To the system it's another app, with a library of its own.
 
 ## Checking it
 

@@ -107,6 +107,8 @@ struct StorageTests {
         #expect(other.model.summary.kind == .good && other.model.summary.title == "Up to date" && other.model.summary.detail == other.model.headline?.detail)
         other.model.appQuestions = 2
         #expect(other.model.summary.kind == .needsPerson && other.model.summary.title == "Sync needs you" && other.model.summary.detail == "2 questions")
+        // The page says it too.
+        #expect(other.model.headline?.kind == .waits && other.model.headline?.asksPerson == true && other.model.headline?.title == "2 questions for you" && other.model.headline?.detail == "Synced just now")
         other.store.fail(ObjectStoreError.unavailable(CloudKitObjectStore.storageFull))
         try await other.service.add("Another")
         await other.model.sync()

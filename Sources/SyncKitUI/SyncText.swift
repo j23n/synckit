@@ -126,13 +126,24 @@ public struct SyncText: Sendable {
         case .tooLarge: "This holds too much to sync. Split it into smaller parts."
         case .unsound: "This change couldn’t be saved."
         case .inUse: "\(app.name) is already open on this \(device)."
-        case .unreadableCopy: app.keepsOwnLibrary ? "Sync’s copy of it can’t be opened, because its key is missing."
+        case .unreadableCopy: app.keepsOwnLibrary ? "Sync’s copy of \(app.itOrThem) can’t be opened, because its key is missing."
             : "The library on this \(device) can’t be opened, because its key is missing."
         case .contentLost: "A file on this \(device) is damaged. Add it again."
         case .notUploadedYet: "This file is still on the device that added it. Open \(app.name) there."
         case .notDownloaded: "This file isn’t on this \(device) yet."
         case .damaged, .unknownKeyring, .replaced: "Something in \(yours) is damaged or hasn’t arrived yet. Try again later."
         }
+    }
+
+    /// Why the library, or only sync, can't be opened. It may be all the app
+    /// shows, so it doesn't say that the rest works.
+    func openingFailure(_ error: any Error) -> String {
+        let isUnreadable = error as? SyncError == .unreadableCopy, reason = text(for: error)
+        let moved = isUnreadable ? " That happens when it was moved from another device." : ""
+        if app.keepsOwnLibrary {
+            return "Your \(app.content) \(app.isOrAre) safe on this \(device), but \(app.isPlural ? "don’t" : "doesn’t") sync. \(reason)\(moved)"
+        }
+        return reason + moved + (isUnreadable ? " If you have sync, join again to get your \(app.content) back. What this \(device) hadn’t sent is lost." : "")
     }
 
     static func sentence(_ text: String) -> String {

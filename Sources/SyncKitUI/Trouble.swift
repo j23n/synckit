@@ -433,10 +433,12 @@ public struct SyncHeadline: Sendable, Equatable {
     public let title: String
     /// Such as `Synced just now`, or why something waits.
     public let detail: String?
+    /// Whether all is synced, and only questions wait for the person.
+    private(set) var asksPerson = false
 
     private static let goOn = "You can go on using the app."
 
-    init(_ status: SyncStatus, isSyncing: Bool, isPaused: Bool, now: Date, text: SyncText) {
+    init(_ status: SyncStatus, isSyncing: Bool, isPaused: Bool, questions: Int = 0, now: Date, text: SyncText) {
         let device = text.device, app = text.app, arrivalNote = app.arrivalNote
         let synced = status.lastSynced.map { "Synced \(SyncText.moment($0, now: now))" }
         // Into the folder first, and from there on.
@@ -464,6 +466,9 @@ public struct SyncHeadline: Sendable, Equatable {
             (kind, title, detail) = (.busy, "Syncing for the first time", Self.goOn)
         } else if isSyncing {
             (kind, title, detail) = (.busy, "Syncing", synced)
+        } else if questions > 0 {
+            (kind, title, detail) = (.waits, questions == 1 ? "1 question for you" : "\(questions.formatted()) questions for you", synced)
+            asksPerson = true
         } else {
             (kind, title, detail) = (.good, "Up to date", synced.map { $0 + (status.folder != nil ? ", through a folder" : status.service.map { ", through \($0.kind.name)" } ?? "") })
         }

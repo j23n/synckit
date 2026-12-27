@@ -223,20 +223,11 @@ public struct SyncOpeningFailureView: View {
     private var isUnreadable: Bool { error as? SyncError == .unreadableCopy }
     private var device: String { SyncText.deviceNoun }
 
-    private var text: String {
-        let reason = SyncText(app: app).text(for: error)
-        if app.keepsOwnLibrary {
-            return "Your \(app.content) \(app.isOrAre) on this \(device) and \(app.isPlural ? "work" : "works") as usual, but \(app.isPlural ? "don’t" : "doesn’t") sync. \(reason)"
-                + (isUnreadable ? " That happens when it was moved from another device." : "")
-        }
-        return reason + (isUnreadable ? " That happens when it was moved from another device. If you have sync, join again to get your \(app.content) back. What this \(device) hadn’t sent is lost." : "")
-    }
-
     public var body: some View {
         VStack(spacing: 14) {
             Image(systemName: "exclamationmark.triangle").font(.system(size: 44)).foregroundStyle(.secondary).accessibilityHidden(true)
             Text(app.keepsOwnLibrary ? "Sync can’t be opened" : "Your library can’t be opened").font(.title2.bold())
-            Text(text).foregroundStyle(.secondary)
+            Text(SyncText(app: app).openingFailure(error)).foregroundStyle(.secondary)
             VStack(spacing: 10) {
                 WideButton(title: "Try Again", action: retry)
                 if isUnreadable { WideButton(title: app.keepsOwnLibrary ? "Set Up Sync Again" : "Start Again on This \(device)", isProminent: false) { asks = true } }

@@ -56,7 +56,7 @@ public final class SyncModel {
     /// sync didn't work. `nil` while sync is off or this device was removed.
     public var headline: SyncHeadline? {
         guard isOn else { return nil }
-        return SyncHeadline(status, isSyncing: isSyncing, isPaused: isPaused, now: clock(), text: text)
+        return SyncHeadline(status, isSyncing: isSyncing, isPaused: isPaused, questions: badge, now: clock(), text: text)
     }
 
     /// How sync is, for a sidebar or the settings. `SyncStatusRow` shows it.

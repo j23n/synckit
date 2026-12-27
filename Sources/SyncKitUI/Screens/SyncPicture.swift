@@ -7,7 +7,7 @@ import SyncKit
 public enum SyncPicture: String, CaseIterable, Sendable {
     case welcome, welcomeFound = "welcome-found", welcomeTint = "welcome-tint", offer
     case off, offOptions = "off-options", offFound = "off-found", noCloud = "no-cloud", on, onColor = "on-color", onOwnLibrary = "on-own-library", uploading, questions, returned, full, removed
-    case turnOn = "turn-on", turnOnRoom = "turn-on-room", fullOffer = "full-offer", keeping, statusRow = "status-row", recoveryCode = "recovery-code"
+    case turnOn = "turn-on", turnOnRoom = "turn-on-room", fullOffer = "full-offer", keeping, statusRow = "status-row", statusSidebar = "status-sidebar", appQuestions = "app-questions", recoveryCode = "recovery-code"
     case turnOff = "turn-off", turnOffAlone = "turn-off-alone", turnOffFetching = "turn-off-fetching", turnOffMissing = "turn-off-missing"
     case turnedOff = "turned-off", turnedOffAlone = "turned-off-alone"
     case addDevice = "add-device", addNumber = "add-number", added
@@ -139,8 +139,14 @@ private struct PictureView: View {
         return status
     }
 
-    var body: some View {
+    private var model: SyncModel {
         let model = SyncModel(app: picture == .onOwnLibrary ? ownLibrary : app, showing: status, storage: storage, device: SyncText.deviceNoun, now: now)
+        if picture == .appQuestions { model.appQuestions = 2 }
+        return model
+    }
+
+    var body: some View {
+        let model = model
         switch picture {
         case .welcome, .welcomeFound: SyncWelcomeView(model: model, icon: icon) {}
         case .welcomeTint:
@@ -156,6 +162,15 @@ private struct PictureView: View {
             NavigationStack { SyncView(model: model).scrollContentBackground(.hidden).background(Color(red: 0.93, green: 0.9, blue: 0.97)) }.environment(\.syncCardColor, .white).environment(\.colorScheme, .light)
         case .keeping: NavigationStack { SyncView(model: model, keeping: SyncKeepsFiles("songs", keepsAll: .constant(false), freeable: 2_100_000_000) { true }) }
         case .statusRow: Form { SyncStatusRow(model: model) }.formStyle(.grouped)
+        case .statusSidebar:
+            NavigationSplitView {
+                List {
+                    Label("Songs", systemImage: "music.note")
+                    Button {} label: { SyncStatusRow(model: model) }.buttonStyle(.plain)
+                    Label("Playlists", systemImage: "music.note.list")
+                }
+            } detail: { Text("Songs") }
+        case .appQuestions: NavigationStack { SyncView(model: model, questions: { Section("Questions") { Text("Which name is right?"); Text("Which date is right?") } }) }
         case .arrival: SyncArrivalView(model: model)
         case .broken: SyncOpeningFailureView(app: app, error: SyncError.unreadableCopy, retry: {}, startAgain: {})
         case .brokenSync: SyncOpeningFailureView(app: ownLibrary, error: SyncError.unreadableCopy, retry: {}, startAgain: {})

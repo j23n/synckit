@@ -281,6 +281,7 @@ private struct HeadlineRow: View {
                 switch headline.kind {
                 case .good: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
                 case .busy: ProgressView().controlSize(.small)
+                case .waits where headline.asksPerson: Image(systemName: "exclamationmark.circle").foregroundStyle(.orange)
                 case .waits: Image(systemName: "pause.circle").foregroundStyle(.secondary)
                 }
             }

@@ -47,11 +47,15 @@ extension SyncEngine {
     }
 
     /// Whether this device signed an object, readable or not.
-    private func isMine(_ name: String, _ session: Session) async throws -> Bool {
+    ///
+    /// - Parameters:
+    ///   - id: the ID it signed as, if that isn't the one it has now.
+    ///   - whenHidden: the answer for an object that the store doesn't show.
+    private func isMine(_ name: String, as id: String? = nil, whenHidden: Bool = false, _ session: Session) async throws -> Bool {
         do {
-            _ = try await openSignature(name, by: device, session)
+            _ = try await openSignature(name, by: id ?? device, session)
             return true
-        } catch is SyncError { return false } catch ObjectStoreError.notFound { return false }
+        } catch is SyncError { return false } catch ObjectStoreError.notFound { return whenHidden }
     }
 
     /// The last of this device's logs that everyone can read: those a
@@ -156,6 +160,8 @@ extension SyncEngine {
         guard let keyring, keyring.isCurrent(replacing.id), let old = keyring.removed.first(where: { $0.id == device }) else { return }
         try main.change { state in
             state.rebuild = .init(former: .init(id: old.id, lastLog: old.lastLog, hasTwoHistories: replacing.hasTwoHistories))
+            // From here on it's about the new ID (``askForMissing``).
+            state.mustStartOver = false
             state.formers.append(.init(id: old.id, lastLog: old.lastLog, since: now))
         }
     }
@@ -231,7 +237,6 @@ extension SyncEngine {
             state.writing = state.replacing?.snapshot
             state.catchUp = nil
             state.replacing = nil
-            state.mustStartOver = false
             state.rebuild = nil
         }
         keys = newKeys
@@ -242,13 +247,35 @@ extension SyncEngine {
     private func askForMissing(_ expected: [String: Int], applied: [String: Int], _ id: String, _ newKeys: PrivateKeys, _ session: Session) async throws {
         guard let since = state.rebuild?.since else { return try main.change { $0.rebuild?.since = now } }
         let missing = session.counted(expected).filter { $0.key != id && $0.value > applied[$0.key] ?? 0 }.reduce(into: [:]) { $0[$1.key] = (applied[$1.key] ?? 0) + 1 }
-        guard now.timeIntervalSince(since) > Self.patience, !missing.isEmpty, state.rebuild?.missing != missing else { return }
-        // The number first, so that none is ever used twice.
-        try main.change { $0.rebuild?.seenNumber += 1 }
-        let name = "seen/\(id)/\(state.rebuild?.seenNumber ?? 1)"
-        let marker = SeenBody(applied: [:], missing: missing, keyring: session.ring.id, at: now, formats: [SyncFormat.version])
-        try await session.objects.create(name, Self.seal(body(marker), name: name, newKeys, session.ring))
-        try main.change { $0.rebuild?.missing = missing }
+        guard now.timeIntervalSince(since) > Self.patience, !missing.isEmpty else { return }
+        // The store may have markers of its own that it doesn't know. Then its
+        // database went back while it was reading. The others go by the newest
+        // marker, so this one comes after those, and the device starts over
+        // once it has read everything.
+        var number = state.rebuild?.seenNumber ?? 0, wentBack = false
+        for listed in try await session.objects.list("seen/\(id)/").compactMap({ Self.parseMarker($0)?.number }) where listed > number {
+            if try await isMine("seen/\(id)/\(listed)", as: id, session) { (number, wentBack) = (max(number, listed), true) }
+        }
+        guard wentBack || state.rebuild?.missing != missing else { return }
+        let marker = try body(SeenBody(applied: [:], missing: missing, keyring: session.ring.id, at: now, formats: [SyncFormat.version]))
+        while true {
+            try Task.checkCancellation()
+            number += 1
+            // The number first, so that none is ever used twice.
+            try main.change { state in
+                state.rebuild?.seenNumber = number
+                if wentBack { state.mustStartOver = true }
+            }
+            let name = "seen/\(id)/\(number)"
+            do {
+                try await session.objects.create(name, Self.seal(marker, name: name, newKeys, session.ring))
+                return try main.change { $0.rebuild?.missing = missing }
+            } catch ObjectStoreError.alreadyExists {
+                // One of those that the list didn't show, or junk, which
+                // readers skip.
+                if try await isMine(name, as: id, whenHidden: true, session) { wentBack = true }
+            }
+        }
     }
 
     /// Reads the logs this device wrote under earlier IDs that don't count,

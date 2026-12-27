@@ -392,6 +392,76 @@ private final class LateStore: ObjectStore, @unchecked Sendable {
         try await expectSame([mac, new])
     }
 
+    /// A device whose folder goes back to while it was joining asks again for
+    /// what the store lacks. It has written a read marker with that number,
+    /// or others since, when it had joined.
+    @Test(arguments: [false, true], [false, true]) func aDeviceThatWentBackWhileJoiningAsksAgain(hadJoined: Bool, isListed: Bool) async throws {
+        let vault = TestVault(), mac = try await vault.first(), store = LateStore(vault.store), new = try TestDevice("New", store, vault.clock)
+        try await mac.set("person:ada", "a", "0")
+        try await mac.sync()
+        try await new.set("person:bob", "name", "Bob")
+        store.hideLogs(for: .max)
+        try await vault.pair(new, via: mac, keepingEdits: true)
+        #expect(await new.engine.phase == .catchingUp)
+        let backup = try await new.backup(), id = try #require(await new.engine.state.replacing?.id)
+        if hadJoined {
+            store.hideLogs(for: nil)
+            for value in 0..<3 {
+                try await new.sync()
+                try await mac.set("person:ada", "a", "\(value)")
+                try await mac.sync()
+            }
+            #expect(await new.engine.phase == .on)
+            store.hideLogs(for: .max)
+        } else {
+            vault.clock.advance(days: 1.1)
+            try await new.sync()
+        }
+        let last = try #require(vault.store.names("seen/\(vaultID(vault))/\(id)").compactMap { Int($0.split(separator: "/").last ?? "") }.max())
+        try await new.restore(backup)
+        if !isListed { vault.store.hide { $0.contains("seen/") && $0.contains(id) } }
+        for _ in 0..<2 { try await new.sync(); vault.clock.advance(days: 1.1) }
+        try await new.sync()
+        vault.store.hide()
+        try await new.sync()
+        #expect(await new.engine.phase == .catchingUp)
+        // The others go by the newest one.
+        #expect(await new.engine.state.rebuild?.seenNumber ?? 0 > last)
+        try await mac.sync()
+        #expect(await mac.engine.state.seen[id]?.body.missing?.isEmpty == false)
+        store.hideLogs(for: nil)
+        try await vault.settle([new, mac])
+        #expect(await new.engine.phase == .on)
+        // It has a new ID, as after any backup.
+        #expect(await new.id != id)
+        #expect(await mac.engine.devices().count == 2)
+        try await expectSame([mac, new])
+    }
+
+    /// Someone put junk under the name of the marker it's about to write.
+    @Test func junkDoesNotKeepANewDeviceFromAsking() async throws {
+        let vault = TestVault(), mac = try await vault.first(), store = LateStore(vault.store), new = try TestDevice("New", store, vault.clock)
+        try await mac.set("person:ada", "a", "0")
+        try await mac.sync()
+        try await new.set("person:bob", "name", "Bob")
+        store.hideLogs(for: .max)
+        try await vault.pair(new, via: mac, keepingEdits: true)
+        let id = try #require(await new.engine.state.replacing?.id)
+        vault.store.all["seen/\(vaultID(vault))/\(id)/1"] = Data([1, 2, 3])
+        try await new.sync()
+        vault.clock.advance(days: 1.1)
+        try await new.sync()
+        try await mac.sync()
+        #expect(await mac.engine.state.seen[id]?.number == 2)
+        store.hideLogs(for: nil)
+        try await vault.settle([new, mac])
+        #expect(await new.engine.phase == .on)
+        #expect(await new.id == id)
+        try await expectSame([mac, new])
+    }
+
+    private func vaultID(_ vault: TestVault) -> String { vault.store.names("seen").first.map { String($0.split(separator: "/")[1]) } ?? "" }
+
     /// The iPhone's clock is ahead, and it misses a log.
     @Test func aFastClockCausesNoSnapshotWithEverySync() async throws {
         let vault = TestVault(), mac = try await vault.first(), fast = TestClock()

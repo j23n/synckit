@@ -58,6 +58,46 @@ import Testing
         await #expect(throws: Stopped.self) { try await mac.engine.readAll(ids) { _, _ in throw Stopped() } }
     }
 
+    @Test func saysWhatChangedSinceABookmark() async throws {
+        let vault = TestVault(), devices = try await vault.devices("Mac", "iPhone"), mac = devices[0], phone = devices[1]
+        let photos = (0..<4).compactMap { _ in EntityID.random(kind: "photo") }, ada = entityID("person:ada")
+        try await mac.engine.edit(photos.map { ($0, { try $0.put(obj: .ROOT, key: "name", value: .String("a")) }) })
+        let first = try await mac.engine.bookmark()
+        #expect(try await mac.engine.touched(since: first) == [])
+        try await mac.set(photos[0].description, "name", "b")
+        try await mac.engine.delete(photos[1])
+        #expect(try await mac.engine.touched(since: first) == [photos[0], photos[1]])
+        try await mac.restart()
+        #expect(try await mac.engine.touched(since: first) == [photos[0], photos[1]])
+
+        // That it was sent changes nothing about it. What others send does, and
+        // so does erasing one once every device knows that it was deleted.
+        let second = try await mac.engine.bookmark()
+        try await mac.sync()
+        #expect(try await mac.engine.touched(since: second) == [])
+        try await phone.sync()
+        try await phone.set(photos[2].description, "name", "c")
+        try await phone.set(ada.description, "name", "Ada L")
+        try await vault.settle(devices)
+        #expect(try await mac.engine.touched(since: second) == [photos[1], photos[2], ada])
+        #expect(try await mac.engine.touched(since: first) == [photos[0], photos[1], photos[2], ada])
+
+        try await mac.engine.forgetTouched(before: second)
+        #expect(try await mac.engine.touched(since: first) == nil)
+        #expect(try await mac.engine.touched(since: second) == [photos[1], photos[2], ada])
+        // Another device's, and one that is newer than the database.
+        #expect(try await phone.engine.touched(since: second) == nil)
+        #expect(try await phone.engine.bookmark() != second)
+        #expect(try await phone.engine.touched(since: second) == nil)
+        #expect(try await mac.engine.touched(since: Bookmark(copy: second.copy, number: 1_000_000)) == nil)
+        // A clean end: nothing is left once everything is written down.
+        let third = try await mac.engine.bookmark()
+        try await mac.engine.forgetTouched(before: third)
+        try await mac.restart()
+        #expect(try await mac.engine.touched(since: third) == [])
+        #expect(try await mac.engine.bookmark() == third)
+    }
+
     @Test func theTestAppsGenesisHasItsFixedHash() throws {
         #expect(try testApp.genesis(entityID("note:x"))?.hash() == Fixed.genesis)
     }

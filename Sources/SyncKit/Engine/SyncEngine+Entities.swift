@@ -1,6 +1,13 @@
 import Automerge
 import Foundation
 
+/// A moment in the history of a device's copy (``SyncEngine/bookmark()``).
+public struct Bookmark: Codable, Hashable, Sendable {
+    /// Another one after the copy was made anew.
+    let copy: String
+    let number: Int
+}
+
 /// What the app does with its entities. None of it needs a connection.
 extension SyncEngine {
     /// The entities that weren't deleted, in the order of their IDs.
@@ -46,6 +53,20 @@ extension SyncEngine {
             return all.sorted { $0.start < $1.start }.flatMap(\.values)
         }
     }
+
+    /// Where this device's copy is now, for an app that keeps what it worked
+    /// out from the entities. Take it before you read them.
+    public func bookmark() throws -> Bookmark { try main.bookmark() }
+
+    /// The entities that were saved or went since a bookmark, by whomever. Some
+    /// may be as they were. `nil` when nobody knows, such as after the app
+    /// forgot them or this device got a new copy: then read everything.
+    public func touched(since bookmark: Bookmark) throws -> Set<EntityID>? { try main.touched(since: bookmark) }
+
+    /// Forgets what ``touched(since:)`` says up to a bookmark, and which
+    /// entities went before it. Call it once the app has written down what it
+    /// worked out, with that bookmark.
+    public func forgetTouched(before bookmark: Bookmark) throws { try main.forgetTouched(before: bookmark) }
 
     /// Changes an entity, and creates it when there is none. All of `change`
     /// is saved, or nothing when it throws. A new entity that `change` leaves

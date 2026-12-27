@@ -13,6 +13,21 @@ private let app = "com.example.notes"
         for bad in ["0", "0g", "+1", " 1", "é", "１２", "0x"] { #expect(Data(hex: bad) == nil) }
     }
 
+    @Test func onlyReferencesAsWrittenAreRead() throws {
+        let writer = "0a1b2c3d-1111-4222-8333-444455556666", random = "ffffffff-0000-4000-8000-000000000000", hash = String(repeating: "0f", count: 32)
+        for size in [0, 7, 30_000, 1 << 40] {
+            let text = "\(writer)/\(random)/\(size)/\(hash)", reference = try #require(BlobReference(text))
+            #expect(reference.description == text && reference.size == size && reference.writer == writer && reference.random == random && reference.hash.hex == hash)
+        }
+        for bad in ["", "/", "\(writer)/\(random)//\(hash)", "\(writer)/\(random)/07/\(hash)", "\(writer)/\(random)/+7/\(hash)", "\(writer)/\(random)/-7/\(hash)",
+                    "\(writer)/\(random)/\(1 << 40 + 1)/\(hash)", "\(writer)/\(random)/99999999999999999999/\(hash)", "\(writer)/\(random)/7/\(hash.uppercased())",
+                    "\(writer)/\(random)/7/\(hash.dropLast())", "\(writer)/\(random)/7/\(hash)0", "\(writer.uppercased())/\(random)/7/\(hash)",
+                    "\(writer.replacingOccurrences(of: "-", with: "0"))/\(random)/7/\(hash)", "\(writer)/\(random)/7/\(hash)/", "\(writer)/../\(random.dropFirst(3))/7/\(hash)",
+                    "\(writer)-\(random)/7/\(hash)", "\(writer)/\(random)/7/\(hash.dropLast())g", "\(writer)/\(random)/７/\(hash)"] {
+            #expect(BlobReference(bad) == nil, "\(bad)")
+        }
+    }
+
     @Test func recoveryCodesReadBackAndCatchTypos() throws {
         let code = RecoveryCode()
         #expect(code.groups.count == 8)

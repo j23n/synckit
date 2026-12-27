@@ -190,6 +190,8 @@ final class Replica: @unchecked Sendable {
             // Documents that Automerge couldn't merge, by entity and heads,
             // hashed. Each is answered once.
             "clashes (name BLOB PRIMARY KEY) WITHOUT ROWID",
+            // What was saved or went since the app's last bookmark.
+            "touched (number INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT UNIQUE)",
         ] { try database.run("CREATE TABLE IF NOT EXISTS " + table) }
         try database.run("CREATE INDEX IF NOT EXISTS unsent ON entities (id) WHERE unsent = 1")
         try database.run("CREATE INDEX IF NOT EXISTS dead ON entities (id) WHERE dead = 1")
@@ -391,6 +393,58 @@ final class Replica: @unchecked Sendable {
     }
 
     func handledChanges(through number: Int) throws { try database.run("DELETE FROM changes WHERE number <= ?", .integer(number)) }
+
+    // MARK: What changed since the app looked
+
+    /// This copy's name for bookmarks, and how far the app has forgotten what
+    /// was touched.
+    private struct Touches: Codable {
+        var copy: String
+        var forgotten = 0
+    }
+
+    private func touches() throws -> Touches? {
+        try database.run("SELECT value FROM meta WHERE key = 'touches'").first?[0].data.map { try Wire.decode(Touches.self, from: $0) }
+    }
+
+    /// Nothing is noted until the first one, so that an app that asks for none
+    /// pays nothing.
+    func bookmark() throws -> Bookmark {
+        try database.transaction {
+            guard let touches = try touches() else {
+                // The database notes them itself, whatever changes a row.
+                for (event, row) in [("INSERT", "new"), ("DELETE", "old")] {
+                    try database.run("""
+                        CREATE TRIGGER touched_\(event) AFTER \(event) ON entities BEGIN
+                          DELETE FROM touched WHERE id = \(row).id;
+                          INSERT INTO touched (id) VALUES (\(row).id);
+                        END
+                        """)
+                }
+                let new = Touches(copy: UUID().uuidString)
+                try database.run("INSERT INTO meta VALUES ('touches', ?)", .blob(Wire.encode(new)))
+                return Bookmark(copy: new.copy, number: 0)
+            }
+            return Bookmark(copy: touches.copy, number: try lastTouch())
+        }
+    }
+
+    private func lastTouch() throws -> Int { try database.run("SELECT seq FROM sqlite_sequence WHERE name = 'touched'").first?[0].int ?? 0 }
+
+    /// `nil` when nobody knows.
+    func touched(since bookmark: Bookmark) throws -> Set<EntityID>? {
+        guard let touches = try touches(), touches.copy == bookmark.copy, touches.forgotten <= bookmark.number, try bookmark.number <= lastTouch() else { return nil }
+        return Set(try database.run("SELECT id FROM touched WHERE number > ?", .integer(bookmark.number)).compactMap { $0[0].string.flatMap(EntityID.init) })
+    }
+
+    func forgetTouched(before bookmark: Bookmark) throws {
+        try database.transaction {
+            guard var touches = try touches(), touches.copy == bookmark.copy, touches.forgotten < bookmark.number, try bookmark.number <= lastTouch() else { return }
+            touches.forgotten = bookmark.number
+            try database.run("DELETE FROM touched WHERE number <= ?", .integer(bookmark.number))
+            try database.run("UPDATE meta SET value = ? WHERE key = 'touches'", .blob(Wire.encode(touches)))
+        }
+    }
 
     private func setReferences(_ id: EntityID, _ new: Set<String>) throws {
         let entity = SQLValue.text(id.description)

@@ -52,15 +52,37 @@ public struct BlobReference: Sendable, Hashable, Codable, CustomStringConvertibl
     static func hash(_ chunkHashes: [Data]) -> Data { Data(SHA256.hash(data: chunkHashes.reduce(Data(), +))) }
 
     /// `nil` when `text` isn't a reference in the form this app writes.
+    ///
+    /// An app reads tens of thousands of them when it starts.
     public init?(_ text: String) {
-        let parts = text.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
-        guard parts.count == 4, Keyring.isDeviceID(parts[0]), Keyring.isDeviceID(parts[1]), let size = Int(parts[2]), (0...1 << 40).contains(size),
-              let hash = Data(hex: parts[3]), hash.count == 32 else { return nil }
-        writer = parts[0]
-        random = parts[1]
-        self.size = size
-        self.hash = hash
-        guard description == text else { return nil }
+        // Two UUIDs and the hash, with a slash between all parts.
+        let text = Array(text.utf8), slash = UInt8(ascii: "/"), last = text.count - 65
+        guard last > 74, text[36] == slash, text[73] == slash, text[last] == slash,
+              let writer = Self.uuid(text[..<36]), let random = Self.uuid(text[37..<73]),
+              let size = Self.size(text[74..<last]), text[(last + 1)...].allSatisfy(Self.isHexDigit), let hash = Data(hex: text[(last + 1)...]) else { return nil }
+        (self.writer, self.random, self.size, self.hash) = (writer, random, size, hash)
+    }
+
+    private static func isHexDigit(_ digit: UInt8) -> Bool {
+        UInt8(ascii: "0")...UInt8(ascii: "9") ~= digit || UInt8(ascii: "a")...UInt8(ascii: "f") ~= digit
+    }
+
+    private static func uuid(_ text: ArraySlice<UInt8>) -> String? {
+        for (index, digit) in text.enumerated() {
+            let isDash = index == 8 || index == 13 || index == 18 || index == 23
+            guard isDash ? digit == UInt8(ascii: "-") : isHexDigit(digit) else { return nil }
+        }
+        return String(decoding: text, as: UTF8.self)
+    }
+
+    private static func size(_ text: ArraySlice<UInt8>) -> Int? {
+        guard text.count <= 13, let first = text.first, text.count == 1 || first != UInt8(ascii: "0") else { return nil }
+        var size = 0
+        for digit in text {
+            guard UInt8(ascii: "0")...UInt8(ascii: "9") ~= digit else { return nil }
+            size = size * 10 + Int(digit - UInt8(ascii: "0"))
+        }
+        return size <= 1 << 40 ? size : nil
     }
 
     public var description: String { "\(writer)/\(random)/\(size)/\(hash.hex)" }

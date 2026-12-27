@@ -125,7 +125,9 @@ extension Data {
     }
 
     /// Reads hexadecimal; `nil` for anything else.
-    init?(hex: String) {
+    init?(hex: String) { self.init(hex: hex.utf8) }
+
+    init?(hex: some Collection<UInt8>) {
         func value(_ digit: UInt8) -> UInt8? {
             switch digit {
             case UInt8(ascii: "0")...UInt8(ascii: "9"): digit - UInt8(ascii: "0")
@@ -135,8 +137,8 @@ extension Data {
             }
         }
         var bytes: [UInt8] = [], high: UInt8?
-        bytes.reserveCapacity(hex.utf8.count / 2)
-        for digit in hex.utf8 {
+        bytes.reserveCapacity(hex.count / 2)
+        for digit in hex {
             guard let value = value(digit) else { return nil }
             if let first = high {
                 bytes.append(first << 4 | value)

@@ -43,7 +43,7 @@ struct StorageSection: View {
                 Toggle("Keep all \(keeping.files) on this \(device)", isOn: keeping.keepsAll)
                 if model.isOn, !keeping.keepsAll.wrappedValue, keeping.freeable != 0 { button(keeping) }
             }
-        } header: { Text("Storage") } footer: { if let keeping { Text(footer(keeping)) } }
+        } header: { Text("Storage") } footer: { if let note = keeping?.note { Text(note) } }
     }
 
     private func button(_ keeping: SyncKeepsFiles) -> some View {
@@ -52,11 +52,6 @@ struct StorageSection: View {
             .confirmationDialog("Delete the \(keeping.files) on this \(device)?", isPresented: $asks, titleVisibility: .visible) {
                 Button("Free Up Space") { free(keeping) }
             } message: { Text("They stay in \(model.text.there), and each comes back when you need it. You need a connection for that.") }
-    }
-
-    private func footer(_ keeping: SyncKeepsFiles) -> String {
-        let text = keeping.keepsAll.wrappedValue ? "You never need a connection to open one." : "What’s only on your other devices is downloaded when you need it."
-        return keeping.note.map { "\(text) \($0)" } ?? text
     }
 
     private func free(_ keeping: SyncKeepsFiles) {

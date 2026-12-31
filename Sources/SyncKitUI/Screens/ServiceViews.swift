@@ -275,9 +275,7 @@ struct AccountSection: View {
     let account: ServiceAccount
 
     var body: some View {
-        Section { AccountRow(kind: account.kind, name: account.name) } header: { Text("Syncs Through") } footer: {
-            Text("Changes arrive mostly while \(model.app.name) is open. To use another place, turn off sync and set it up again.")
-        }
+        Section { AccountRow(kind: account.kind, name: account.name) } header: { Text("Syncs Through") }
     }
 }
 #endif

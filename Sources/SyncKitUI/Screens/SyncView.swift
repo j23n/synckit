@@ -100,7 +100,7 @@ public struct SyncView<Questions: View, Options: View>: View {
         if model.status.trouble == .signedOut {
             Section {
                 Hero(symbol: "icloud.slash", title: "iCloud isn’t available",
-                     text: "Sign in to iCloud on this \(device) to sync. Until then your \(app.content) \(app.isPlural ? "stay" : "stays") here, and everything else works.") {
+                     text: "Sign in to iCloud on this \(device) to sync.") {
                     Button { SystemSettings.openCloud() } label: { Text("Open Settings").onTint() }.buttonStyle(.borderedProminent)
                 }
             }
@@ -144,8 +144,7 @@ public struct SyncView<Questions: View, Options: View>: View {
     }
 
     private func turnedOffText(_ left: TurnedOff) -> String {
-        let here = "You turned it off on this \(device). Your \(app.content) \(app.isPlural ? "stay" : "stays") here, but changes don’t reach "
-        return here + (left == .alone ? "\(model.text.there). To sync again, use your recovery code." : "your other devices. To sync again, join one of them.")
+        left == .alone ? "To sync again, use your recovery code." : "To sync again, join one of your devices."
     }
 
     private var offText: String {
@@ -154,13 +153,13 @@ public struct SyncView<Questions: View, Options: View>: View {
             return "\(model.text.yoursFirst) already has a \(app.name) library, and this \(device) isn’t in it. Join it from here. If you turn on sync instead, you have two libraries that don’t mix."
         }
         let place = model.libraryPlace ?? "Your \(app.content) \(app.isOrAre) only on this \(device)."
-        return "\(place) Sync brings \(app.itOrThem) to all your devices through \(model.status.hasCloud ? "your iCloud" : model.status.otherPlaces). It’s end-to-end encrypted, so only your devices can read it.\(size)"
+        return "\(place) Sync is end-to-end encrypted.\(size)"
     }
 
     @ViewBuilder private var noStore: some View {
         Section {
             Hero(symbol: "icloud.slash", title: "iCloud isn’t available",
-                 text: "This copy of \(app.name) can’t use iCloud, so your \(app.content) \(app.isPlural ? "stay" : "stays") on this \(device). Everything else works.") { EmptyView() }
+                 text: "This copy of \(app.name) can’t use iCloud, so your \(app.content) \(app.isPlural ? "stay" : "stays") on this \(device).") { EmptyView() }
         }
     }
 
@@ -191,7 +190,7 @@ public struct SyncView<Questions: View, Options: View>: View {
                 .buttonStyle(.plain)
             }
             Button("Add a Device…") { sheet = .addDevice }
-        } header: { Text("Devices") } footer: { Text("Only these devices can read your \(app.content).") }
+        } header: { Text("Devices") }
         if let folder = model.status.folder { FolderSection(model: model, folder: folder) }
         if let account = model.status.service { AccountSection(model: model, account: account) }
         options
@@ -367,8 +366,7 @@ struct DeviceView: View {
                 Section {
                     if !device.isThisDevice { Button("Remove This Device…", role: .destructive) { asks = true }.disabled(isWorking) }
                 } footer: {
-                    Text(device.isThisDevice ? "To remove this \(model.text.device), open \(model.app.name) on another device."
-                        : "It keeps what’s on it, but gets nothing new.")
+                    if device.isThisDevice { Text("To remove this \(model.text.device), open \(model.app.name) on another device.") }
                 }
             }
         }

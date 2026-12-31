@@ -327,14 +327,13 @@ struct FolderSection: View {
             #if os(macOS)
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder.url]) }.disabled(isGone)
             #endif
-        } header: { Text("Syncs Through") } footer: { Text(note) }
+        } header: { Text("Syncs Through") } footer: { if let note { Text(note) } }
     }
 
-    private var note: String {
+    private var note: String? {
         let app = model.app.name, device = model.text.device
         if model.status.uploads.files > 0, let place = folder.place { return "Files stay on this \(device) until \(place) has them." }
-        let tells = folder.tellsUploads || isGone ? "" : "\(app) can’t tell when files are uploaded, so they all stay on this \(device). "
-        return "\(tells)Changes arrive mostly while \(app) is open. To use another place, turn off sync and set it up again."
+        return folder.tellsUploads || isGone ? nil : "\(app) can’t tell when files are uploaded, so they all stay on this \(device)."
     }
 }
 #endif
